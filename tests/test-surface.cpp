@@ -445,16 +445,23 @@ GPU_TEST_CASE("surface-resize-during-frame", Vulkan | CUDA)
     REQUIRE(texture);
     glfwSetWindowSize(t.window, 700, 700);
     glfwPollEvents();
-    REQUIRE_CALL(t.surface->present());
+    // Presenting an out-of-date image consumes it and invalidates the configuration.
+    Result presentResult = t.surface->present();
+    CHECK((presentResult == SLANG_OK || presentResult == SLANG_E_NOT_AVAILABLE));
     texture.setNull();
 
     // The render thread may attempt more frames before receiving the resize event.
     // An out-of-date acquisition must leave the frame fence signaled for the next attempt.
-    for (int i = 0; i < 2; ++i)
+    // An out-of-date presentation or acquisition unconfigures the surface, and acquiring from an
+    // unconfigured surface is a usage error, so the attempts stop once the configuration is gone.
+    for (int i = 0; i < 2 && t.surface->getConfig(); ++i)
     {
         texture = t.surface->acquireNextImage();
         if (texture)
-            REQUIRE_CALL(t.surface->present());
+        {
+            presentResult = t.surface->present();
+            CHECK((presentResult == SLANG_OK || presentResult == SLANG_E_NOT_AVAILABLE));
+        }
         texture.setNull();
     }
 
@@ -469,4 +476,45 @@ GPU_TEST_CASE("surface-resize-during-frame", Vulkan | CUDA)
     glfwTerminate();
 }
 
+GPU_TEST_CASE("surface-present-invalidation", Vulkan)
+{
+    REQUIRE(glfwInit());
+    if (!hasMonitor())
+    {
+        glfwTerminate();
+        SKIP("Surface test requires a monitor");
+    }
+
+    NoRenderSurfaceTest test;
+    test.init(device);
+    int width, height;
+    glfwGetFramebufferSize(test.window, &width, &height);
+    test.configureSurface(width, height);
+    ComPtr<ITexture> texture = test.surface->acquireNextImage();
+    REQUIRE(texture);
+
+    // Minimize between acquisition and presentation, after the caller's last extent check.
+    // A platform may still present successfully, but an out-of-date image is recoverable.
+    glfwIconifyWindow(test.window);
+    glfwPollEvents();
+    Result result = test.surface->present();
+    CHECK((result == SLANG_OK || result == SLANG_E_NOT_AVAILABLE));
+    if (result == SLANG_E_NOT_AVAILABLE)
+        CHECK(test.surface->getConfig() == nullptr);
+    texture = nullptr;
+    REQUIRE_CALL(test.queue->waitOnHost());
+    REQUIRE_CALL(test.surface->unconfigure());
+
+    glfwRestoreWindow(test.window);
+    glfwPollEvents();
+    glfwGetFramebufferSize(test.window, &width, &height);
+    test.configureSurface(width, height);
+    texture = test.surface->acquireNextImage();
+    REQUIRE(texture);
+    REQUIRE_CALL(test.surface->present());
+    texture = nullptr;
+    REQUIRE_CALL(test.queue->waitOnHost());
+    test.shutdown();
+    glfwTerminate();
+}
 #endif // SLANG_RHI_BUILD_TESTS_WITH_GLFW

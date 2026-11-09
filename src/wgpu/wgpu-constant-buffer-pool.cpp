@@ -58,9 +58,11 @@ void ConstantBufferPool::reset()
         page.usedSize = 0;
     }
     for (auto& page : m_largePages)
-        destroyPage(page);
-    m_largePages.clear();
+    {
+        page.usedSize = 0;
+    }
     m_currentPage = -1;
+    m_currentLargePage = 0;
     m_currentOffset = 0;
 }
 
@@ -68,10 +70,25 @@ Result ConstantBufferPool::allocate(size_t size, Allocation& outAllocation)
 {
     if (size > kPageSize)
     {
-        m_largePages.push_back(Page());
-        Page& page = m_largePages.back();
-        SLANG_RETURN_ON_FAIL(createPage(size, page));
-        page.usedSize = size;
+        size_t pageIndex = m_currentLargePage;
+        while (pageIndex < m_largePages.size() && m_largePages[pageIndex].size < size)
+        {
+            ++pageIndex;
+        }
+        if (pageIndex == m_largePages.size())
+        {
+            m_largePages.push_back(Page());
+            size_t pageSize = alignUp(size, kAlignment);
+            SLANG_RETURN_ON_FAIL(createPage(pageSize, m_largePages.back()));
+            pageIndex = m_largePages.size() - 1;
+        }
+        if (pageIndex != m_currentLargePage)
+        {
+            std::swap(m_largePages[pageIndex], m_largePages[m_currentLargePage]);
+        }
+
+        Page& page = m_largePages[m_currentLargePage++];
+        page.usedSize = alignUp(size, kAlignment);
         outAllocation.buffer = page.buffer;
         outAllocation.offset = 0;
         outAllocation.mappedData = page.data.get();

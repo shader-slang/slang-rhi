@@ -46,6 +46,7 @@ private:
     std::vector<Page> m_largePages;
 
     int m_currentPage = -1;
+    size_t m_currentLargePage = 0;
     size_t m_currentOffset = 0;
 
     Result createPage(size_t size, Page& outPage);
