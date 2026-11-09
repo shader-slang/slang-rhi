@@ -933,7 +933,10 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
 
         // Query device limits.
         DeviceLimits limits = {};
-        limits.maxBufferSize = 0x80000000ull; // Assume 2GB
+        // Every buffer exposed through an RHI structured-buffer descriptor must fit within the
+        // device's storage-buffer range. Unlike the previous conservative 2 GiB assumption, this
+        // reports the limit Vulkan actually guarantees for the selected physical device.
+        limits.maxBufferSize = basicProps.limits.maxStorageBufferRange;
         limits.maxTextureDimension1D = basicProps.limits.maxImageDimension1D;
         limits.maxTextureDimension2D = basicProps.limits.maxImageDimension2D;
         limits.maxTextureDimension3D = basicProps.limits.maxImageDimension3D;
@@ -1917,6 +1920,9 @@ Result DeviceImpl::createShaderProgram(
             this,
             shaderProgram->linkedProgram,
             shaderProgram->linkedProgram->getLayout(),
+            shaderProgram->m_selectedEntryPointIndices,
+            desc.entryPointUniformLayoutGroupIndex != UINT32_MAX,
+            desc.useRayTracingShaderRecordParameters,
             shaderProgram->getSyntheticResourceBindingState(),
             shaderProgram->m_rootShaderObjectLayout.writeRef()
         )
@@ -1948,6 +1954,17 @@ Result DeviceImpl::createRootShaderObjectLayout(
 
 Result DeviceImpl::createShaderTable(const ShaderTableDesc& desc, IShaderTable** outShaderTable)
 {
+    const auto& properties = m_api.m_rayTracingPipelineProperties;
+    // Match the SBT builder, which rounds every record up to shaderGroupBaseAlignment.
+    // Rounding the native stride limit down leaves an extent that still fits after alignment.
+    SLANG_RETURN_ON_FAIL(
+        ShaderTable::validateRecordData(
+            this,
+            desc,
+            (properties.maxShaderGroupStride & ~(properties.shaderGroupBaseAlignment - 1)) -
+                properties.shaderGroupHandleSize
+        )
+    );
     RefPtr<ShaderTableImpl> result = new ShaderTableImpl(this, desc);
     returnComPtr(outShaderTable, result);
     return SLANG_OK;

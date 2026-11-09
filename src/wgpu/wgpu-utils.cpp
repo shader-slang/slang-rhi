@@ -703,7 +703,8 @@ WGPULoadOp translateLoadOp(LoadOp op)
     case LoadOp::Clear:
         return WGPULoadOp_Clear;
     case LoadOp::DontCare:
-        return WGPULoadOp_Undefined;
+        // WebGPU requires every attachment load operation to be either load or clear.
+        return WGPULoadOp_Clear;
     }
     SLANG_RHI_ASSERT_FAILURE("Invalid LoadOp value");
     return WGPULoadOp_Undefined;
@@ -716,7 +717,7 @@ WGPUStoreOp translateStoreOp(StoreOp op)
     case StoreOp::Store:
         return WGPUStoreOp_Store;
     case StoreOp::DontCare:
-        return WGPUStoreOp_Undefined;
+        return WGPUStoreOp_Discard;
     }
     SLANG_RHI_ASSERT_FAILURE("Invalid StoreOp value");
     return WGPUStoreOp_Undefined;

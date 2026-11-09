@@ -715,6 +715,9 @@ void selectDeviceFeatures(const VulkanFeatureSet& available, const DeviceDesc& d
         s.enableExtension(VK_NVX_BINARY_IMPORT_EXTENSION_NAME);
     s.enableExtension(VK_NVX_IMAGE_VIEW_HANDLE_EXTENSION_NAME);
     s.enableExtension(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+    // VK_NV_shader_atomic_float16_vector is enabled by name only, without its feature structure. Enabling the
+    // advertised extension is sufficient to use half2 atomics in SPIR-V.
+    s.enableExtension(VK_NV_SHADER_ATOMIC_FLOAT16_VECTOR_EXTENSION_NAME);
 }
 
 void linkEnabledFeatures(VulkanFeatureSet& enabled, VkDeviceCreateInfo& createInfo)
@@ -979,6 +982,10 @@ void reportDeviceFeatures(
     addCapabilities(
         e.fragmentShaderInterlockFeatures.fragmentShaderPixelInterlock,
         {Capability::spvFragmentShaderPixelInterlockEXT}
+    );
+    addCapabilities(
+        enabled.hasExtension(VK_NV_SHADER_ATOMIC_FLOAT16_VECTOR_EXTENSION_NAME),
+        {Capability::_GL_NV_shader_atomic_fp16_vector}
     );
 
     // Subgroup operations. Report subgroup capabilities independently of the approximate WaveOps feature.

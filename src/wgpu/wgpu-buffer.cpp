@@ -18,7 +18,12 @@ BufferImpl::~BufferImpl()
 {
     if (m_buffer)
     {
-        getDevice<DeviceImpl>()->m_ctx.api.wgpuBufferRelease(m_buffer);
+        API& api = getDevice<DeviceImpl>()->m_ctx.api;
+        if (m_ownsNativeHandle)
+        {
+            api.wgpuBufferDestroy(m_buffer);
+        }
+        api.wgpuBufferRelease(m_buffer);
     }
 }
 
@@ -77,6 +82,7 @@ Result DeviceImpl::createBuffer(const BufferDesc& desc_, const void* initData, I
         *outBuffer = nullptr;
         return SLANG_FAIL;
     }
+    buffer->m_ownsNativeHandle = true;
 
     if (initData)
     {
@@ -139,6 +145,14 @@ Result DeviceImpl::createBufferFromSharedHandle(NativeHandle handle, const Buffe
 Result DeviceImpl::mapBuffer(IBuffer* buffer, CpuAccessMode mode, void** outData)
 {
     BufferImpl* bufferImpl = checked_cast<BufferImpl*>(buffer);
+    return mapBufferRange(buffer, mode, 0, bufferImpl->m_desc.size, outData);
+}
+
+Result DeviceImpl::mapBufferRange(IBuffer* buffer, CpuAccessMode mode, Offset offset, Size size, void** outData)
+{
+    BufferImpl* bufferImpl = checked_cast<BufferImpl*>(buffer);
+    if (!outData || offset > bufferImpl->m_desc.size || size > bufferImpl->m_desc.size - offset)
+        return SLANG_E_INVALID_ARG;
 
     if (bufferImpl->m_uploadData)
     {
@@ -149,7 +163,7 @@ Result DeviceImpl::mapBuffer(IBuffer* buffer, CpuAccessMode mode, void** outData
         {
             SLANG_RETURN_ON_FAIL(readBuffer(bufferImpl, 0, bufferImpl->m_desc.size, bufferImpl->m_uploadData.get()));
         }
-        *outData = bufferImpl->m_uploadData.get();
+        *outData = bufferImpl->m_uploadData.get() + offset;
         return SLANG_OK;
     }
 
@@ -164,8 +178,8 @@ Result DeviceImpl::mapBuffer(IBuffer* buffer, CpuAccessMode mode, void** outData
         break;
     }
 
-    size_t offset = 0;
-    size_t size = math::calcAligned2(bufferImpl->m_desc.size, 4);
+    // Mapped ranges must be multiples of 4 bytes; the buffer itself is padded to that size.
+    size = math::calcAligned2(size, 4);
 
     WGPUMapAsyncStatus status = WGPUMapAsyncStatus(0);
     WGPUBufferMapCallbackInfo callbackInfo = {};
