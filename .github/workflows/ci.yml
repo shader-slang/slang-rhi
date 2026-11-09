@@ -49,17 +49,17 @@ jobs:
           - { os: linux, platform: "x86_64", compiler: clang, preset: clang, config: "Debug", flags: "unit-test,coverage", required_devices: "vulkan,cuda,wgpu", runs-on: { labels: [Linux, X64, nvrgfx-kernelvm-bridge] } }
           - { os: linux, platform: "x86_64", compiler: clang, preset: clang, config: "Release", flags: "unit-test", required_devices: "vulkan,cuda,wgpu", runs-on: { labels: [Linux, X64, nvrgfx-kernelvm-bridge] } }
           # Builds running on GitHub hosted runners (build + tests)
-          - { os: macos, platform: "aarch64", compiler: clang, preset: default, config: "Debug", flags: "unit-test,coverage", required_devices: "metal,cpu,wgpu", runs-on: macos-26 }
-          - { os: macos, platform: "aarch64", compiler: clang, preset: default, config: "Release", flags: "unit-test", required_devices: "metal,cpu,wgpu", runs-on: macos-26 }
+          - { os: macos, platform: "aarch64", compiler: clang, preset: default, config: "Debug", flags: "unit-test,coverage,parallel", required_devices: "metal,cpu,wgpu", runs-on: macos-26 }
+          - { os: macos, platform: "aarch64", compiler: clang, preset: default, config: "Release", flags: "unit-test,parallel", required_devices: "metal,cpu,wgpu", runs-on: macos-26 }
           # Builds running on GitHub hosted runners (build + tests on WARP)
-          - { os: windows, platform: "x86_64", compiler: clang, preset: clang, config: "Release", flags: "unit-test", required_devices: "d3d11,d3d12,cpu", runs-on: windows-2025 }
-          - { os: windows, platform: "x86_64", compiler: msvc, preset: default, config: "Debug", flags: "unit-test", required_devices: "d3d11,d3d12,cpu", runs-on: windows-2025 }
-          - { os: windows, platform: "aarch64", compiler: msvc, preset: default, config: "Release", flags: "unit-test", required_devices: "d3d11,d3d12", runs-on: windows-11-arm }
+          - { os: windows, platform: "x86_64", compiler: clang, preset: clang, config: "Release", flags: "unit-test,parallel", required_devices: "d3d11,d3d12,cpu", runs-on: windows-2025 }
+          - { os: windows, platform: "x86_64", compiler: msvc, preset: default, config: "Debug", flags: "unit-test,parallel", required_devices: "d3d11,d3d12,cpu", runs-on: windows-2025 }
+          - { os: windows, platform: "aarch64", compiler: msvc, preset: default, config: "Release", flags: "unit-test,parallel", required_devices: "d3d11,d3d12", runs-on: windows-11-arm }
           # Raytracing tests are flakey on aarch64/Debug builds, so tests are currently disabled
           - { os: windows, platform: "aarch64", compiler: msvc, preset: default, config: "Debug", flags: "", runs-on: windows-11-arm }
           # Builds running on GitHub hosted runners (build + tests on lavapipe)
-          - { os: linux, platform: "x86_64", compiler: gcc, preset: gcc, flags: "unit-test,lavapipe", required_devices: "vulkan,wgpu", runs-on: ubuntu-26.04 }
-          - { os: linux, platform: "aarch64", compiler: clang, preset: clang, flags: "unit-test,lavapipe", required_devices: "vulkan,wgpu", runs-on: ubuntu-26.04-arm }
+          - { os: linux, platform: "x86_64", compiler: gcc, preset: gcc, flags: "unit-test,lavapipe,parallel", required_devices: "vulkan,wgpu", runs-on: ubuntu-26.04 }
+          - { os: linux, platform: "aarch64", compiler: clang, preset: clang, flags: "unit-test,lavapipe,parallel", required_devices: "vulkan,wgpu", runs-on: ubuntu-26.04-arm }
           # Builds running on GitHub hosted runners (build only)
           - { os: linux, platform: "aarch64", compiler: gcc, preset: gcc, runs-on: ubuntu-26.04-arm }
           # Emscripten builds (build only, no tests)
@@ -136,9 +136,10 @@ jobs:
         with:
           path: build/pages
 
+      # The 'parallel' flag distributes tests across worker processes (-jobs).
       - name: Unit Tests
         if: contains(matrix.flags, 'unit-test')
-        run: ./slang-rhi-tests -check-devices "-require-devices=${{ matrix.required_devices }}"
+        run: ./slang-rhi-tests -check-devices "-require-devices=${{ matrix.required_devices }}" ${{ contains(matrix.flags, 'parallel') && '-jobs=2 -test-timeout=600' || '' }}
         working-directory: build/${{matrix.config}}
 
       - name: Unit Tests (OptiX 8.0)
@@ -150,6 +151,14 @@ jobs:
         if: contains(matrix.flags, 'unit-test') && contains(matrix.required_devices, 'cuda')
         run: ./slang-rhi-tests -tc="ray-tracing*.cuda" -check-devices -require-devices=cuda -optix-version=80100
         working-directory: build/${{matrix.config}}
+
+      # Process scheduling for -jobs; these checks do not require a GPU.
+      - name: Parallel Runner Tests
+        if: contains(matrix.flags, 'unit-test')
+        shell: bash
+        run: |
+          cmake --build build --config ${{matrix.config}} --target doctest-parallel-tests
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} tests/doctest-parallel/test-doctest-parallel.py build/${{matrix.config}}/doctest-parallel-tests
 
       - name: Coverage Report
         id: coverage
