@@ -437,7 +437,7 @@ void CommandExecutor::cmdBeginRenderPass(const commands::BeginRenderPass& cmd)
         {
             m_immediateContext->ClearDepthStencilView(
                 checked_cast<TextureViewImpl*>(attachment.view)->getDSV(),
-                D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL,
+                clearFlags,
                 attachment.depthClearValue,
                 attachment.stencilClearValue
             );
