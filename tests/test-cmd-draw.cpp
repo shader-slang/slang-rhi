@@ -962,3 +962,54 @@ GPU_TEST_CASE("cmd-draw-change-viewport-scissor", D3D11 | D3D12 | Vulkan | Metal
     checkPixel(getPixel(data, layout, 80, 176), 0, 0, 0, 0);
     checkPixel(getPixel(data, layout, 208, 48), 0, 0, 0, 0);
 }
+
+// The draw count must be read from the count buffer at the offset given for the count buffer.
+GPU_TEST_CASE("cmd-draw-indirect-count", D3D12 | Vulkan)
+{
+    DrawIndirectTest test;
+    test.init(device);
+    test.drawCount = 2;
+    test.createRequiredResources();
+    test.indirectBuffer = test.createIndirectBuffer();
+
+    // The count lives at a different offset than the arguments, and the value at the argument offset is zero.
+    const uint32_t countData[] = {0, 0, 2, 0};
+    BufferDesc countBufferDesc = {};
+    countBufferDesc.size = sizeof(countData);
+    countBufferDesc.usage = BufferUsage::IndirectArgument;
+    countBufferDesc.defaultState = ResourceState::IndirectArgument;
+    ComPtr<IBuffer> countBuffer = device->createBuffer(countBufferDesc, countData);
+    REQUIRE(countBuffer != nullptr);
+
+    auto queue = device->getQueue(QueueType::Graphics);
+    auto encoder = queue->createCommandEncoder();
+    RenderPassColorAttachment color = {};
+    color.view = test.colorBufferView;
+    RenderPassDesc passDesc = {};
+    passDesc.colorAttachments = &color;
+    passDesc.colorAttachmentCount = 1;
+    auto pass = encoder->beginRenderPass(passDesc);
+    pass->bindPipeline(test.pipeline);
+    RenderState state = {};
+    state.viewports[0] = Viewport::fromSize(kWidth, kHeight);
+    state.viewportCount = 1;
+    state.scissorRects[0] = ScissorRect::fromSize(kWidth, kHeight);
+    state.scissorRectCount = 1;
+    state.vertexBuffers[0] = test.vertexBuffer;
+    state.vertexBuffers[1] = test.instanceBuffer;
+    state.vertexBufferCount = 2;
+    pass->setRenderState(state);
+    BufferOffsetPair argBuffer = {test.indirectBuffer, offsetof(DrawIndirectTest::IndirectArgData, args)};
+    BufferOffsetPair countBufferPair = {countBuffer, 2 * sizeof(uint32_t)};
+    pass->drawIndirect(2, argBuffer, countBufferPair);
+    pass->end();
+    REQUIRE_CALL(queue->submit(encoder->finish()));
+    REQUIRE_CALL(queue->waitOnHost());
+
+    const int kPixelCount = 4;
+    const int kChannelCount = 4;
+    int testXCoords[kPixelCount] = {64, 192, 64, 192};
+    int testYCoords[kPixelCount] = {100, 100, 250, 250};
+    float testResults[kPixelCount * kChannelCount];
+    test.checkTestResults(kPixelCount, kChannelCount, testXCoords, testYCoords, testResults);
+}
