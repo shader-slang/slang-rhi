@@ -911,3 +911,54 @@ GPU_TEST_CASE("cmd-draw-viewport-array", D3D11 | D3D12 | Vulkan)
         }
     }
 }
+
+// Changing only the viewport and scissor rect between two draws must take effect for the second draw.
+GPU_TEST_CASE("cmd-draw-change-viewport-scissor", D3D11 | D3D12 | Vulkan | Metal | WGPU)
+{
+    BaseDrawTest test;
+    test.init(device);
+    test.createRequiredResources();
+
+    auto queue = device->getQueue(QueueType::Graphics);
+    auto encoder = queue->createCommandEncoder();
+    RenderPassColorAttachment color = {};
+    color.view = test.colorBufferView;
+    RenderPassDesc passDesc = {};
+    passDesc.colorAttachments = &color;
+    passDesc.colorAttachmentCount = 1;
+    auto pass = encoder->beginRenderPass(passDesc);
+    pass->bindPipeline(test.pipeline);
+    RenderState state = {};
+    state.vertexBuffers[0] = test.vertexBuffer;
+    state.vertexBuffers[1] = test.instanceBuffer;
+    state.vertexBufferCount = 2;
+    // Draw the first triangle of the first instance into the top-left quarter of the target.
+    state.viewports[0] = Viewport::fromSize(kWidth / 2, kHeight / 2);
+    state.viewportCount = 1;
+    state.scissorRects[0] = ScissorRect::fromSize(kWidth / 2, kHeight / 2);
+    state.scissorRectCount = 1;
+    pass->setRenderState(state);
+    DrawArguments args = {};
+    args.vertexCount = 3;
+    pass->draw(args);
+    // Draw the same triangle into the bottom-right quarter of the target.
+    state.viewports[0].originX = kWidth / 2;
+    state.viewports[0].originY = kHeight / 2;
+    state.scissorRects[0].minX = kWidth / 2;
+    state.scissorRects[0].minY = kHeight / 2;
+    state.scissorRects[0].maxX = kWidth;
+    state.scissorRects[0].maxY = kHeight;
+    pass->setRenderState(state);
+    pass->draw(args);
+    pass->end();
+    REQUIRE_CALL(queue->submit(encoder->finish()));
+    REQUIRE_CALL(queue->waitOnHost());
+
+    ComPtr<ISlangBlob> data;
+    SubresourceLayout layout;
+    REQUIRE_CALL(device->readTexture(test.colorBuffer, 0, 0, data.writeRef(), &layout));
+    checkPixel(getPixel(data, layout, 80, 48), 1, 0, 0, 1);
+    checkPixel(getPixel(data, layout, 208, 176), 1, 0, 0, 1);
+    checkPixel(getPixel(data, layout, 80, 176), 0, 0, 0, 0);
+    checkPixel(getPixel(data, layout, 208, 48), 0, 0, 0, 0);
+}
