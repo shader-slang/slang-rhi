@@ -106,9 +106,9 @@ if (SLANG_FAILED(result))
 }
 ```
 
-These options are global to the RHI instance and must be changed before any devices are alive. If `required` is true, device creation fails when requested downstream debug layers cannot be enabled. If `required` is false, Slang RHI reports a warning and attempts to continue without the unavailable layer.
+`IRHI::enableDebugLayers()` is a convenience that requests core validation while preserving the other options. It does nothing if core validation is already enabled, so it can be called before every device creation; if it is not yet enabled and devices are alive, the request is ignored.
 
-The legacy `IRHI::enableDebugLayers()` only requests core validation and is less precise than `setDebugLayerOptions()`.
+These options are global to the RHI instance and must be changed before any devices are alive. If `required` is true, device creation fails when requested downstream debug layers cannot be enabled. If `required` is false, Slang RHI reports a warning and attempts to continue without the unavailable layer.
 
 `DeviceDesc::enableRayTracingValidation` requests downstream ray tracing validation for supported backends, currently CUDA/OptiX, D3D12 through NVAPI, and Vulkan through `VK_NV_ray_tracing_validation`. This is a per-device option and is separate from both the Slang RHI validation layer and `DebugLayerOptions`. If the requested validation mode is unavailable, backends report a warning or error through the callback and may continue without it.
 

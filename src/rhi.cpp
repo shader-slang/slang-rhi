@@ -195,7 +195,11 @@ void RHI::decrementLiveDeviceCount()
 
 void RHI::enableDebugLayers()
 {
-    m_debugLayerOptions.coreValidation = true;
+    if (m_debugLayerOptions.coreValidation)
+        return;
+    DebugLayerOptions options = m_debugLayerOptions;
+    options.coreValidation = true;
+    setDebugLayerOptions(options);
 }
 
 Result RHI::setDebugLayerOptions(DebugLayerOptions options)
@@ -289,25 +293,6 @@ IAdapter* RHI::getAdapter(DeviceType type, uint32_t index)
 {
     Backend* backend = getBackend(type);
     return backend ? backend->getAdapter(index) : nullptr;
-}
-
-Result RHI::getAdapters(DeviceType type, ISlangBlob** outAdaptersBlob)
-{
-    std::vector<AdapterInfo> adapterInfos;
-
-    for (uint32_t i = 0;; ++i)
-    {
-        IAdapter* adapter = getAdapter(type, i);
-        if (!adapter)
-        {
-            break;
-        }
-        adapterInfos.push_back(adapter->getInfo());
-    }
-
-    auto adaptersBlob = OwnedBlob::create(adapterInfos.data(), adapterInfos.size() * sizeof(AdapterInfo));
-    returnComPtr(outAdaptersBlob, adaptersBlob);
-    return SLANG_OK;
 }
 
 namespace {
