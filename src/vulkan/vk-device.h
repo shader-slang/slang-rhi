@@ -143,6 +143,9 @@ public:
         ResourceMemoryRequirements* outRequirements
     ) override;
     Result checkTexturePlacementSupported(const TextureDesc& desc);
+    /// Check that a VkImageCreateInfo is within the limits the physical device reports for its format.
+    /// vkGetDevice*MemoryRequirements have no error return, so invalid descriptions must be rejected up front.
+    Result checkImageCreateInfoSupported(const VkImageCreateInfo& imageInfo);
 
     virtual SLANG_NO_THROW Result SLANG_MCALL readBuffer(
         IBuffer* buffer,
@@ -264,9 +267,9 @@ public:
     VkDebugUtilsMessengerEXT m_debugReportCallback = VK_NULL_HANDLE;
 
     VkDevice m_device = VK_NULL_HANDLE;
-    bool m_hasSubgroupSizeControl = false;
-    bool m_hasExtendedDynamicState = false;
     bool m_supportsImageView2DOn3DImage = true;
+    /// VkPhysicalDeviceMaintenance4Properties::maxBufferSize (core in Vulkan 1.3).
+    VkDeviceSize m_maxBufferSize = 0;
     CalibratedTimestampSupport m_calibratedTimestampSupport;
 
     VulkanModule m_module;
