@@ -625,8 +625,6 @@ Result DeviceImpl::createAccelerationStructure(
     }
     RefPtr<AccelerationStructureImpl> result = new AccelerationStructureImpl(this, desc);
     SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuMemAlloc(&result->m_buffer, desc.size), this);
-    SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuMemAlloc(&result->m_propertyBuffer, 8), this);
-    result->m_handle = 0;
     returnComPtr(outAccelerationStructure, result);
     return SLANG_OK;
 }
@@ -830,6 +828,15 @@ Result DeviceImpl::popCudaContext()
 {
     CUcontext ctx;
     SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuCtxPopCurrent(&ctx), this);
+    return SLANG_OK;
+}
+
+Result installOptixPreLaunchCallback(IDevice* device, const OptixPreLaunchCallbackDesc& desc)
+{
+    auto deviceImpl = dynamic_cast<DeviceImpl*>(device);
+    if (!deviceImpl || !deviceImpl->m_ctx.optixContext)
+        return SLANG_E_NOT_AVAILABLE;
+    deviceImpl->m_preLaunchCallbackDesc = desc;
     return SLANG_OK;
 }
 
