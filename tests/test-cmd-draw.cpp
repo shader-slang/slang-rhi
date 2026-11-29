@@ -685,6 +685,283 @@ GPU_TEST_CASE("cmd-draw-multiple-render-targets", D3D11 | D3D12 | Vulkan | Metal
     }
 }
 
+// Small fixture for draws into a 4x4 target that check every pixel. The vertex buffer holds four
+// quads of six vertices: 0 = left half red, 1 = right half green, 2 = full red, 3 = full green.
+// The instance buffer holds two instances: 0 = no offset, red; 1 = offset by half the target, green.
+struct HalvesDrawTest
+{
+    static const uint32_t kSize = 4;
+
+    struct QuadVertex
+    {
+        float position[2];
+        float color[4];
+    };
+
+    struct QuadInstance
+    {
+        float offset[2];
+        float color[4];
+    };
+
+    ComPtr<IDevice> device;
+    ComPtr<ITexture> texture;
+    ComPtr<IBuffer> vertexBuffer;
+    ComPtr<IBuffer> instanceBuffer;
+    ComPtr<IRenderPipeline> pipeline;
+    ComPtr<ICommandEncoder> encoder;
+    ComPtr<IRenderPassEncoder> pass;
+
+    static constexpr float kRed[4] = {1, 0, 0, 1};
+    static constexpr float kGreen[4] = {0, 1, 0, 1};
+    static constexpr float kClear[4] = {0, 0, 0, 0};
+
+    // With perInstance, the color comes from the instance buffer and the position is offset by it.
+    void init(IDevice* device_, bool perInstance)
+    {
+        device = device_;
+
+        const char* shaderSource = R"(
+            struct VertexOutput
+            {
+                float4 position : SV_Position;
+                float4 color : COLOR;
+            };
+
+            [shader("vertex")]
+            VertexOutput vertexMain(float2 position: POSITION, float4 color: COLOR)
+            {
+                VertexOutput output;
+                output.position = float4(position, 0, 1);
+                output.color = color;
+                return output;
+            }
+
+            [shader("vertex")]
+            VertexOutput instanceVertexMain(float2 position: POSITION, float2 offset: OFFSET, float4 color: COLOR)
+            {
+                VertexOutput output;
+                output.position = float4(position + offset, 0, 1);
+                output.color = color;
+                return output;
+            }
+
+            [shader("fragment")]
+            float4 fragmentMain(VertexOutput input) : SV_Target
+            {
+                return input.color;
+            }
+        )";
+        ComPtr<IShaderProgram> shaderProgram;
+        REQUIRE_CALL(loadRenderProgramFromSource(
+            device,
+            shaderSource,
+            perInstance ? "instanceVertexMain" : "vertexMain",
+            "fragmentMain",
+            shaderProgram.writeRef()
+        ));
+
+        // minX and maxX of each quad (it spans the full height), and whether it is green.
+        const float kQuads[4][3] = {
+            {-1, 0, 0},
+            {0, 1, 1},
+            {-1, 1, 0},
+            {-1, 1, 1},
+        };
+        const int kCorners[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
+        QuadVertex vertices[4 * 6];
+        for (int q = 0; q < 4; ++q)
+        {
+            for (int v = 0; v < 6; ++v)
+            {
+                QuadVertex& vertex = vertices[q * 6 + v];
+                vertex.position[0] = kCorners[v][0] ? kQuads[q][1] : kQuads[q][0];
+                vertex.position[1] = kCorners[v][1] ? 1.0f : -1.0f;
+                std::memcpy(vertex.color, kQuads[q][2] != 0 ? kGreen : kRed, sizeof(vertex.color));
+            }
+        }
+        BufferDesc bufferDesc = {};
+        bufferDesc.size = sizeof(vertices);
+        bufferDesc.usage = BufferUsage::VertexBuffer;
+        bufferDesc.defaultState = ResourceState::VertexBuffer;
+        REQUIRE_CALL(device->createBuffer(bufferDesc, vertices, vertexBuffer.writeRef()));
+
+        const QuadInstance instances[2] = {
+            {{0, 0}, {1, 0, 0, 1}},
+            {{1, 0}, {0, 1, 0, 1}},
+        };
+        bufferDesc.size = sizeof(instances);
+        REQUIRE_CALL(device->createBuffer(bufferDesc, instances, instanceBuffer.writeRef()));
+
+        VertexStreamDesc vertexStreams[] = {
+            {sizeof(QuadVertex), InputSlotClass::PerVertex, 0},
+            {sizeof(QuadInstance), InputSlotClass::PerInstance, 1},
+        };
+        InputElementDesc vertexElements[] = {
+            {"POSITION", 0, Format::RG32Float, offsetof(QuadVertex, position), 0},
+            {"COLOR", 0, Format::RGBA32Float, offsetof(QuadVertex, color), 0},
+        };
+        InputElementDesc instanceElements[] = {
+            {"POSITION", 0, Format::RG32Float, offsetof(QuadVertex, position), 0},
+            {"OFFSET", 0, Format::RG32Float, offsetof(QuadInstance, offset), 1},
+            {"COLOR", 0, Format::RGBA32Float, offsetof(QuadInstance, color), 1},
+        };
+        InputLayoutDesc inputLayoutDesc = {};
+        inputLayoutDesc.inputElementCount = perInstance ? 3 : 2;
+        inputLayoutDesc.inputElements = perInstance ? instanceElements : vertexElements;
+        inputLayoutDesc.vertexStreamCount = perInstance ? 2 : 1;
+        inputLayoutDesc.vertexStreams = vertexStreams;
+        ComPtr<IInputLayout> inputLayout;
+        REQUIRE_CALL(device->createInputLayout(inputLayoutDesc, inputLayout.writeRef()));
+
+        TextureDesc textureDesc = {};
+        textureDesc.format = Format::RGBA32Float;
+        textureDesc.size = {kSize, kSize, 1};
+        textureDesc.usage = TextureUsage::RenderTarget | TextureUsage::CopySource;
+        textureDesc.defaultState = ResourceState::RenderTarget;
+        REQUIRE_CALL(device->createTexture(textureDesc, nullptr, texture.writeRef()));
+
+        ColorTargetDesc colorTarget = {};
+        colorTarget.format = Format::RGBA32Float;
+        RenderPipelineDesc pipelineDesc = {};
+        pipelineDesc.program = shaderProgram;
+        pipelineDesc.inputLayout = inputLayout;
+        pipelineDesc.targets = &colorTarget;
+        pipelineDesc.targetCount = 1;
+        pipelineDesc.rasterizer.cullMode = CullMode::None;
+        // D3D11 only applies scissor rects when this is set.
+        pipelineDesc.rasterizer.scissorEnable = true;
+        REQUIRE_CALL(device->createRenderPipeline(pipelineDesc, pipeline.writeRef()));
+    }
+
+    // Full-target viewport and scissor rect, the vertex buffer at offset 0 and the instance buffer.
+    RenderState defaultState()
+    {
+        RenderState state = {};
+        state.viewports[0] = Viewport::fromSize(kSize, kSize);
+        state.viewportCount = 1;
+        state.scissorRects[0] = ScissorRect::fromSize(kSize, kSize);
+        state.scissorRectCount = 1;
+        state.vertexBuffers[0] = vertexBuffer;
+        state.vertexBuffers[1] = instanceBuffer;
+        state.vertexBufferCount = 2;
+        return state;
+    }
+
+    void beginPass()
+    {
+        encoder = device->getQueue(QueueType::Graphics)->createCommandEncoder();
+        RenderPassColorAttachment colorAttachment = {};
+        colorAttachment.view = texture->getDefaultView();
+        colorAttachment.loadOp = LoadOp::Clear;
+        RenderPassDesc renderPass = {};
+        renderPass.colorAttachments = &colorAttachment;
+        renderPass.colorAttachmentCount = 1;
+        pass = encoder->beginRenderPass(renderPass);
+        pass->bindPipeline(pipeline);
+    }
+
+    // Ends the pass and checks every pixel: the left half must be `left`, the right half `right`.
+    void endPassAndCheck(const float left[4], const float right[4])
+    {
+        pass->end();
+        auto queue = device->getQueue(QueueType::Graphics);
+        REQUIRE_CALL(queue->submit(encoder->finish()));
+        REQUIRE_CALL(queue->waitOnHost());
+
+        ComPtr<ISlangBlob> data;
+        SubresourceLayout layout;
+        REQUIRE_CALL(device->readTexture(texture, 0, 0, data.writeRef(), &layout));
+        for (uint32_t y = 0; y < kSize; ++y)
+        {
+            auto row = static_cast<const uint8_t*>(data->getBufferPointer()) + y * layout.rowPitch;
+            for (uint32_t x = 0; x < kSize; ++x)
+            {
+                auto pixel = reinterpret_cast<const float*>(row) + x * 4;
+                const float* expected = x < kSize / 2 ? left : right;
+                CAPTURE(x);
+                CAPTURE(y);
+                CHECK(pixel[0] == expected[0]);
+                CHECK(pixel[1] == expected[1]);
+                CHECK(pixel[2] == expected[2]);
+                CHECK(pixel[3] == expected[3]);
+            }
+        }
+    }
+};
+
+// A non-zero startVertexLocation selects the right-half quad.
+GPU_TEST_CASE("cmd-draw-start-vertex", D3D11 | D3D12 | Vulkan | Metal | WGPU)
+{
+    HalvesDrawTest test;
+    test.init(device, false);
+    test.beginPass();
+    test.pass->setRenderState(test.defaultState());
+    DrawArguments args = {};
+    args.vertexCount = 6;
+    args.startVertexLocation = 6;
+    test.pass->draw(args);
+    test.endPassAndCheck(HalvesDrawTest::kClear, HalvesDrawTest::kGreen);
+}
+
+// A non-zero startInstanceLocation selects the second instance, which moves the left-half quad to
+// the right half and colors it green.
+GPU_TEST_CASE("cmd-draw-start-instance", D3D11 | D3D12 | Vulkan | Metal | WGPU)
+{
+    HalvesDrawTest test;
+    test.init(device, true);
+    test.beginPass();
+    test.pass->setRenderState(test.defaultState());
+    DrawArguments args = {};
+    args.vertexCount = 6;
+    args.startInstanceLocation = 1;
+    test.pass->draw(args);
+    test.endPassAndCheck(HalvesDrawTest::kClear, HalvesDrawTest::kGreen);
+}
+
+// Two full-target draws in one pass, each limited to one half by its scissor rect.
+GPU_TEST_CASE("cmd-draw-change-scissor-rect", D3D11 | D3D12 | Vulkan | Metal | WGPU)
+{
+    const uint32_t half = HalvesDrawTest::kSize / 2;
+    HalvesDrawTest test;
+    test.init(device, false);
+    test.beginPass();
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        RenderState state = test.defaultState();
+        state.scissorRects[0] = {i * half, 0, (i + 1) * half, HalvesDrawTest::kSize};
+        // Quad 2 (full red) for the first draw, quad 3 (full green) for the second.
+        state.vertexBuffers[0].offset = (2 + i) * 6 * sizeof(HalvesDrawTest::QuadVertex);
+        test.pass->setRenderState(state);
+        DrawArguments args = {};
+        args.vertexCount = 6;
+        test.pass->draw(args);
+    }
+    test.endPassAndCheck(HalvesDrawTest::kRed, HalvesDrawTest::kGreen);
+}
+
+// Two full-target draws in one pass, each mapped to one half by its viewport.
+GPU_TEST_CASE("cmd-draw-change-viewport", D3D11 | D3D12 | Vulkan | Metal | WGPU)
+{
+    const uint32_t half = HalvesDrawTest::kSize / 2;
+    HalvesDrawTest test;
+    test.init(device, false);
+    test.beginPass();
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        RenderState state = test.defaultState();
+        state.viewports[0] = Viewport::fromSize(float(half), float(HalvesDrawTest::kSize));
+        state.viewports[0].originX = float(i * half);
+        // Quad 2 (full red) for the first draw, quad 3 (full green) for the second.
+        state.vertexBuffers[0].offset = (2 + i) * 6 * sizeof(HalvesDrawTest::QuadVertex);
+        test.pass->setRenderState(state);
+        DrawArguments args = {};
+        args.vertexCount = 6;
+        test.pass->draw(args);
+    }
+    test.endPassAndCheck(HalvesDrawTest::kRed, HalvesDrawTest::kGreen);
+}
+
 GPU_TEST_CASE("cmd-draw-viewport-array", D3D11 | D3D12 | Vulkan)
 {
     if (!device->hasFeature(Feature::ViewportArrayIndex))

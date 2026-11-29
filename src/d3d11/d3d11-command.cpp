@@ -511,8 +511,8 @@ void CommandExecutor::cmdSetRenderState(const commands::SetRenderState& cmd)
                              state.indexBuffer.offset != m_renderState.indexBuffer.offset;
     bool updateViewports =
         !m_renderStateValid ||
-        arraysEqual(state.viewportCount, m_renderState.viewportCount, state.viewports, m_renderState.viewports);
-    bool updateScissorRects = !m_renderStateValid || arraysEqual(
+        !arraysEqual(state.viewportCount, m_renderState.viewportCount, state.viewports, m_renderState.viewports);
+    bool updateScissorRects = !m_renderStateValid || !arraysEqual(
                                                          state.scissorRectCount,
                                                          m_renderState.scissorRectCount,
                                                          state.scissorRects,
@@ -680,7 +680,7 @@ void CommandExecutor::cmdDraw(const commands::Draw& cmd)
         cmd.args.vertexCount,
         cmd.args.instanceCount,
         cmd.args.startVertexLocation,
-        cmd.args.startIndexLocation
+        cmd.args.startInstanceLocation
     );
 }
 
