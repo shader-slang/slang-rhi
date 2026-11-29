@@ -118,16 +118,28 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
         );
     }
 
-    // Try residency set (requires GPUFamilyApple6 + runtime support).
+    // Try residency set (requires macOS 15, GPUFamilyApple6 + runtime support).
     // Environment variable to force fallback path for testing.
     {
         bool forceUseResourceFallback = std::getenv("SLANG_RHI_METAL_NO_RESIDENCY_SET") != nullptr;
+        // MTLResidencySet and -[MTLCommandQueue addResidencySet:] are macOS 15 APIs. On older systems
+        // the descriptor class and the device selector do not exist, and calling them raises an
+        // Objective-C exception, so check the OS version before touching them.
+        const auto osVersion = NS::ProcessInfo::processInfo()->operatingSystemVersion();
         if (forceUseResourceFallback)
         {
             handleMessage(
                 DebugMessageType::Info,
                 DebugMessageSource::Driver,
                 "SLANG_RHI_METAL_NO_RESIDENCY_SET set; using per-encoder useResource fallback"
+            );
+        }
+        else if (osVersion.majorVersion < 15)
+        {
+            handleMessage(
+                DebugMessageType::Info,
+                DebugMessageSource::Driver,
+                "MTLResidencySet requires macOS 15; using per-encoder useResource fallback"
             );
         }
         else if (m_device->supportsFamily(MTL::GPUFamilyApple6))
