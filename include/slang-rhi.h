@@ -2588,6 +2588,8 @@ struct SamplePosition
 struct RenderState
 {
     uint32_t stencilRef = 0;
+    /// Constant blend color (RGBA), used by BlendFactor::BlendColor and BlendFactor::InvBlendColor.
+    float blendConstant[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     Viewport viewports[16];
     uint32_t viewportCount = 0;
     /// One per viewport: scissorRectCount must equal viewportCount.

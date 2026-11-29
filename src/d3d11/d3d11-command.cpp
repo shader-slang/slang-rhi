@@ -499,6 +499,12 @@ void CommandExecutor::cmdSetRenderState(const commands::SetRenderState& cmd)
     bool updatePipeline = !m_renderStateValid || cmd.pipeline != m_renderPipeline;
     bool updateBindings = updatePipeline || cmd.bindingData != m_bindingData;
     bool updateDepthStencilState = !m_renderStateValid || state.stencilRef != m_renderState.stencilRef;
+    bool updateBlendState = updatePipeline || !arraysEqual(
+                                                  SLANG_COUNT_OF(state.blendConstant),
+                                                  SLANG_COUNT_OF(m_renderState.blendConstant),
+                                                  state.blendConstant,
+                                                  m_renderState.blendConstant
+                                              );
     // A new pipeline can change stream strides even if the buffers are unchanged.
     bool updateVertexBuffers = updatePipeline || !arraysEqual(
                                                      state.vertexBufferCount,
@@ -530,11 +536,12 @@ void CommandExecutor::cmdSetRenderState(const commands::SetRenderState& cmd)
         m_immediateContext->VSSetShader(m_renderPipeline->m_vertexShader, nullptr, 0);
         m_immediateContext->RSSetState(m_renderPipeline->m_rasterizerState);
         m_immediateContext->PSSetShader(m_renderPipeline->m_pixelShader, nullptr, 0);
-        m_immediateContext->OMSetBlendState(
-            m_renderPipeline->m_blendState,
-            m_renderPipeline->m_blendColor,
-            m_renderPipeline->m_sampleMask
-        );
+    }
+
+    if (updateBlendState)
+    {
+        m_immediateContext
+            ->OMSetBlendState(m_renderPipeline->m_blendState, state.blendConstant, m_renderPipeline->m_sampleMask);
     }
 
     if (updateBindings)

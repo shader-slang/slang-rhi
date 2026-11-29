@@ -1,4 +1,5 @@
 #include "testing.h"
+#include "core/common.h"
 
 using namespace rhi;
 using namespace rhi::testing;
@@ -681,6 +682,151 @@ GPU_TEST_CASE("cmd-draw-multiple-render-targets", D3D11 | D3D12 | Vulkan | Metal
                 CHECK(pixel[2] == kExpected[i][2]);
                 CHECK(pixel[3] == kExpected[i][3]);
             }
+        }
+    }
+}
+
+// Blend with BlendColor / InvBlendColor and check that each draw uses the blend constant from its render state.
+GPU_TEST_CASE("cmd-draw-blend-constant", D3D11 | D3D12 | Vulkan | Metal | WGPU)
+{
+    const char* shaderSource = R"(
+        [shader("vertex")]
+        float4 vertexMain(float2 position: POSITION) : SV_Position
+        {
+            return float4(position, 0, 1);
+        }
+
+        [shader("fragment")]
+        float4 fragmentMain() : SV_Target
+        {
+            return float4(1.0, 1.0, 0.0, 1.0);
+        }
+    )";
+
+    ComPtr<IShaderProgram> shaderProgram;
+    REQUIRE_CALL(
+        loadRenderProgramFromSource(device, shaderSource, "vertexMain", "fragmentMain", shaderProgram.writeRef())
+    );
+
+    const uint32_t kSize = 4;
+    const Format kFormat = Format::RGBA16Float;
+
+    TextureDesc textureDesc = {};
+    textureDesc.format = kFormat;
+    textureDesc.size = {kSize, kSize, 1};
+    textureDesc.usage = TextureUsage::RenderTarget | TextureUsage::CopySource;
+    textureDesc.defaultState = ResourceState::RenderTarget;
+    ComPtr<ITexture> texture;
+    REQUIRE_CALL(device->createTexture(textureDesc, nullptr, texture.writeRef()));
+
+    // result = src * constant + dst * (1 - constant), for color and alpha.
+    ColorTargetDesc colorTarget = {};
+    colorTarget.format = kFormat;
+    colorTarget.enableBlend = true;
+    colorTarget.color.srcFactor = BlendFactor::BlendColor;
+    colorTarget.color.dstFactor = BlendFactor::InvBlendColor;
+    colorTarget.alpha.srcFactor = BlendFactor::BlendColor;
+    colorTarget.alpha.dstFactor = BlendFactor::InvBlendColor;
+
+    // Vertices 0-5 cover the left half of the target, vertices 6-11 the right half.
+    const float kPositions[12][2] = {
+        {-1, -1},
+        {0, -1},
+        {-1, 1},
+        {0, -1},
+        {0, 1},
+        {-1, 1},
+        {0, -1},
+        {1, -1},
+        {0, 1},
+        {1, -1},
+        {1, 1},
+        {0, 1},
+    };
+    BufferDesc vertexBufferDesc = {};
+    vertexBufferDesc.size = sizeof(kPositions);
+    vertexBufferDesc.usage = BufferUsage::VertexBuffer;
+    vertexBufferDesc.defaultState = ResourceState::VertexBuffer;
+    ComPtr<IBuffer> vertexBuffer;
+    REQUIRE_CALL(device->createBuffer(vertexBufferDesc, kPositions, vertexBuffer.writeRef()));
+
+    VertexStreamDesc vertexStream = {sizeof(kPositions[0]), InputSlotClass::PerVertex, 0};
+    InputElementDesc inputElement = {"POSITION", 0, Format::RG32Float, 0, 0};
+    InputLayoutDesc inputLayoutDesc = {};
+    inputLayoutDesc.inputElementCount = 1;
+    inputLayoutDesc.inputElements = &inputElement;
+    inputLayoutDesc.vertexStreamCount = 1;
+    inputLayoutDesc.vertexStreams = &vertexStream;
+    ComPtr<IInputLayout> inputLayout;
+    REQUIRE_CALL(device->createInputLayout(inputLayoutDesc, inputLayout.writeRef()));
+
+    RenderPipelineDesc pipelineDesc = {};
+    pipelineDesc.program = shaderProgram.get();
+    pipelineDesc.inputLayout = inputLayout;
+    pipelineDesc.targets = &colorTarget;
+    pipelineDesc.targetCount = 1;
+    pipelineDesc.rasterizer.cullMode = CullMode::None;
+    ComPtr<IRenderPipeline> pipeline;
+    REQUIRE_CALL(device->createRenderPipeline(pipelineDesc, pipeline.writeRef()));
+
+    // The fragment shader writes (1, 1, 0, 1) over a (0, 0, 1, 0) clear. The left half is drawn with
+    // the first constant and the right half with the second (the vertex buffer offset selects the
+    // half), so a constant that is not updated between draws shows up as a wrong right half.
+    const float kConstants[2][4] = {
+        {0.25f, 0.5f, 0.75f, 0.5f},
+        {0.75f, 0.25f, 0.5f, 1.0f},
+    };
+    const float kExpected[2][4] = {
+        {0.25f, 0.5f, 0.25f, 0.5f},
+        {0.75f, 0.25f, 0.5f, 1.0f},
+    };
+
+    auto queue = device->getQueue(QueueType::Graphics);
+    auto encoder = queue->createCommandEncoder();
+    RenderPassColorAttachment colorAttachment = {};
+    colorAttachment.view = texture->getDefaultView();
+    colorAttachment.loadOp = LoadOp::Clear;
+    colorAttachment.clearValue[2] = 1.0f;
+    RenderPassDesc renderPass = {};
+    renderPass.colorAttachments = &colorAttachment;
+    renderPass.colorAttachmentCount = 1;
+    auto pass = encoder->beginRenderPass(renderPass);
+    pass->bindPipeline(pipeline);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        RenderState state = {};
+        state.viewports[0] = Viewport::fromSize(kSize, kSize);
+        state.viewportCount = 1;
+        state.scissorRects[0] = ScissorRect::fromSize(kSize, kSize);
+        state.scissorRectCount = 1;
+        state.vertexBuffers[0] = BufferOffsetPair(vertexBuffer, i * 6 * sizeof(kPositions[0]));
+        state.vertexBufferCount = 1;
+        std::memcpy(state.blendConstant, kConstants[i], sizeof(state.blendConstant));
+        pass->setRenderState(state);
+        DrawArguments args = {};
+        args.vertexCount = 6;
+        pass->draw(args);
+    }
+    pass->end();
+    queue->submit(encoder->finish());
+    queue->waitOnHost();
+
+    ComPtr<ISlangBlob> data;
+    SubresourceLayout layout;
+    REQUIRE_CALL(device->readTexture(texture, 0, 0, data.writeRef(), &layout));
+    for (uint32_t y = 0; y < kSize; ++y)
+    {
+        auto row = static_cast<const uint8_t*>(data->getBufferPointer()) + y * layout.rowPitch;
+        for (uint32_t x = 0; x < kSize; ++x)
+        {
+            auto pixel = reinterpret_cast<const uint16_t*>(row) + x * 4;
+            const float* expected = kExpected[x / (kSize / 2)];
+            CAPTURE(x);
+            CAPTURE(y);
+            CHECK(math::halfToFloat(pixel[0]) == expected[0]);
+            CHECK(math::halfToFloat(pixel[1]) == expected[1]);
+            CHECK(math::halfToFloat(pixel[2]) == expected[2]);
+            CHECK(math::halfToFloat(pixel[3]) == expected[3]);
         }
     }
 }
