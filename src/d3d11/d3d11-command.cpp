@@ -437,7 +437,7 @@ void CommandExecutor::cmdBeginRenderPass(const commands::BeginRenderPass& cmd)
         {
             m_immediateContext->ClearDepthStencilView(
                 checked_cast<TextureViewImpl*>(attachment.view)->getDSV(),
-                D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL,
+                clearFlags,
                 attachment.depthClearValue,
                 attachment.stencilClearValue
             );
@@ -518,8 +518,8 @@ void CommandExecutor::cmdSetRenderState(const commands::SetRenderState& cmd)
                              state.indexBuffer.offset != m_renderState.indexBuffer.offset;
     bool updateViewports =
         !m_renderStateValid ||
-        arraysEqual(state.viewportCount, m_renderState.viewportCount, state.viewports, m_renderState.viewports);
-    bool updateScissorRects = !m_renderStateValid || arraysEqual(
+        !arraysEqual(state.viewportCount, m_renderState.viewportCount, state.viewports, m_renderState.viewports);
+    bool updateScissorRects = !m_renderStateValid || !arraysEqual(
                                                          state.scissorRectCount,
                                                          m_renderState.scissorRectCount,
                                                          state.scissorRects,

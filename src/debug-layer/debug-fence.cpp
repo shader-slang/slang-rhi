@@ -49,9 +49,9 @@ Result DebugFence::setCurrentValue(uint64_t value)
     if (value < maxValueToSignal)
     {
         RHI_VALIDATION_ERROR_FORMAT(
-            "Cannot set fence value (%d) to lower than pending signal value (%d) on the fence.",
-            value,
-            maxValueToSignal
+            "Cannot set fence value (%llu) to lower than pending signal value (%llu) on the fence.",
+            static_cast<unsigned long long>(value),
+            static_cast<unsigned long long>(maxValueToSignal)
         );
     }
 

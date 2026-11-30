@@ -911,3 +911,231 @@ GPU_TEST_CASE("cmd-draw-viewport-array", D3D11 | D3D12 | Vulkan)
         }
     }
 }
+
+// Returns a pointer to the RGBA32Float pixel at (x, y) of a texture read back with readTexture.
+static const float* getPixel(ISlangBlob* data, const SubresourceLayout& layout, uint32_t x, uint32_t y)
+{
+    auto row = static_cast<const uint8_t*>(data->getBufferPointer()) + y * layout.rowPitch;
+    return reinterpret_cast<const float*>(row) + x * 4;
+}
+
+static void checkPixel(const float* pixel, float r, float g, float b, float a)
+{
+    CHECK(pixel[0] == r);
+    CHECK(pixel[1] == g);
+    CHECK(pixel[2] == b);
+    CHECK(pixel[3] == a);
+}
+
+// Changing only the viewport and scissor rect between two draws must take effect for the second draw.
+GPU_TEST_CASE("cmd-draw-change-viewport-scissor", D3D11 | D3D12 | Vulkan | Metal | WGPU)
+{
+    BaseDrawTest test;
+    test.init(device);
+    test.createRequiredResources();
+
+    auto queue = device->getQueue(QueueType::Graphics);
+    auto encoder = queue->createCommandEncoder();
+    RenderPassColorAttachment color = {};
+    color.view = test.colorBufferView;
+    RenderPassDesc passDesc = {};
+    passDesc.colorAttachments = &color;
+    passDesc.colorAttachmentCount = 1;
+    auto pass = encoder->beginRenderPass(passDesc);
+    pass->bindPipeline(test.pipeline);
+    RenderState state = {};
+    state.vertexBuffers[0] = test.vertexBuffer;
+    state.vertexBuffers[1] = test.instanceBuffer;
+    state.vertexBufferCount = 2;
+    // Draw the first triangle of the first instance into the top-left quarter of the target.
+    state.viewports[0] = Viewport::fromSize(kWidth / 2, kHeight / 2);
+    state.viewportCount = 1;
+    state.scissorRects[0] = ScissorRect::fromSize(kWidth / 2, kHeight / 2);
+    state.scissorRectCount = 1;
+    pass->setRenderState(state);
+    DrawArguments args = {};
+    args.vertexCount = 3;
+    pass->draw(args);
+    // Draw the same triangle into the bottom-right quarter of the target.
+    state.viewports[0].originX = kWidth / 2;
+    state.viewports[0].originY = kHeight / 2;
+    state.scissorRects[0].minX = kWidth / 2;
+    state.scissorRects[0].minY = kHeight / 2;
+    state.scissorRects[0].maxX = kWidth;
+    state.scissorRects[0].maxY = kHeight;
+    pass->setRenderState(state);
+    pass->draw(args);
+    pass->end();
+    REQUIRE_CALL(queue->submit(encoder->finish()));
+    REQUIRE_CALL(queue->waitOnHost());
+
+    ComPtr<ISlangBlob> data;
+    SubresourceLayout layout;
+    REQUIRE_CALL(device->readTexture(test.colorBuffer, 0, 0, data.writeRef(), &layout));
+    checkPixel(getPixel(data, layout, 80, 48), 1, 0, 0, 1);
+    checkPixel(getPixel(data, layout, 208, 176), 1, 0, 0, 1);
+    checkPixel(getPixel(data, layout, 80, 176), 0, 0, 0, 0);
+    checkPixel(getPixel(data, layout, 208, 48), 0, 0, 0, 0);
+}
+
+// The draw count must be read from the count buffer at the offset given for the count buffer.
+GPU_TEST_CASE("cmd-draw-indirect-count", D3D12 | Vulkan)
+{
+    DrawIndirectTest test;
+    test.init(device);
+    test.drawCount = 2;
+    test.createRequiredResources();
+    test.indirectBuffer = test.createIndirectBuffer();
+
+    // The count lives at a different offset than the arguments, and the value at the argument offset is zero.
+    const uint32_t countData[] = {0, 0, 2, 0};
+    BufferDesc countBufferDesc = {};
+    countBufferDesc.size = sizeof(countData);
+    countBufferDesc.usage = BufferUsage::IndirectArgument;
+    countBufferDesc.defaultState = ResourceState::IndirectArgument;
+    ComPtr<IBuffer> countBuffer = device->createBuffer(countBufferDesc, countData);
+    REQUIRE(countBuffer != nullptr);
+
+    auto queue = device->getQueue(QueueType::Graphics);
+    auto encoder = queue->createCommandEncoder();
+    RenderPassColorAttachment color = {};
+    color.view = test.colorBufferView;
+    RenderPassDesc passDesc = {};
+    passDesc.colorAttachments = &color;
+    passDesc.colorAttachmentCount = 1;
+    auto pass = encoder->beginRenderPass(passDesc);
+    pass->bindPipeline(test.pipeline);
+    RenderState state = {};
+    state.viewports[0] = Viewport::fromSize(kWidth, kHeight);
+    state.viewportCount = 1;
+    state.scissorRects[0] = ScissorRect::fromSize(kWidth, kHeight);
+    state.scissorRectCount = 1;
+    state.vertexBuffers[0] = test.vertexBuffer;
+    state.vertexBuffers[1] = test.instanceBuffer;
+    state.vertexBufferCount = 2;
+    pass->setRenderState(state);
+    BufferOffsetPair argBuffer = {test.indirectBuffer, offsetof(DrawIndirectTest::IndirectArgData, args)};
+    BufferOffsetPair countBufferPair = {countBuffer, 2 * sizeof(uint32_t)};
+    pass->drawIndirect(2, argBuffer, countBufferPair);
+    pass->end();
+    REQUIRE_CALL(queue->submit(encoder->finish()));
+    REQUIRE_CALL(queue->waitOnHost());
+
+    const int kPixelCount = 4;
+    const int kChannelCount = 4;
+    int testXCoords[kPixelCount] = {64, 192, 64, 192};
+    int testYCoords[kPixelCount] = {100, 100, 250, 250};
+    float testResults[kPixelCount * kChannelCount];
+    test.checkTestResults(kPixelCount, kChannelCount, testXCoords, testYCoords, testResults);
+}
+
+// A render pass that loads depth but clears stencil must leave the depth values untouched.
+GPU_TEST_CASE("cmd-draw-depth-load-stencil-clear", D3D11 | D3D12 | Vulkan | WGPU)
+{
+    const Format depthFormat = Format::D32FloatS8Uint;
+
+    const char* shaderSource = R"(
+        [shader("vertex")]
+        float4 vertexMain(uint vid: SV_VertexID) : SV_Position
+        {
+            float2 uv = float2((vid << 1) & 2, vid & 2);
+            return float4(uv * float2(2, -2) + float2(-1, 1), 0.5, 1);
+        }
+
+        [shader("fragment")]
+        float4 fragmentMain() : SV_Target
+        {
+            return float4(1.0, 0.0, 0.0, 1.0);
+        }
+    )";
+
+    ComPtr<IShaderProgram> shaderProgram;
+    REQUIRE_CALL(
+        loadRenderProgramFromSource(device, shaderSource, "vertexMain", "fragmentMain", shaderProgram.writeRef())
+    );
+
+    const uint32_t kSize = 4;
+
+    TextureDesc colorDesc = {};
+    colorDesc.format = Format::RGBA32Float;
+    colorDesc.size = {kSize, kSize, 1};
+    colorDesc.usage = TextureUsage::RenderTarget | TextureUsage::CopySource;
+    colorDesc.defaultState = ResourceState::RenderTarget;
+    ComPtr<ITexture> colorTexture;
+    REQUIRE_CALL(device->createTexture(colorDesc, nullptr, colorTexture.writeRef()));
+
+    TextureDesc depthDesc = {};
+    depthDesc.format = depthFormat;
+    depthDesc.size = {kSize, kSize, 1};
+    depthDesc.usage = TextureUsage::DepthStencil;
+    depthDesc.defaultState = ResourceState::DepthWrite;
+    ComPtr<ITexture> depthTexture;
+    REQUIRE_CALL(device->createTexture(depthDesc, nullptr, depthTexture.writeRef()));
+
+    ColorTargetDesc colorTarget = {};
+    colorTarget.format = colorDesc.format;
+    RenderPipelineDesc pipelineDesc = {};
+    pipelineDesc.program = shaderProgram.get();
+    pipelineDesc.targets = &colorTarget;
+    pipelineDesc.targetCount = 1;
+    pipelineDesc.depthStencil.format = depthFormat;
+    pipelineDesc.depthStencil.depthTestEnable = true;
+    pipelineDesc.depthStencil.depthWriteEnable = false;
+    pipelineDesc.depthStencil.depthFunc = ComparisonFunc::Less;
+    ComPtr<IRenderPipeline> pipeline;
+    REQUIRE_CALL(device->createRenderPipeline(pipelineDesc, pipeline.writeRef()));
+
+    auto queue = device->getQueue(QueueType::Graphics);
+    auto encoder = queue->createCommandEncoder();
+
+    // First pass clears depth to the near plane, so that nothing can pass the depth test afterwards.
+    {
+        RenderPassColorAttachment color = {};
+        color.view = colorTexture->getDefaultView();
+        RenderPassDepthStencilAttachment depth = {};
+        depth.view = depthTexture->getDefaultView();
+        depth.depthClearValue = 0.f;
+        RenderPassDesc passDesc = {};
+        passDesc.colorAttachments = &color;
+        passDesc.colorAttachmentCount = 1;
+        passDesc.depthStencilAttachment = &depth;
+        encoder->beginRenderPass(passDesc)->end();
+    }
+
+    // Second pass loads depth and only clears stencil. A depth clear value that would let the draw
+    // pass is provided to detect a backend clearing depth anyway.
+    {
+        RenderPassColorAttachment color = {};
+        color.view = colorTexture->getDefaultView();
+        color.loadOp = LoadOp::Load;
+        RenderPassDepthStencilAttachment depth = {};
+        depth.view = depthTexture->getDefaultView();
+        depth.depthLoadOp = LoadOp::Load;
+        depth.depthClearValue = 1.f;
+        depth.stencilLoadOp = LoadOp::Clear;
+        RenderPassDesc passDesc = {};
+        passDesc.colorAttachments = &color;
+        passDesc.colorAttachmentCount = 1;
+        passDesc.depthStencilAttachment = &depth;
+        auto pass = encoder->beginRenderPass(passDesc);
+        pass->bindPipeline(pipeline);
+        RenderState state = {};
+        state.viewports[0] = Viewport::fromSize(kSize, kSize);
+        state.viewportCount = 1;
+        state.scissorRects[0] = ScissorRect::fromSize(kSize, kSize);
+        state.scissorRectCount = 1;
+        pass->setRenderState(state);
+        DrawArguments args = {};
+        args.vertexCount = 3;
+        pass->draw(args);
+        pass->end();
+    }
+
+    REQUIRE_CALL(queue->submit(encoder->finish()));
+    REQUIRE_CALL(queue->waitOnHost());
+
+    ComPtr<ISlangBlob> data;
+    SubresourceLayout layout;
+    REQUIRE_CALL(device->readTexture(colorTexture, 0, 0, data.writeRef(), &layout));
+    checkPixel(getPixel(data, layout, 1, 1), 0, 0, 0, 0);
+}
