@@ -1071,19 +1071,16 @@ Result Device::uploadBufferDataInternal(IBuffer* buffer, Offset offset, Size siz
 
     ComPtr<ICommandQueue> queue;
     SLANG_RETURN_ON_FAIL(getQueue(QueueType::Graphics, queue.writeRef()));
+    CommandQueue* queueImpl = checked_cast<CommandQueue*>(queue.get());
 
-    ComPtr<ICommandEncoder> commandEncoder;
-    SLANG_RETURN_ON_FAIL(queue->createCommandEncoder(commandEncoder.writeRef()));
-
-    // The command buffer retains the destination buffer and the staging allocation until the copy
-    // has executed, and restores the buffer's default state at the end.
-    SLANG_RETURN_ON_FAIL(commandEncoder->uploadBufferData(buffer, offset, size, data));
-
-    ComPtr<ICommandBuffer> commandBuffer;
-    SLANG_RETURN_ON_FAIL(commandEncoder->finish(commandBuffer.writeRef()));
-    SLANG_RETURN_ON_FAIL(checked_cast<CommandQueue*>(queue.get())->submitInternal(commandBuffer));
+    // The deferred command buffer retains the destination buffer and the staging allocation until the
+    // copy has executed, and restores the buffer's default state at the end.
+    SLANG_RETURN_ON_FAIL(queueImpl->encodeDeferred(
+        [&](CommandEncoder* encoder) { return encoder->uploadBufferData(buffer, offset, size, data); }
+    ));
 
     // Shared buffers can be accessed by other APIs immediately after creation.
+    // Waiting on the queue submits the deferred work first.
     if (is_set(desc.usage, BufferUsage::Shared))
     {
         SLANG_RETURN_ON_FAIL(queue->waitOnHost());

@@ -1542,31 +1542,39 @@ Result DeviceImpl::createTexture(const TextureDesc& desc_, const SubresourceData
         }
     }
 
-    // Upload init data if we have some
+    // Upload init data (if any) as deferred work on the graphics queue, which is submitted ahead of the next
+    // submission. The deferred command buffer keeps the texture alive until it has executed.
     if (initData)
     {
         ComPtr<ICommandQueue> queue;
         SLANG_RETURN_ON_FAIL(getQueue(QueueType::Graphics, queue.writeRef()));
+        CommandQueue* queueImpl = checked_cast<CommandQueue*>(queue.get());
 
-        ComPtr<ICommandEncoder> commandEncoder;
-        SLANG_RETURN_ON_FAIL(queue->createCommandEncoder(commandEncoder.writeRef()));
+        SLANG_RETURN_ON_FAIL(queueImpl->encodeDeferred(
+            [&](CommandEncoder* encoder)
+            {
+                SubresourceRange range;
+                range.layer = 0;
+                range.layerCount = desc.getLayerCount();
+                range.mip = 0;
+                range.mipCount = desc.mipCount;
 
-        SubresourceRange range;
-        range.layer = 0;
-        range.layerCount = desc.getLayerCount();
-        range.mip = 0;
-        range.mipCount = desc.mipCount;
+                return encoder->uploadTextureData(
+                    texture,
+                    range,
+                    {0, 0, 0},
+                    Extent3D::kWholeTexture,
+                    initData,
+                    range.layerCount * desc.mipCount
+                );
+            }
+        ));
 
-        commandEncoder->uploadTextureData(
-            texture,
-            range,
-            {0, 0, 0},
-            Extent3D::kWholeTexture,
-            initData,
-            range.layerCount * desc.mipCount
-        );
-
-        SLANG_RETURN_ON_FAIL(checked_cast<CommandQueue*>(queue.get())->submitInternal(commandEncoder->finish()));
+        // Shared textures can be accessed by other APIs after creation, so submit the upload now.
+        if (is_set(desc.usage, TextureUsage::Shared))
+        {
+            SLANG_RETURN_ON_FAIL(queueImpl->flushDeferred());
+        }
     }
 
     returnComPtr(outTexture, texture);

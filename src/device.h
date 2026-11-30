@@ -354,10 +354,10 @@ public:
         ISlangBlob** outBlob
     ) override;
 
-    /// Upload data to a buffer by staging it in the upload heap and submitting a copy on the
-    /// graphics queue (via submitInternal). The copy executes asynchronously, ordered before any
-    /// later submission on the graphics queue. Shared buffers are waited on, so other APIs can
-    /// access them immediately.
+    /// Upload data to a buffer by staging it in the upload heap and recording a copy into the graphics
+    /// queue's deferred work (see CommandQueue::encodeDeferred). The copy is submitted ahead of the next
+    /// submission on the graphics queue. Shared buffers are flushed and waited on, so other APIs can
+    /// access them immediately. Only supported on backends that submit deferred work.
     Result uploadBufferDataInternal(IBuffer* buffer, Offset offset, Size size, const void* data);
 
     // Provides a default implementation that returns SLANG_E_NOT_AVAILABLE.

@@ -28,8 +28,8 @@ GPU_TEST_CASE("buffer-init-data-staging-lifetime", Vulkan)
     ComPtr<IBuffer> buffer;
     REQUIRE_CALL(device->createBuffer(desc, data.data(), buffer.writeRef()));
 
-    // Waiting on the public queue also retires work submitted through Vulkan's
-    // internal queue wrapper, which must release the shared staging allocation.
+    // Waiting on the queue also submits and retires deferred initialization work,
+    // which must release the shared staging allocation.
     REQUIRE_CALL(queue->waitOnHost());
     CHECK_EQ(heap.getUsed(), 0);
 

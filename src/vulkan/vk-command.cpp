@@ -2014,6 +2014,8 @@ void CommandQueueImpl::init(VkQueue queue, uint32_t queueFamilyIndex)
 
 void CommandQueueImpl::waitAndReleaseCommandBuffers()
 {
+    // Deferred work can no longer be observed; return its command buffer to the pool.
+    discardDeferred();
     waitOnHost();
     // A failed device wait may leave command buffers in the in-flight list. Destroy them before
     // releasing the heap so their allocation handles cannot outlive its pages.
@@ -2148,6 +2150,10 @@ Result CommandQueueImpl::submitInternal(ICommandBuffer* commandBuffer)
 
 Result CommandQueueImpl::submitImpl(const SubmitDesc& desc, bool useSurfaceSync)
 {
+    // Submit deferred internal work (e.g. resource initialization) as a separate submission ahead of this one,
+    // so it does not wait on this submission's fences. This recurses into submitImpl once.
+    SLANG_RETURN_ON_FAIL(flushDeferred());
+
     // Commit this ID and resource tracking only after the driver accepts the submission.
     uint64_t submissionID = m_lastSubmittedID + 1;
 
@@ -2255,6 +2261,9 @@ Result CommandQueueImpl::submitImpl(const SubmitDesc& desc, bool useSurfaceSync)
 
 Result CommandQueueImpl::waitOnHost()
 {
+    // Waiting for the queue includes deferred internal work.
+    SLANG_RETURN_ON_FAIL(flushDeferred());
+
     DeviceImpl* device = getDevice<DeviceImpl>();
     auto& api = device->m_api;
     SLANG_VK_RETURN_ON_FAIL_REPORT(api.vkQueueWaitIdle(m_queue), device);
@@ -2325,7 +2334,9 @@ CommandEncoderImpl::~CommandEncoderImpl()
 
 Result CommandEncoderImpl::init()
 {
-    SLANG_RETURN_ON_FAIL(m_queue->getOrCreateCommandBuffer(m_commandBuffer.writeRef()));
+    RefPtr<CommandBufferImpl> commandBuffer;
+    SLANG_RETURN_ON_FAIL(m_queue->getOrCreateCommandBuffer(commandBuffer.writeRef()));
+    m_commandBuffer = commandBuffer.get();
     m_commandList = &m_commandBuffer->m_commandList;
     return SLANG_OK;
 }
@@ -2364,7 +2375,9 @@ Result CommandEncoderImpl::finish(const CommandBufferDesc& desc, ICommandBuffer*
     SLANG_RETURN_ON_FAIL(resolvePipelines(m_device));
     CommandRecorder recorder(getDevice<DeviceImpl>());
     SLANG_RETURN_ON_FAIL(recorder.record(m_commandBuffer));
-    returnComPtr(outCommandBuffer, m_commandBuffer);
+    RefPtr<CommandBufferImpl> commandBuffer = m_commandBuffer.get();
+    m_commandBuffer.setNull();
+    returnComPtr(outCommandBuffer, commandBuffer);
     m_commandList = nullptr;
     return SLANG_OK;
 }

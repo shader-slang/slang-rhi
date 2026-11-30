@@ -77,7 +77,9 @@ class CommandEncoderImpl : public CommandEncoder
 {
 public:
     CommandQueueImpl* m_queue;
-    RefPtr<CommandBufferImpl> m_commandBuffer;
+    // Internal reference: the encoder's own lifetime keeps the device alive. This allows the queue to
+    // hold a deferred encoder without keeping the device alive.
+    InternalRefPtr<CommandBufferImpl> m_commandBuffer;
 
     CommandEncoderImpl(Device* device, CommandQueueImpl* queue, const CommandEncoderDesc& desc);
     ~CommandEncoderImpl();

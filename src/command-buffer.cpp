@@ -8,6 +8,54 @@
 namespace rhi {
 
 // ----------------------------------------------------------------------------
+// CommandQueue
+// ----------------------------------------------------------------------------
+
+Result CommandQueue::encodeDeferred(const std::function<Result(CommandEncoder*)>& func)
+{
+    std::lock_guard<std::mutex> lock(m_deferredMutex);
+    if (!m_deferredEncoder)
+    {
+        ComPtr<ICommandEncoder> encoder;
+        SLANG_RETURN_ON_FAIL(createCommandEncoder(CommandEncoderDesc{}, encoder.writeRef()));
+        m_deferredEncoder = checked_cast<CommandEncoder*>(encoder.get());
+    }
+    return func(m_deferredEncoder.get());
+}
+
+Result CommandQueue::finishDeferred(ComPtr<ICommandBuffer>& outCommandBuffer)
+{
+    outCommandBuffer = nullptr;
+    // Take the encoder and finish it outside the lock, so finishing may encode new deferred work.
+    InternalRefPtr<CommandEncoder> encoder;
+    {
+        std::lock_guard<std::mutex> lock(m_deferredMutex);
+        encoder = std::move(m_deferredEncoder);
+    }
+    if (!encoder)
+        return SLANG_OK;
+    return encoder->finish(CommandBufferDesc{}, outCommandBuffer.writeRef());
+}
+
+Result CommandQueue::flushDeferred()
+{
+    ComPtr<ICommandBuffer> commandBuffer;
+    SLANG_RETURN_ON_FAIL(finishDeferred(commandBuffer));
+    if (!commandBuffer)
+        return SLANG_OK;
+    return submitInternal(commandBuffer);
+}
+
+void CommandQueue::discardDeferred()
+{
+    InternalRefPtr<CommandEncoder> encoder;
+    {
+        std::lock_guard<std::mutex> lock(m_deferredMutex);
+        encoder = std::move(m_deferredEncoder);
+    }
+}
+
+// ----------------------------------------------------------------------------
 // RenderPassEncoder
 // ----------------------------------------------------------------------------
 

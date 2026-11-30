@@ -344,42 +344,45 @@ Result DeviceImpl::createTexture(const TextureDesc& desc_, const SubresourceData
 
     _labelObject((uint64_t)texture->m_image, VK_OBJECT_TYPE_IMAGE, desc.label);
 
-    // Transition the image out of VK_IMAGE_LAYOUT_UNDEFINED and upload init data (if any) using a regular
-    // command buffer, like D3D12 does for init data. The command buffer keeps the texture alive until it
-    // has executed. Placed textures without init data are initialized when activated via aliasResources().
+    // Transition the image out of VK_IMAGE_LAYOUT_UNDEFINED and upload init data (if any) as deferred work
+    // on the graphics queue, which is submitted ahead of the next submission. The deferred command buffer
+    // keeps the texture alive until it has executed. Placed textures without init data are initialized
+    // when activated via aliasResources().
     if (!desc.heap || initData)
     {
         ComPtr<ICommandQueue> queue;
         SLANG_RETURN_ON_FAIL(getQueue(QueueType::Graphics, queue.writeRef()));
+        CommandQueue* queueImpl = checked_cast<CommandQueue*>(queue.get());
 
-        ComPtr<ICommandEncoder> commandEncoder;
-        SLANG_RETURN_ON_FAIL(queue->createCommandEncoder(commandEncoder.writeRef()));
+        SLANG_RETURN_ON_FAIL(queueImpl->encodeDeferred(
+            [&](CommandEncoder* encoder) -> Result
+            {
+                // The next barrier (to copy destination for init data, otherwise to the default state at the
+                // end of the command buffer) transitions from the undefined layout.
+                encoder->initializeTexture(texture);
 
-        // The next barrier (to copy destination for init data, otherwise to the default state at the end
-        // of the command buffer) transitions from the undefined layout.
-        checked_cast<CommandEncoder*>(commandEncoder.get())->initializeTexture(texture);
+                if (!initData)
+                    return SLANG_OK;
 
-        if (initData)
-        {
-            SubresourceRange range;
-            range.layer = 0;
-            range.layerCount = layerCount;
-            range.mip = 0;
-            range.mipCount = desc.mipCount;
+                SubresourceRange range;
+                range.layer = 0;
+                range.layerCount = layerCount;
+                range.mip = 0;
+                range.mipCount = desc.mipCount;
 
-            SLANG_RETURN_ON_FAIL(commandEncoder->uploadTextureData(
-                texture,
-                range,
-                {0, 0, 0},
-                Extent3D::kWholeTexture,
-                initData,
-                layerCount * desc.mipCount
-            ));
-        }
-
-        SLANG_RETURN_ON_FAIL(checked_cast<CommandQueue*>(queue.get())->submitInternal(commandEncoder->finish()));
+                return encoder->uploadTextureData(
+                    texture,
+                    range,
+                    {0, 0, 0},
+                    Extent3D::kWholeTexture,
+                    initData,
+                    layerCount * desc.mipCount
+                );
+            }
+        ));
 
         // Shared textures can be accessed by other APIs immediately after creation.
+        // Waiting on the queue submits the deferred work first.
         if (is_set(desc.usage, TextureUsage::Shared))
         {
             SLANG_RETURN_ON_FAIL(queue->waitOnHost());
