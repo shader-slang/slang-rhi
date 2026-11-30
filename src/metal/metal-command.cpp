@@ -566,6 +566,12 @@ void CommandRecorder::cmdSetRenderState(const commands::SetRenderState& cmd)
     bool updatePipeline = !m_renderStateValid || cmd.pipeline != m_renderPipeline;
     bool updateBindings = updatePipeline || cmd.bindingData != m_bindingData;
     bool updateStencilRef = !m_renderStateValid || state.stencilRef != m_renderState.stencilRef;
+    bool updateBlendConstant = !m_renderStateValid || !arraysEqual(
+                                                          SLANG_COUNT_OF(state.blendConstant),
+                                                          SLANG_COUNT_OF(m_renderState.blendConstant),
+                                                          state.blendConstant,
+                                                          m_renderState.blendConstant
+                                                      );
     bool updateVertexBuffers = !m_renderStateValid || !arraysEqual(
                                                           state.vertexBufferCount,
                                                           m_renderState.vertexBufferCount,
@@ -704,7 +710,15 @@ void CommandRecorder::cmdSetRenderState(const commands::SetRenderState& cmd)
     ); // TODO correct?
     encoder->setDepthBias(rasterizer.depthBias, rasterizer.slopeScaledDepthBias, rasterizer.depthBiasClamp);
     encoder->setTriangleFillMode(translateTriangleFillMode(rasterizer.fillMode));
-    // encoder->setBlendColor(); // not supported by rhi
+    if (updateBlendConstant)
+    {
+        encoder->setBlendColor(
+            state.blendConstant[0],
+            state.blendConstant[1],
+            state.blendConstant[2],
+            state.blendConstant[3]
+        );
+    }
     if (m_useDepthStencil)
     {
         encoder->setDepthStencilState(m_renderPipeline->m_depthStencilState.get());

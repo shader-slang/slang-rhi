@@ -720,6 +720,12 @@ void CommandRecorder::cmdSetRenderState(const commands::SetRenderState& cmd)
     bool updatePipeline = !m_renderStateValid || cmd.pipeline != m_renderPipeline;
     bool updateBindings = updatePipeline || cmd.bindingData != m_bindingData;
     bool updateStencilRef = !m_renderStateValid || state.stencilRef != m_renderState.stencilRef;
+    bool updateBlendConstant = !m_renderStateValid || !arraysEqual(
+                                                          SLANG_COUNT_OF(state.blendConstant),
+                                                          SLANG_COUNT_OF(m_renderState.blendConstant),
+                                                          state.blendConstant,
+                                                          m_renderState.blendConstant
+                                                      );
     bool updateVertexBuffers = !m_renderStateValid || !arraysEqual(
                                                           state.vertexBufferCount,
                                                           m_renderState.vertexBufferCount,
@@ -764,6 +770,17 @@ void CommandRecorder::cmdSetRenderState(const commands::SetRenderState& cmd)
     if (updateStencilRef)
     {
         m_ctx.api.wgpuRenderPassEncoderSetStencilReference(m_renderPassEncoder, state.stencilRef);
+    }
+
+    if (updateBlendConstant)
+    {
+        WGPUColor color = {
+            state.blendConstant[0],
+            state.blendConstant[1],
+            state.blendConstant[2],
+            state.blendConstant[3],
+        };
+        m_ctx.api.wgpuRenderPassEncoderSetBlendConstant(m_renderPassEncoder, &color);
     }
 
     if (updateVertexBuffers)
