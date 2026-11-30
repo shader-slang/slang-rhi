@@ -162,6 +162,9 @@ protected:
     x(vkCmdSetScissorWithCount) \
     x(vkCmdBeginRendering) \
     x(vkCmdEndRendering) \
+    x(vkCmdPipelineBarrier2) \
+    x(vkCmdWriteTimestamp2) \
+    x(vkQueueSubmit2) \
     \
     x(vkCmdBindPipeline) \
     x(vkCmdClearAttachments) \
@@ -658,9 +661,9 @@ struct VulkanApi
     VkPhysicalDeviceFeatures m_deviceFeatures;
     VkPhysicalDeviceMemoryProperties m_deviceMemoryProperties;
     VulkanExtendedFeatures m_extendedFeatures;
-    VkPipelineStageFlags m_supportedShaderStageFlags = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-                                                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                                                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    VkPipelineStageFlags2 m_supportedShaderStageFlags = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                                                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
 };
 
 } // namespace rhi::vk

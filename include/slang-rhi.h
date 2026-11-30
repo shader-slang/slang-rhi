@@ -3687,7 +3687,8 @@ struct DeviceDesc
     // VkPhysicalDevice, and the third is the VkDevice. The Vulkan backend requires Vulkan 1.3: the VkInstance
     // must be created with apiVersion 1.3 or newer, and the physical device must support Vulkan 1.3.
     // Importing a VkDevice requires VulkanDeviceExtendedDesc::existingDeviceCreateInfo, which describes the extensions
-    // and features it was created with.
+    // and features it was created with. An existing VkDevice must have the Vulkan 1.2 timelineSemaphore and the Vulkan
+    // 1.3 synchronization2 and dynamicRendering features enabled.
     // For CUDA, this contains a handle for the device and/or a handle for the context. If context is provided,
     // device is ignored (and retreived from context). If only device is provided, a context is created for it.
     DeviceNativeHandles existingDeviceHandles;

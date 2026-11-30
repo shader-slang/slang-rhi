@@ -237,6 +237,13 @@ static VulkanExtendedFeatures getEnabledFeatures(
     {
         v13.dynamicRendering |= s->dynamicRendering;
     }
+    if (auto s = findInChain<VkPhysicalDeviceSynchronization2Features>(
+            chain,
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES
+        ))
+    {
+        v13.synchronization2 |= s->synchronization2;
+    }
     if (auto s = findInChain<VkPhysicalDeviceShaderIntegerDotProductFeatures>(
             chain,
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES

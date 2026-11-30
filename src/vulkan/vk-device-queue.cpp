@@ -96,32 +96,36 @@ void VulkanDeviceQueue::flushStepA()
 {
     m_api->vkEndCommandBuffer(m_commandBuffer);
 
-    VkPipelineStageFlags stageFlags = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
-
-    VkSubmitInfo submitInfo = {};
-    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    VkSubmitInfo2 submitInfo = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
 
     // Wait semaphores
+    VkSemaphoreSubmitInfo waitSemaphoreInfo = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     if (isCurrent(EventType::BeginFrame))
     {
-        submitInfo.waitSemaphoreCount = 1;
-        submitInfo.pWaitSemaphores = &m_currentSemaphores[int(EventType::BeginFrame)];
+        waitSemaphoreInfo.semaphore = m_currentSemaphores[int(EventType::BeginFrame)];
+        waitSemaphoreInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        submitInfo.waitSemaphoreInfoCount = 1;
+        submitInfo.pWaitSemaphoreInfos = &waitSemaphoreInfo;
     }
 
-    submitInfo.pWaitDstStageMask = &stageFlags;
-    submitInfo.commandBufferCount = 1;
-    submitInfo.pCommandBuffers = &m_commandBuffer;
+    VkCommandBufferSubmitInfo commandBufferInfo = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+    commandBufferInfo.commandBuffer = m_commandBuffer;
+    submitInfo.commandBufferInfoCount = 1;
+    submitInfo.pCommandBufferInfos = &commandBufferInfo;
 
     // Signal semaphores
+    VkSemaphoreSubmitInfo signalSemaphoreInfo = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     if (isCurrent(EventType::EndFrame))
     {
-        submitInfo.signalSemaphoreCount = 1;
-        submitInfo.pSignalSemaphores = &m_currentSemaphores[int(EventType::EndFrame)];
+        signalSemaphoreInfo.semaphore = m_currentSemaphores[int(EventType::EndFrame)];
+        signalSemaphoreInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        submitInfo.signalSemaphoreInfoCount = 1;
+        submitInfo.pSignalSemaphoreInfos = &signalSemaphoreInfo;
     }
 
     FenceInfo& fence = m_fences[m_commandBufferIndex];
 
-    m_api->vkQueueSubmit(m_queue, 1, &submitInfo, fence.fence);
+    m_api->vkQueueSubmit2(m_queue, 1, &submitInfo, fence.fence);
 
     // mark signaled fence value
     fence.value = m_nextFenceValue;
