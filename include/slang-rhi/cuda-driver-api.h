@@ -37,6 +37,7 @@ using CUtexObject = uint64_t;
 using CUsurfObject = uint64_t;
 using CUexternalMemory = struct CUextMemory_st*;
 using CUexternalSemaphore = struct CUextSemaphore_st*;
+using CUhostFn = void (*)(void* userData);
 using CUfunction = struct CUfunc_st*;
 
 #ifndef CU_UUID_HAS_BEEN_DEFINED
@@ -910,6 +911,7 @@ CUDA_SYM(CUresult (*cuModuleLoadDataEx)(CUmodule*, const void*, unsigned int, CU
 CUDA_SYM(CUresult (*cuModuleUnload)(CUmodule));
 CUDA_SYM(CUresult (*cuFuncGetAttribute)(int*, CUfunction_attribute, CUfunction));
 CUDA_SYM(CUresult (*cuLaunchKernel)(CUfunction, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, CUstream, void **, void **));
+CUDA_SYM(CUresult (*cuLaunchHostFunc)(CUstream, CUhostFn, void*));
 CUDA_SYM(CUresult (*cuMipmappedArrayGetLevel)(CUarray*, CUmipmappedArray, unsigned int));
 CUDA_SYM(CUresult (*cuArrayCreate)(CUarray*, const CUDA_ARRAY_DESCRIPTOR*)); // v2
 CUDA_SYM(CUresult (*cuArrayDestroy)(CUarray));
