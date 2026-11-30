@@ -227,26 +227,21 @@ Result DeviceImpl::uploadBufferInitData(IBuffer* buffer, Offset offset, Size siz
     copy.size = size;
     m_api.vkCmdCopyBuffer(commandBuffer, srcBuffer->m_buffer, dstBuffer->m_buffer, 1, &copy);
 
-    VkBufferMemoryBarrier dstBarrier = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-    dstBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    VkBufferMemoryBarrier2 dstBarrier = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+    dstBarrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    dstBarrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    dstBarrier.dstStageMask =
+        calcPipelineStageFlags(m_api.m_supportedShaderStageFlags, dstBuffer->m_desc.defaultState, false);
     dstBarrier.dstAccessMask = calcAccessFlags(dstBuffer->m_desc.defaultState);
     dstBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     dstBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     dstBarrier.buffer = dstBuffer->m_buffer;
     dstBarrier.offset = offset;
     dstBarrier.size = size;
-    m_api.vkCmdPipelineBarrier(
-        commandBuffer,
-        VK_PIPELINE_STAGE_TRANSFER_BIT,
-        calcPipelineStageFlags(m_api.m_supportedShaderStageFlags, dstBuffer->m_desc.defaultState, false),
-        0,
-        0,
-        nullptr,
-        1,
-        &dstBarrier,
-        0,
-        nullptr
-    );
+    VkDependencyInfo dependencyInfo = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependencyInfo.bufferMemoryBarrierCount = 1;
+    dependencyInfo.pBufferMemoryBarriers = &dstBarrier;
+    m_api.vkCmdPipelineBarrier2(commandBuffer, &dependencyInfo);
 
     // Both buffers must outlive the asynchronous copy. The staging handle also
     // returns its allocation to the shared heap when this fence slot retires.

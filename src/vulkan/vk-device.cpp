@@ -2020,52 +2020,35 @@ Result DeviceImpl::readBuffer(IBuffer* buffer, Offset offset, Size size, void* o
     // Copy from real buffer to staging buffer
     VkCommandBuffer commandBuffer = m_deviceQueue.getCommandBuffer();
 
-    VkBufferMemoryBarrier barrier = {};
-    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    VkBufferMemoryBarrier2 barrier = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+    barrier.srcStageMask =
+        calcPipelineStageFlags(m_api.m_supportedShaderStageFlags, bufferImpl->m_desc.defaultState, true);
     barrier.srcAccessMask = calcAccessFlags(bufferImpl->m_desc.defaultState);
+    barrier.dstStageMask = calcPipelineStageFlags(m_api.m_supportedShaderStageFlags, ResourceState::CopySource, false);
     barrier.dstAccessMask = calcAccessFlags(ResourceState::CopySource);
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.buffer = bufferImpl->m_buffer;
     barrier.offset = 0;
     barrier.size = bufferImpl->m_desc.size;
 
-    VkPipelineStageFlags srcStageFlags =
-        calcPipelineStageFlags(m_api.m_supportedShaderStageFlags, bufferImpl->m_desc.defaultState, true);
-    VkPipelineStageFlags dstStageFlags =
-        calcPipelineStageFlags(m_api.m_supportedShaderStageFlags, ResourceState::CopySource, false);
-
-    m_api.vkCmdPipelineBarrier(
-        commandBuffer,
-        srcStageFlags,
-        dstStageFlags,
-        VkDependencyFlags(0),
-        0,
-        nullptr,
-        1,
-        &barrier,
-        0,
-        nullptr
-    );
+    VkDependencyInfo dependencyInfo = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependencyInfo.bufferMemoryBarrierCount = 1;
+    dependencyInfo.pBufferMemoryBarriers = &barrier;
+    m_api.vkCmdPipelineBarrier2(commandBuffer, &dependencyInfo);
 
     VkBufferCopy copyInfo = {};
     copyInfo.size = size;
     copyInfo.srcOffset = offset;
     m_api.vkCmdCopyBuffer(commandBuffer, bufferImpl->m_buffer, staging, 1, &copyInfo);
 
-    std::swap(barrier.srcAccessMask, barrier.dstAccessMask);
-    std::swap(srcStageFlags, dstStageFlags);
-
-    m_api.vkCmdPipelineBarrier(
-        commandBuffer,
-        srcStageFlags,
-        dstStageFlags,
-        VkDependencyFlags(0),
-        0,
-        nullptr,
-        1,
-        &barrier,
-        0,
-        nullptr
-    );
+    // Transition back to the default state.
+    barrier.srcStageMask = calcPipelineStageFlags(m_api.m_supportedShaderStageFlags, ResourceState::CopySource, true);
+    barrier.srcAccessMask = calcAccessFlags(ResourceState::CopySource);
+    barrier.dstStageMask =
+        calcPipelineStageFlags(m_api.m_supportedShaderStageFlags, bufferImpl->m_desc.defaultState, false);
+    barrier.dstAccessMask = calcAccessFlags(bufferImpl->m_desc.defaultState);
+    m_api.vkCmdPipelineBarrier2(commandBuffer, &dependencyInfo);
 
     m_deviceQueue.flushAndWait();
 
