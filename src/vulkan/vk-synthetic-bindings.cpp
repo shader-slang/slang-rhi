@@ -89,6 +89,8 @@ Result RootShaderObjectLayoutImpl::Builder::addSyntheticResources()
             );
             return SLANG_E_INVALID_ARG;
         }
+        if (resource.scope != SyntheticResourceScope::Global)
+            return SLANG_E_NOT_IMPLEMENTED;
         bool reflectedSet = m_mapSpaceToDescriptorSetIndex.find(resource.space) != m_mapSpaceToDescriptorSetIndex.end();
         reflectedSet |= uint32_t(resource.space) < m_descriptorSetLayouts.size() &&
                         m_descriptorSetLayouts[resource.space] != VK_NULL_HANDLE;

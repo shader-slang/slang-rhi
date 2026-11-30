@@ -720,6 +720,15 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         desc.binding = 11;
         checkCreateFails(desc, SLANG_E_INVALID_ARG);
         CHECK(callback.errors.find("separate Vulkan descriptor set") != std::string::npos);
+        callback.errors.clear();
+
+        // Scope is rejected before the occupied-set check.
+        desc = makeSyntheticResourceDesc();
+        desc.space = 0;
+        desc.binding = 11;
+        desc.scope = SyntheticResourceScope::EntryPoint;
+        desc.entryPointIndex = 0;
+        checkCreateFails(desc, SLANG_E_NOT_IMPLEMENTED);
     }
 
     if (testDevice->getDeviceType() == DeviceType::CUDA)
