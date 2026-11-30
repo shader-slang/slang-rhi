@@ -2588,6 +2588,8 @@ struct SamplePosition
 struct RenderState
 {
     uint32_t stencilRef = 0;
+    /// Constant blend color (RGBA), used by BlendFactor::BlendColor and BlendFactor::InvBlendColor.
+    float blendConstant[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     Viewport viewports[16];
     uint32_t viewportCount = 0;
     /// One per viewport: scissorRectCount must equal viewportCount.
@@ -3741,7 +3743,13 @@ struct DeviceDesc
     bool enableRayTracing = true;
 
     /// Size of a page in staging heap.
+    /// Allocations larger than a page get a dedicated page (rounded up to a multiple of the page size).
     Size stagingHeapPageSize = 16 * 1024 * 1024;
+
+    /// Maximum amount of empty staging memory (in bytes) each staging heap keeps around for reuse.
+    /// Empty pages beyond this budget are released, least recently used first.
+    /// Retaining pages avoids re-creating staging buffers for repeated large uploads/readbacks.
+    Size stagingHeapRetainSize = 256 * 1024 * 1024;
 
     // Configuration for bindless resources.
     BindlessDesc bindless = {};

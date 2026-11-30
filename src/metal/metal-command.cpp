@@ -143,6 +143,7 @@ public:
     void cmdConvertCooperativeVectorMatrix(const commands::ConvertCooperativeVectorMatrix& cmd);
     void cmdSetBufferState(const commands::SetBufferState& cmd);
     void cmdSetTextureState(const commands::SetTextureState& cmd);
+    void cmdInitializeTexture(const commands::InitializeTexture& cmd);
     void cmdGlobalBarrier(const commands::GlobalBarrier& cmd);
     void cmdAliasResources(const commands::AliasResources& cmd);
     void cmdPushDebugGroup(const commands::PushDebugGroup& cmd);
@@ -565,6 +566,12 @@ void CommandRecorder::cmdSetRenderState(const commands::SetRenderState& cmd)
     bool updatePipeline = !m_renderStateValid || cmd.pipeline != m_renderPipeline;
     bool updateBindings = updatePipeline || cmd.bindingData != m_bindingData;
     bool updateStencilRef = !m_renderStateValid || state.stencilRef != m_renderState.stencilRef;
+    bool updateBlendConstant = !m_renderStateValid || !arraysEqual(
+                                                          SLANG_COUNT_OF(state.blendConstant),
+                                                          SLANG_COUNT_OF(m_renderState.blendConstant),
+                                                          state.blendConstant,
+                                                          m_renderState.blendConstant
+                                                      );
     bool updateVertexBuffers = !m_renderStateValid || !arraysEqual(
                                                           state.vertexBufferCount,
                                                           m_renderState.vertexBufferCount,
@@ -703,7 +710,15 @@ void CommandRecorder::cmdSetRenderState(const commands::SetRenderState& cmd)
     ); // TODO correct?
     encoder->setDepthBias(rasterizer.depthBias, rasterizer.slopeScaledDepthBias, rasterizer.depthBiasClamp);
     encoder->setTriangleFillMode(translateTriangleFillMode(rasterizer.fillMode));
-    // encoder->setBlendColor(); // not supported by rhi
+    if (updateBlendConstant)
+    {
+        encoder->setBlendColor(
+            state.blendConstant[0],
+            state.blendConstant[1],
+            state.blendConstant[2],
+            state.blendConstant[3]
+        );
+    }
     if (m_useDepthStencil)
     {
         encoder->setDepthStencilState(m_renderPipeline->m_depthStencilState.get());
@@ -1044,6 +1059,11 @@ void CommandRecorder::cmdAliasResources(const commands::AliasResources& cmd)
 {
     SLANG_UNUSED(cmd);
     cmdGlobalBarrier({});
+}
+
+void CommandRecorder::cmdInitializeTexture(const commands::InitializeTexture& cmd)
+{
+    SLANG_UNUSED(cmd);
 }
 
 void CommandRecorder::cmdGlobalBarrier(const commands::GlobalBarrier& cmd)
