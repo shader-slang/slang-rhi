@@ -889,7 +889,9 @@ Result DeviceImpl::initVulkanDevice(
         );
 
         // Multiple viewports use the core (Vulkan 1.3) dynamic viewport/scissor state with count.
-        if (m_api.m_deviceFeatures.multiViewport &&
+        // Physical support does not establish which features an imported device enabled, so only report
+        // this for devices created by slang-rhi.
+        if (!desc.existingDeviceHandles.handles[2] && m_api.m_deviceFeatures.multiViewport &&
             (extendedFeatures.vulkan12Features.shaderOutputViewportIndex ||
              extensionNames.count(VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME)))
             availableFeatures.push_back(Feature::ViewportArrayIndex);
