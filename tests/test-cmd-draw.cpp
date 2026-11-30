@@ -912,6 +912,21 @@ GPU_TEST_CASE("cmd-draw-viewport-array", D3D11 | D3D12 | Vulkan)
     }
 }
 
+// Returns a pointer to the RGBA32Float pixel at (x, y) of a texture read back with readTexture.
+static const float* getPixel(ISlangBlob* data, const SubresourceLayout& layout, uint32_t x, uint32_t y)
+{
+    auto row = static_cast<const uint8_t*>(data->getBufferPointer()) + y * layout.rowPitch;
+    return reinterpret_cast<const float*>(row) + x * 4;
+}
+
+static void checkPixel(const float* pixel, float r, float g, float b, float a)
+{
+    CHECK(pixel[0] == r);
+    CHECK(pixel[1] == g);
+    CHECK(pixel[2] == b);
+    CHECK(pixel[3] == a);
+}
+
 // Changing only the viewport and scissor rect between two draws must take effect for the second draw.
 GPU_TEST_CASE("cmd-draw-change-viewport-scissor", D3D11 | D3D12 | Vulkan | Metal | WGPU)
 {
