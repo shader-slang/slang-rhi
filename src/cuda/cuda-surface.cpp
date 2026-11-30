@@ -339,7 +339,7 @@ Result SurfaceImpl::createVulkanDevice()
     for (uint32_t i = 0; i < physicalDeviceCount; ++i)
     {
         // Get Vulkan device LUID.
-        VkPhysicalDeviceIDPropertiesKHR idProps = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES_KHR};
+        VkPhysicalDeviceIDProperties idProps = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
         VkPhysicalDeviceProperties2 props = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
         props.pNext = &idProps;
         m_api.vkGetPhysicalDeviceProperties2(physicalDevices[i], &props);
