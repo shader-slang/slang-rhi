@@ -20,9 +20,9 @@ VkDescriptorPool DescriptorSetAllocator::newPool()
     poolSizes.push_back(VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4096});
     poolSizes.push_back(VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 4096});
     poolSizes.push_back(VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 16});
-    if (m_api->m_extendedFeatures.inlineUniformBlockFeatures.inlineUniformBlock)
+    if (m_api->m_extendedFeatures.vulkan13Features.inlineUniformBlock)
     {
-        poolSizes.push_back(VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK_EXT, 16});
+        poolSizes.push_back(VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK, 16});
     }
     if (m_api->m_extendedFeatures.accelerationStructureFeatures.accelerationStructure)
     {

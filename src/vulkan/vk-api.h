@@ -150,8 +150,8 @@ protected:
     \
     x(vkGetBufferMemoryRequirements) \
     x(vkGetImageMemoryRequirements) \
-    x(vkGetBufferMemoryRequirements2) \
-    x(vkGetImageMemoryRequirements2) \
+    x(vkGetDeviceBufferMemoryRequirements) \
+    x(vkGetDeviceImageMemoryRequirements) \
     x(vkGetBufferDeviceAddress) \
     x(vkGetDescriptorSetLayoutSupport) \
     x(vkGetSemaphoreCounterValue) \
@@ -285,7 +285,6 @@ protected:
 
 #define VK_API_DEVICE_OPT_PROCS(x) \
     VK_API_DEVICE_PLATFORM_OPT_PROCS(x) \
-    x(vkCmdSetPrimitiveTopologyEXT) \
     x(vkCmdBuildAccelerationStructuresKHR) \
     x(vkCmdCopyAccelerationStructureKHR) \
     x(vkCmdCopyAccelerationStructureToMemoryKHR) \
@@ -345,11 +344,6 @@ protected:
 
 struct VulkanExtendedFeatures
 {
-    // 16 bit storage features
-    VkPhysicalDevice16BitStorageFeatures storage16BitFeatures = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES_KHR
-    };
-
     // Atomic Float features
     VkPhysicalDeviceShaderAtomicFloatFeaturesEXT atomicFloatFeatures = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT
@@ -361,11 +355,6 @@ struct VulkanExtendedFeatures
     // Image int64 atomic features
     VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT imageInt64AtomicFeatures = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT
-    };
-
-    // Extended dynamic state features
-    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT extendedDynamicStateFeatures = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT
     };
 
     // Acceleration structure features
@@ -395,11 +384,6 @@ struct VulkanExtendedFeatures
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_MOTION_BLUR_FEATURES_NV
     };
 
-    // Inline uniform block features
-    VkPhysicalDeviceInlineUniformBlockFeaturesEXT inlineUniformBlockFeatures = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_FEATURES_EXT
-    };
-
     // Robustness2 features
     VkPhysicalDeviceRobustness2FeaturesEXT robustness2Features = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT
@@ -408,11 +392,6 @@ struct VulkanExtendedFeatures
     // Ray tracing invocation reorder features
     VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV rayTracingInvocationReorderFeatures = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_NV
-    };
-
-    // Variable pointers features
-    VkPhysicalDeviceVariablePointerFeaturesKHR variablePointersFeatures = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTER_FEATURES_KHR
     };
 
     // Compute shader derivatives features
@@ -430,13 +409,13 @@ struct VulkanExtendedFeatures
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT
     };
 
-    // Multiview features
-    VkPhysicalDeviceMultiviewFeaturesKHR multiviewFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES_KHR};
-
     // Fragment shading rate features
     VkPhysicalDeviceFragmentShadingRateFeaturesKHR fragmentShadingRateFeatures = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR
     };
+
+    // Vulkan 1.1 features.
+    VkPhysicalDeviceVulkan11Features vulkan11Features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
 
     // Vulkan 1.2 features.
     VkPhysicalDeviceVulkan12Features vulkan12Features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
@@ -446,16 +425,6 @@ struct VulkanExtendedFeatures
 
     // Vulkan 1.4 features.
     VkPhysicalDeviceVulkan14Features vulkan14Features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
-
-    // Draw parameters features
-    VkPhysicalDeviceShaderDrawParametersFeatures shaderDrawParametersFeatures = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES
-    };
-
-    // Dynamic rendering features
-    VkPhysicalDeviceDynamicRenderingFeaturesKHR dynamicRenderingFeatures = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR
-    };
 
     // Custom border color features
     VkPhysicalDeviceCustomBorderColorFeaturesEXT customBorderColorFeatures = {
@@ -487,11 +456,6 @@ struct VulkanExtendedFeatures
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_QUAD_CONTROL_FEATURES_KHR
     };
 
-    // Integer dot product features.
-    VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR shaderIntegerDotProductFeatures{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES_KHR,
-    };
-
     // Cooperative vector features.
     VkPhysicalDeviceCooperativeVectorFeaturesNV cooperativeVectorFeatures = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_FEATURES_NV
@@ -515,11 +479,6 @@ struct VulkanExtendedFeatures
     // Cooperative matrix 1 features.
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR cooperativeMatrix1Features = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR
-    };
-
-    // Descriptor indexing features
-    VkPhysicalDeviceDescriptorIndexingFeatures descriptorIndexingFeatures = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES
     };
 
     // Mutable descriptor type features
@@ -560,11 +519,6 @@ struct VulkanExtendedFeatures
     // Subgroup partitioned features (the EXT version of the NV subgroup partitioned extension).
     VkPhysicalDeviceShaderSubgroupPartitionedFeaturesEXT shaderSubgroupPartitionedFeatures = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_PARTITIONED_FEATURES_EXT
-    };
-
-    // Shader demote to helper invocation features
-    VkPhysicalDeviceShaderDemoteToHelperInvocationFeaturesEXT shaderDemoteToHelperInvocationFeatures = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES_EXT
     };
 
     // Shader bfloat16 features
