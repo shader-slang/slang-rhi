@@ -1297,16 +1297,12 @@ Result DeviceImpl::createSurface(WindowHandle windowHandle, ISurface** outSurfac
 
 Result DeviceImpl::createBuffer(
     const D3D12_RESOURCE_DESC& resourceDesc,
-    const void* srcData,
-    Size srcDataSize,
     D3D12_RESOURCE_STATES finalState,
     D3D12Resource& resourceOut,
     bool isShared,
     MemoryType memoryType
 )
 {
-    const Size bufferSize = Size(resourceDesc.Width);
-
     D3D12_HEAP_PROPERTIES heapProps = makeHeapProperties(D3D12_HEAP_TYPE_DEFAULT);
 
     D3D12_HEAP_FLAGS flags = D3D12_HEAP_FLAG_NONE;
@@ -1320,8 +1316,6 @@ Result DeviceImpl::createBuffer(
     switch (memoryType)
     {
     case MemoryType::ReadBack:
-        SLANG_RHI_ASSERT(!srcData);
-
         heapProps.Type = D3D12_HEAP_TYPE_READBACK;
         desc.Flags = D3D12_RESOURCE_FLAG_NONE;
         initialState |= D3D12_RESOURCE_STATE_COPY_DEST;
@@ -1345,50 +1339,6 @@ Result DeviceImpl::createBuffer(
     SLANG_RETURN_ON_FAIL(
         resourceOut.initCommitted(m_device, heapProps, flags, desc, initialState, nullptr, m_allocator)
     );
-
-    if (srcData)
-    {
-        D3D12Resource uploadResource;
-
-        if (memoryType == MemoryType::DeviceLocal)
-        {
-            // If the buffer is on the default heap, create upload buffer.
-            D3D12_RESOURCE_DESC uploadDesc(resourceDesc);
-            uploadDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
-            heapProps.Type = D3D12_HEAP_TYPE_UPLOAD;
-
-            SLANG_RETURN_ON_FAIL(uploadResource.initCommitted(
-                m_device,
-                heapProps,
-                D3D12_HEAP_FLAG_NONE,
-                uploadDesc,
-                D3D12_RESOURCE_STATE_GENERIC_READ,
-                nullptr,
-                m_allocator
-            ));
-        }
-
-        // Be careful not to actually copy a resource here.
-        D3D12Resource& uploadResourceRef = (memoryType == MemoryType::DeviceLocal) ? uploadResource : resourceOut;
-
-        // Copy data to the intermediate upload heap and then schedule a copy
-        // from the upload heap to the vertex buffer.
-        UINT8* dstData;
-        D3D12_RANGE readRange = {}; // We do not intend to read from this resource on the CPU.
-
-        ID3D12Resource* dxUploadResource = uploadResourceRef.getResource();
-
-        SLANG_D3D_RETURN_ON_FAIL_REPORT(dxUploadResource->Map(0, &readRange, reinterpret_cast<void**>(&dstData)), this);
-        ::memcpy(dstData, srcData, srcDataSize);
-        dxUploadResource->Unmap(0, nullptr);
-
-        if (memoryType == MemoryType::DeviceLocal)
-        {
-            ID3D12GraphicsCommandList* commandList = beginImmediateCommandList();
-            commandList->CopyBufferRegion(resourceOut, 0, uploadResourceRef, 0, bufferSize);
-            endImmediateCommandList();
-        }
-    }
 
     return SLANG_OK;
 }
@@ -1686,81 +1636,46 @@ Result DeviceImpl::createBuffer(const BufferDesc& desc_, const void* initData, I
         SLANG_RETURN_ON_FAIL(validateResourcePlacement(this, desc.heap, desc.heapOffset, requirements));
 
         ResourceHeapImpl* heap = checked_cast<ResourceHeapImpl*>(desc.heap);
-        const D3D12_RESOURCE_STATES placedInitialState =
-            initData && desc.memoryType == MemoryType::DeviceLocal
-                ? D3D12_RESOURCE_STATE_COPY_DEST
-                : getPlacedResourceInitialState(desc.memoryType, initialState);
-        SLANG_RETURN_ON_FAIL(
-            buffer->m_resource
-                .initPlaced(m_device, heap->m_heap, desc.heapOffset, bufferDesc, placedInitialState, nullptr)
-        );
+        SLANG_RETURN_ON_FAIL(buffer->m_resource.initPlaced(
+            m_device,
+            heap->m_heap,
+            desc.heapOffset,
+            bufferDesc,
+            getPlacedResourceInitialState(desc.memoryType, initialState),
+            nullptr
+        ));
         buffer->setPlacement(heap, desc.heapOffset, requirements.size);
-
-        if (initData)
-        {
-            if (desc.memoryType == MemoryType::DeviceLocal)
-            {
-                D3D12Resource uploadResource;
-                D3D12_HEAP_PROPERTIES uploadProps = makeHeapProperties(D3D12_HEAP_TYPE_UPLOAD);
-                D3D12_RESOURCE_DESC uploadDesc = bufferDesc;
-                uploadDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
-                SLANG_RETURN_ON_FAIL(uploadResource.initCommitted(
-                    m_device,
-                    uploadProps,
-                    D3D12_HEAP_FLAG_NONE,
-                    uploadDesc,
-                    D3D12_RESOURCE_STATE_GENERIC_READ,
-                    nullptr,
-                    m_allocator
-                ));
-
-                UINT8* dstData = nullptr;
-                D3D12_RANGE readRange = {};
-                SLANG_D3D_RETURN_ON_FAIL_REPORT(
-                    uploadResource.getResource()->Map(0, &readRange, reinterpret_cast<void**>(&dstData)),
-                    this
-                );
-                ::memcpy(dstData, initData, desc.size);
-                uploadResource.getResource()->Unmap(0, nullptr);
-
-                ID3D12GraphicsCommandList* commandList = beginImmediateCommandList();
-                commandList->CopyBufferRegion(buffer->m_resource, 0, uploadResource, 0, desc.size);
-                if (initialState != D3D12_RESOURCE_STATE_COPY_DEST)
-                {
-                    D3D12_RESOURCE_BARRIER barrier = {};
-                    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-                    barrier.Transition.pResource = buffer->m_resource;
-                    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-                    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-                    barrier.Transition.StateAfter = initialState;
-                    commandList->ResourceBarrier(1, &barrier);
-                }
-                endImmediateCommandList();
-            }
-            else
-            {
-                UINT8* dstData = nullptr;
-                D3D12_RANGE readRange = {};
-                SLANG_D3D_RETURN_ON_FAIL_REPORT(
-                    buffer->m_resource.getResource()->Map(0, &readRange, reinterpret_cast<void**>(&dstData)),
-                    this
-                );
-                ::memcpy(dstData, initData, desc.size);
-                buffer->m_resource.getResource()->Unmap(0, nullptr);
-            }
-        }
     }
     else
     {
         SLANG_RETURN_ON_FAIL(createBuffer(
             bufferDesc,
-            initData,
-            desc.size,
             initialState,
             buffer->m_resource,
             is_set(desc.usage, BufferUsage::Shared),
             desc.memoryType
         ));
+    }
+
+    if (initData)
+    {
+        if (desc.memoryType == MemoryType::DeviceLocal)
+        {
+            // Stage the data and copy it on the graphics queue. The buffer starts in its default state,
+            // which the command encoder's state tracking assumes.
+            SLANG_RETURN_ON_FAIL(uploadBufferDataInternal(buffer, 0, desc.size, initData));
+        }
+        else
+        {
+            UINT8* dstData = nullptr;
+            D3D12_RANGE readRange = {};
+            SLANG_D3D_RETURN_ON_FAIL_REPORT(
+                buffer->m_resource.getResource()->Map(0, &readRange, reinterpret_cast<void**>(&dstData)),
+                this
+            );
+            ::memcpy(dstData, initData, desc.size);
+            buffer->m_resource.getResource()->Unmap(0, nullptr);
+        }
     }
 
     if (desc.label)
@@ -1907,67 +1822,6 @@ Result DeviceImpl::createInputLayout(const InputLayoutDesc& desc, IInputLayout**
     return SLANG_OK;
 }
 
-Result DeviceImpl::readBuffer(IBuffer* buffer, Offset offset, Size size, void* outData)
-{
-    auto bufferImpl = checked_cast<BufferImpl*>(buffer);
-    if (offset + size > bufferImpl->m_desc.size)
-    {
-        return SLANG_FAIL;
-    }
-
-    // This will be slow!!! - it blocks CPU on GPU completion
-    D3D12Resource& resource = bufferImpl->m_resource;
-
-    D3D12Resource stageBuf;
-    if (bufferImpl->m_desc.memoryType != MemoryType::ReadBack)
-    {
-        ID3D12GraphicsCommandList* commandList = beginImmediateCommandList();
-
-        // Readback heap
-        D3D12_HEAP_PROPERTIES heapProps = makeHeapProperties(D3D12_HEAP_TYPE_READBACK);
-
-        // Resource to readback to
-        D3D12_RESOURCE_DESC stagingDesc;
-        initBufferDesc(size, stagingDesc);
-
-        SLANG_RETURN_ON_FAIL(stageBuf.initCommitted(
-            m_device,
-            heapProps,
-            D3D12_HEAP_FLAG_NONE,
-            stagingDesc,
-            D3D12_RESOURCE_STATE_COPY_DEST,
-            nullptr,
-            m_allocator
-        ));
-
-        // Do the copy
-        commandList->CopyBufferRegion(stageBuf, 0, resource, offset, size);
-
-        // Wait until complete
-        endImmediateCommandList();
-    }
-
-    D3D12Resource& stageBufRef = bufferImpl->m_desc.memoryType != MemoryType::ReadBack ? stageBuf : resource;
-
-    // Map and copy
-    {
-        UINT8* data;
-        D3D12_RANGE readRange = {0, size};
-
-        SLANG_D3D_RETURN_ON_FAIL_REPORT(
-            stageBufRef.getResource()->Map(0, &readRange, reinterpret_cast<void**>(&data)),
-            this
-        );
-
-        // Copy to memory buffer
-        std::memcpy(outData, data, size);
-
-        stageBufRef.getResource()->Unmap(0, nullptr);
-    }
-
-    return SLANG_OK;
-}
-
 Result DeviceImpl::createShaderProgram(
     const ShaderProgramDesc& desc,
     IShaderProgram** outProgram,
@@ -2026,46 +1880,6 @@ Result DeviceImpl::createShaderTable(const ShaderTableDesc& desc, IShaderTable**
     RefPtr<ShaderTableImpl> result = new ShaderTableImpl(this, desc);
     returnComPtr(outShaderTable, result);
     return SLANG_OK;
-}
-
-ID3D12GraphicsCommandList* DeviceImpl::beginImmediateCommandList()
-{
-    m_immediateCommandList.mutex.lock();
-    if (!m_immediateCommandList.commandAllocator)
-    {
-        SLANG_RETURN_NULL_ON_FAIL(m_device->CreateCommandAllocator(
-            D3D12_COMMAND_LIST_TYPE_DIRECT,
-            IID_PPV_ARGS(m_immediateCommandList.commandAllocator.writeRef())
-        ));
-    }
-    else
-    {
-        m_immediateCommandList.commandAllocator->Reset();
-    }
-    if (!m_immediateCommandList.commandList)
-    {
-        SLANG_RETURN_NULL_ON_FAIL(m_device->CreateCommandList(
-            0,
-            D3D12_COMMAND_LIST_TYPE_DIRECT,
-            m_immediateCommandList.commandAllocator,
-            nullptr,
-            IID_PPV_ARGS(m_immediateCommandList.commandList.writeRef())
-        ));
-    }
-    else
-    {
-        m_immediateCommandList.commandList->Reset(m_immediateCommandList.commandAllocator, nullptr);
-    }
-    return m_immediateCommandList.commandList;
-}
-
-void DeviceImpl::endImmediateCommandList()
-{
-    m_immediateCommandList.commandList->Close();
-    ID3D12CommandList* commandLists[] = {m_immediateCommandList.commandList.get()};
-    m_queue->m_d3dQueue->ExecuteCommandLists(1, commandLists);
-    m_queue->waitOnHost();
-    m_immediateCommandList.mutex.unlock();
 }
 
 void DeviceImpl::flushValidationMessages()
