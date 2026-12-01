@@ -481,8 +481,18 @@ Result DeviceImpl::initVulkanInstance(
         // the layer is known earlier). It might, for example, be absent
         // from the system library search path, and not referenced with an
         // absolute path in VkLayer_khronos_validation.json.
-        // VK_ERROR_INCOMPATIBLE_DRIVER means the Vulkan loader doesn't support kMinVulkanApiVersion.
-        if (m_api.vkCreateInstance(&instanceCreateInfo, nullptr, &instance) != VK_SUCCESS)
+        VkResult result = m_api.vkCreateInstance(&instanceCreateInfo, nullptr, &instance);
+        if (result == VK_ERROR_INCOMPATIBLE_DRIVER)
+        {
+            // The Vulkan loader or driver doesn't support kMinVulkanApiVersion.
+            printError(
+                "Failed to create Vulkan instance: Vulkan %u.%u or newer is required.\n",
+                VK_VERSION_MAJOR(kMinVulkanApiVersion),
+                VK_VERSION_MINOR(kMinVulkanApiVersion)
+            );
+            return SLANG_E_NOT_AVAILABLE;
+        }
+        if (result != VK_SUCCESS)
             instance = VK_NULL_HANDLE;
     }
     else
@@ -1313,9 +1323,15 @@ Result DeviceImpl::initVulkanDevice(
             availableCapabilities.push_back(Capability::spvVariablePointersKHR);
         }
 
-        // Enable all supported Vulkan 1.1, 1.2 and 1.3 core features. The pNext chain of VkDeviceCreateInfo must
-        // not contain these together with the feature structs of the promoted extensions, so features that are
-        // core in Vulkan 1.3 must only be queried and enabled through these structs.
+        // Don't enable core features that have a runtime cost or that the backend doesn't use.
+        // robustImageAccess adds bounds checks to every image access.
+        extendedFeatures.vulkan13Features.robustImageAccess = VK_FALSE;
+        extendedFeatures.vulkan11Features.protectedMemory = VK_FALSE;
+        extendedFeatures.vulkan11Features.samplerYcbcrConversion = VK_FALSE;
+
+        // Enable the remaining supported Vulkan 1.1, 1.2 and 1.3 core features. The pNext chain of
+        // VkDeviceCreateInfo must not contain these together with the feature structs of the promoted extensions,
+        // so features that are core in Vulkan 1.3 must only be queried and enabled through these structs.
         const auto enableCoreFeatures = [&](auto& features)
         {
             using T = std::remove_reference_t<decltype(features)>;
@@ -1555,7 +1571,18 @@ Result DeviceImpl::initVulkanDevice(
         return SLANG_FAIL;
     }
     m_api.initDerivedDeviceProperties();
-    SLANG_RETURN_ON_FAIL(m_api.initDeviceProcs(m_device));
+    if (SLANG_FAILED(m_api.initDeviceProcs(m_device)))
+    {
+        // Vulkan 1.3 entry points are not available if the instance was created with an older apiVersion,
+        // which can only happen for an imported instance.
+        printError(
+            "Failed to load Vulkan device entry points. The Vulkan instance must be created with "
+            "VkApplicationInfo::apiVersion set to Vulkan %u.%u or newer.\n",
+            VK_VERSION_MAJOR(kMinVulkanApiVersion),
+            VK_VERSION_MINOR(kMinVulkanApiVersion)
+        );
+        return SLANG_FAIL;
+    }
 
     if (m_calibratedTimestampSupport.available && m_api.vkGetCalibratedTimestampsKHR)
     {
@@ -1664,7 +1691,8 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     Result instanceResult = initVulkanInstance(desc, extendedDesc, debugLayerOptions);
     // If instance creation failed due to missing debug layers,
     // disable debug layers and try again (if they were optional).
-    if (SLANG_FAILED(instanceResult) && debugLayerOptions.isDebugLayersEnabled())
+    if (SLANG_FAILED(instanceResult) && instanceResult != SLANG_E_NOT_AVAILABLE &&
+        debugLayerOptions.isDebugLayersEnabled())
     {
         bool debugLayersRequired = debugLayerOptions.required;
         printMessage(
