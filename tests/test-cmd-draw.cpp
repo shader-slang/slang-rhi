@@ -711,15 +711,17 @@ struct HalvesDrawTest
     ComPtr<IRenderPipeline> pipeline;
     ComPtr<ICommandEncoder> encoder;
     ComPtr<IRenderPassEncoder> pass;
+    bool perInstance = false;
 
     static constexpr float kRed[4] = {1, 0, 0, 1};
     static constexpr float kGreen[4] = {0, 1, 0, 1};
     static constexpr float kClear[4] = {0, 0, 0, 0};
 
     // With perInstance, the color comes from the instance buffer and the position is offset by it.
-    void init(IDevice* device_, bool perInstance)
+    void init(IDevice* device_, bool perInstance_)
     {
         device = device_;
+        perInstance = perInstance_;
 
         const char* shaderSource = R"(
             struct VertexOutput
@@ -834,7 +836,8 @@ struct HalvesDrawTest
         REQUIRE_CALL(device->createRenderPipeline(pipelineDesc, pipeline.writeRef()));
     }
 
-    // Full-target viewport and scissor rect, the vertex buffer at offset 0 and the instance buffer.
+    // Full-target viewport and scissor rect, the vertex buffer at offset 0 and, with perInstance, the
+    // instance buffer. Binds exactly one buffer per vertex stream of the input layout.
     RenderState defaultState()
     {
         RenderState state = {};
@@ -843,8 +846,12 @@ struct HalvesDrawTest
         state.scissorRects[0] = ScissorRect::fromSize(kSize, kSize);
         state.scissorRectCount = 1;
         state.vertexBuffers[0] = vertexBuffer;
-        state.vertexBuffers[1] = instanceBuffer;
-        state.vertexBufferCount = 2;
+        state.vertexBufferCount = 1;
+        if (perInstance)
+        {
+            state.vertexBuffers[1] = instanceBuffer;
+            state.vertexBufferCount = 2;
+        }
         return state;
     }
 
