@@ -108,6 +108,31 @@ colorAttachment.view = texture->getDefaultView();
 Command recording then retains the view internally. The raw pointer in the
 attachment descriptor itself owns no reference.
 
+## Deferred resource initialization
+
+On D3D12 and Vulkan, resource initialization is not submitted at creation. Buffer
+and texture init data, Vulkan texture layout initialization and shader table
+uploads are recorded into a deferred command encoder on the graphics queue. The
+queue submits this work as a separate submission at the start of the next
+`submit()` or `waitOnHost()`, so it executes before any work that can observe it
+and does not wait on the application's fences. Operations built on these, such
+as `readBuffer()` and `readTexture()`, observe initialized contents without an
+explicit submission.
+
+Resources created with `BufferUsage::Shared` or `TextureUsage::Shared` are
+submitted at creation (and waited on, except D3D12 textures), so other APIs can
+access them immediately.
+
+**Applications that submit to the native queue directly must call
+`waitOnHost()` or `submit()` first:** work submitted through a queue's native
+handle bypasses the deferred work, and can otherwise observe uninitialized
+resources. The same applies to non-shared resources accessed through native
+handles by other APIs.
+
+The deferred command buffer retains its resources and staging allocations
+internally, so pending work keeps neither the resources nor the device alive.
+Device shutdown discards it without submitting.
+
 ## Shutdown and deferred deletion
 
 For D3D12, Vulkan, CUDA, and Metal, device teardown follows this order:
