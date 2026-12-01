@@ -688,7 +688,7 @@ void CommandExecutor::cmdDraw(const commands::Draw& cmd)
         cmd.args.vertexCount,
         cmd.args.instanceCount,
         cmd.args.startVertexLocation,
-        cmd.args.startIndexLocation
+        cmd.args.startInstanceLocation
     );
 }
 
