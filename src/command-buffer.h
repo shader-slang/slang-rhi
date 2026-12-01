@@ -60,6 +60,8 @@ public:
     /// (D3D12, Vulkan) flush it as a separate submission at the start of submit() and waitOnHost(),
     /// so it executes before any work that can observe it, and only submit() and waitOnHost() access
     /// the native queue. Thread-safe.
+    /// The callback runs while holding the deferred-work mutex, so it must only record commands: it must
+    /// not call submit(), waitOnHost() or anything else that flushes deferred work, which would deadlock.
     Result encodeDeferred(const std::function<Result(CommandEncoder*)>& func);
 
     /// Finish the deferred command encoder. Returns a null command buffer if there is no deferred work.

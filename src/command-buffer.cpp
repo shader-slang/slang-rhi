@@ -39,11 +39,32 @@ Result CommandQueue::finishDeferred(ComPtr<ICommandBuffer>& outCommandBuffer)
 
 Result CommandQueue::flushDeferred()
 {
+    // The deferred encoder has been taken from the queue at this point, so a failure drops its work for
+    // good: the resources it initializes are left uninitialized (and on Vulkan, textures are left in the
+    // undefined layout while state tracking assumes their default state). Report it so this is diagnosable.
     ComPtr<ICommandBuffer> commandBuffer;
-    SLANG_RETURN_ON_FAIL(finishDeferred(commandBuffer));
+    Result result = finishDeferred(commandBuffer);
+    if (SLANG_FAILED(result))
+    {
+        getDevice()->printError(
+            "Failed to finish deferred resource initialization work (0x%08x); affected resources are left "
+            "uninitialized.\n",
+            unsigned(result)
+        );
+        return result;
+    }
     if (!commandBuffer)
         return SLANG_OK;
-    return submitInternal(commandBuffer);
+    result = submitInternal(commandBuffer);
+    if (SLANG_FAILED(result))
+    {
+        getDevice()->printError(
+            "Failed to submit deferred resource initialization work (0x%08x); affected resources are left "
+            "uninitialized.\n",
+            unsigned(result)
+        );
+    }
+    return result;
 }
 
 void CommandQueue::discardDeferred()
