@@ -19,6 +19,7 @@
 #include "shader.h"
 #include "pipeline.h"
 
+#include <atomic>
 #include <cstddef>
 #include <map>
 #include <memory>

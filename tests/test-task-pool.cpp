@@ -3,6 +3,7 @@
 #include "core/task-pool.h"
 
 #include <algorithm>
+#include <atomic>
 #include <thread>
 
 using namespace rhi;

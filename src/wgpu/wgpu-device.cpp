@@ -9,6 +9,7 @@
 #include "core/common.h"
 #include "core/deferred.h"
 
+#include <algorithm>
 #include <vector>
 
 namespace rhi::wgpu {
