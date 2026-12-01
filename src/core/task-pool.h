@@ -27,6 +27,8 @@ public:
 
     virtual SLANG_NO_THROW void SLANG_MCALL waitAndReleaseTaskGroup(TaskGroupHandle group) override;
 
+    virtual SLANG_NO_THROW uint32_t SLANG_MCALL getWorkerCount() override;
+
 private:
     struct Task;
 };
@@ -56,6 +58,8 @@ public:
     virtual SLANG_NO_THROW TaskGroupHandle SLANG_MCALL createTaskGroup() override;
 
     virtual SLANG_NO_THROW void SLANG_MCALL waitAndReleaseTaskGroup(TaskGroupHandle group) override;
+
+    virtual SLANG_NO_THROW uint32_t SLANG_MCALL getWorkerCount() override;
 
 private:
     struct Task;
