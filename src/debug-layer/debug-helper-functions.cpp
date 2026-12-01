@@ -2,6 +2,7 @@
 #include "../enum-strings.h"
 #include "core/string.h"
 
+#include <algorithm>
 #include <string>
 
 namespace rhi::debug {

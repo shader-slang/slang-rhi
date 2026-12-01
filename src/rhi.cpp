@@ -19,6 +19,7 @@
 #endif
 
 #include <cstring>
+#include <iterator>
 #include <vector>
 
 namespace rhi {

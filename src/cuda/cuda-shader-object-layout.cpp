@@ -2,6 +2,7 @@
 #include "shader.h"
 #include "synthetic-resource-bindings.h"
 
+#include <algorithm>
 #include <limits>
 
 namespace rhi::cuda {

@@ -1,5 +1,6 @@
 #include "smart-pointer.h"
 
+#include <atomic>
 #include <cstdio>
 
 #if SLANG_VC

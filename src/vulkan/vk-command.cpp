@@ -17,6 +17,8 @@
 
 #include "core/static_vector.h"
 
+#include <algorithm>
+
 namespace rhi::vk {
 
 template<typename T>

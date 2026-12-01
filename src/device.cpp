@@ -7,6 +7,7 @@
 #include "debug-layer/debug-device.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cstring>
 

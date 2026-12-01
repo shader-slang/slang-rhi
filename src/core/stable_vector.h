@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <initializer_list>
 #include <iterator>
 #include <memory>

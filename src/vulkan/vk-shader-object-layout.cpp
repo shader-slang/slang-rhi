@@ -5,6 +5,8 @@
 #include "synthetic-resource-bindings.h"
 #include "vk-utils.h"
 
+#include <algorithm>
+
 namespace rhi::vk {
 
 Result ShaderObjectLayoutImpl::Builder::findOrAddDescriptorSet(uint32_t space, uint32_t* outDescriptorSetIndex)
