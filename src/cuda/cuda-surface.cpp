@@ -114,6 +114,38 @@ public:
     virtual SLANG_NO_THROW Result SLANG_MCALL present() override;
 };
 
+static void cmdImageBarrier(
+    const vk::VulkanApi& api,
+    VkCommandBuffer commandBuffer,
+    VkImage image,
+    VkPipelineStageFlags2 srcStageMask,
+    VkAccessFlags2 srcAccessMask,
+    VkPipelineStageFlags2 dstStageMask,
+    VkAccessFlags2 dstAccessMask,
+    VkImageLayout oldLayout,
+    VkImageLayout newLayout,
+    uint32_t srcQueueFamilyIndex,
+    uint32_t dstQueueFamilyIndex
+)
+{
+    VkImageMemoryBarrier2 barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = srcStageMask;
+    barrier.srcAccessMask = srcAccessMask;
+    barrier.dstStageMask = dstStageMask;
+    barrier.dstAccessMask = dstAccessMask;
+    barrier.oldLayout = oldLayout;
+    barrier.newLayout = newLayout;
+    barrier.srcQueueFamilyIndex = srcQueueFamilyIndex;
+    barrier.dstQueueFamilyIndex = dstQueueFamilyIndex;
+    barrier.image = image;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+
+    VkDependencyInfo dependencyInfo = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependencyInfo.imageMemoryBarrierCount = 1;
+    dependencyInfo.pImageMemoryBarriers = &barrier;
+    api.vkCmdPipelineBarrier2(commandBuffer, &dependencyInfo);
+}
+
 static Format translateVkFormat(VkFormat format)
 {
     return reverseMapLookup<Format, VkFormat, Format::Undefined, Format::_Count>(vk::getVkFormat, format);
@@ -388,6 +420,10 @@ Result SurfaceImpl::createVulkanDevice()
     // Timeline semaphores are used to synchronize with CUDA.
     VkPhysicalDeviceVulkan12Features vulkan12Features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     vulkan12Features.timelineSemaphore = VK_TRUE;
+
+    VkPhysicalDeviceVulkan13Features vulkan13Features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    vulkan13Features.synchronization2 = VK_TRUE;
+    vulkan12Features.pNext = &vulkan13Features;
 
     VkPhysicalDeviceFeatures2 deviceFeatures2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     deviceFeatures2.pNext = &vulkan12Features;
@@ -870,41 +906,30 @@ Result SurfaceImpl::prepareSharedTextureForCuda(FrameData& frameData)
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     SLANG_VK_RETURN_ON_FAIL(m_api.vkBeginCommandBuffer(frameData.commandBuffer, &beginInfo));
 
-    VkImageSubresourceRange subresourceRange;
-    subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    subresourceRange.baseMipLevel = 0;
-    subresourceRange.levelCount = 1;
-    subresourceRange.baseArrayLayer = 0;
-    subresourceRange.layerCount = 1;
-
-    VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    barrier.srcAccessMask = 0;
-    barrier.dstAccessMask = 0;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-    barrier.srcQueueFamilyIndex = m_queueFamilyIndex;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
-    barrier.image = frameData.sharedTexture.vulkanImage;
-    barrier.subresourceRange = subresourceRange;
-    m_api.vkCmdPipelineBarrier(
+    // Initialize the layout and release the shared texture to CUDA.
+    cmdImageBarrier(
+        m_api,
         frameData.commandBuffer,
-        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-        VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-        0,
-        0,
-        nullptr,
-        0,
-        nullptr,
-        1,
-        &barrier
+        frameData.sharedTexture.vulkanImage,
+        VK_PIPELINE_STAGE_2_NONE,
+        VK_ACCESS_2_NONE,
+        VK_PIPELINE_STAGE_2_NONE,
+        VK_ACCESS_2_NONE,
+        VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_IMAGE_LAYOUT_GENERAL,
+        m_queueFamilyIndex,
+        VK_QUEUE_FAMILY_EXTERNAL
     );
 
     SLANG_VK_RETURN_ON_FAIL(m_api.vkEndCommandBuffer(frameData.commandBuffer));
 
-    VkSubmitInfo submitInfo = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submitInfo.commandBufferCount = 1;
-    submitInfo.pCommandBuffers = &frameData.commandBuffer;
-    SLANG_VK_RETURN_ON_FAIL(m_api.vkQueueSubmit(m_queue, 1, &submitInfo, VK_NULL_HANDLE));
+    VkCommandBufferSubmitInfo commandBufferInfo = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+    commandBufferInfo.commandBuffer = frameData.commandBuffer;
+
+    VkSubmitInfo2 submitInfo = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    submitInfo.commandBufferInfoCount = 1;
+    submitInfo.pCommandBufferInfos = &commandBufferInfo;
+    SLANG_VK_RETURN_ON_FAIL(m_api.vkQueueSubmit2(m_queue, 1, &submitInfo, VK_NULL_HANDLE));
     SLANG_VK_RETURN_ON_FAIL(m_api.vkQueueWaitIdle(m_queue));
     SLANG_VK_RETURN_ON_FAIL(m_api.vkResetCommandBuffer(frameData.commandBuffer, 0));
 
@@ -1036,66 +1061,43 @@ Result SurfaceImpl::present()
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     SLANG_VK_RETURN_ON_FAIL(m_api.vkBeginCommandBuffer(frameData.commandBuffer, &beginInfo));
 
-    VkImageSubresourceRange subresourceRange;
-    subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    subresourceRange.baseMipLevel = 0;
-    subresourceRange.levelCount = 1;
-    subresourceRange.baseArrayLayer = 0;
-    subresourceRange.layerCount = 1;
+    // Change layout of swapchain image to be optimal for transfer destination.
+    // The source stage matches the imageAvailable semaphore wait stage so that the layout transition
+    // happens after the presentation engine is done with the image.
+    cmdImageBarrier(
+        m_api,
+        frameData.commandBuffer,
+        swapchainImage,
+        VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+        VK_ACCESS_2_NONE,
+        VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+        VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        swapchainImageLayout,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        VK_QUEUE_FAMILY_IGNORED,
+        VK_QUEUE_FAMILY_IGNORED
+    );
 
-    // Change layout of swapchain image to be optimal for transfer destination
-    {
-        VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        barrier.srcAccessMask = 0;
-        barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        barrier.oldLayout = swapchainImageLayout;
-        barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        barrier.srcQueueFamilyIndex = m_queueFamilyIndex;
-        barrier.dstQueueFamilyIndex = m_queueFamilyIndex;
-        barrier.image = swapchainImage;
-        barrier.subresourceRange = subresourceRange;
-        m_api.vkCmdPipelineBarrier(
-            frameData.commandBuffer,
-            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            0,
-            0,
-            nullptr,
-            0,
-            nullptr,
-            1,
-            &barrier
-        );
-    }
-
-    // Change layout of shared texture to be optimal for transfer source
-    {
-        VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-        barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-        barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-        barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
-        barrier.dstQueueFamilyIndex = m_queueFamilyIndex;
-        barrier.image = sharedImage;
-        barrier.subresourceRange = subresourceRange;
-        m_api.vkCmdPipelineBarrier(
-            frameData.commandBuffer,
-            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            0,
-            0,
-            nullptr,
-            0,
-            nullptr,
-            1,
-            &barrier
-        );
-    }
+    // Acquire the shared texture from CUDA and change its layout to be optimal for transfer source.
+    // The source stage matches the sharedSemaphore wait stage (source access is ignored for an acquire).
+    cmdImageBarrier(
+        m_api,
+        frameData.commandBuffer,
+        sharedImage,
+        VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+        VK_ACCESS_2_NONE,
+        VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+        VK_ACCESS_2_TRANSFER_READ_BIT,
+        VK_IMAGE_LAYOUT_GENERAL,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_QUEUE_FAMILY_EXTERNAL,
+        m_queueFamilyIndex
+    );
 
     // Clear swapchain image (testing)
 #if 0
     {
+        VkImageSubresourceRange subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         VkClearColorValue clearColor = {1.f, 0.f, 1.f, 1.f};
         m_api.vkCmdClearColorImage(
             frameData.commandBuffer,
@@ -1131,76 +1133,63 @@ Result SurfaceImpl::present()
         );
     }
 
-    // Change layout of shared texture to be optimal for CUDA
-    {
-        VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-        barrier.dstAccessMask = 0;
-        barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-        barrier.srcQueueFamilyIndex = m_queueFamilyIndex;
-        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
-        barrier.image = sharedImage;
-        barrier.subresourceRange = subresourceRange;
-        m_api.vkCmdPipelineBarrier(
-            frameData.commandBuffer,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-            0,
-            0,
-            nullptr,
-            0,
-            nullptr,
-            1,
-            &barrier
-        );
-    }
+    // Change layout of shared texture back to general and release it to CUDA.
+    cmdImageBarrier(
+        m_api,
+        frameData.commandBuffer,
+        sharedImage,
+        VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+        VK_ACCESS_2_NONE,
+        VK_PIPELINE_STAGE_2_NONE,
+        VK_ACCESS_2_NONE,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_IMAGE_LAYOUT_GENERAL,
+        m_queueFamilyIndex,
+        VK_QUEUE_FAMILY_EXTERNAL
+    );
 
-    // Change layout of swapchain image to be optimal for presenting
-    {
-        VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        barrier.dstAccessMask = 0;
-        barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-        barrier.srcQueueFamilyIndex = m_queueFamilyIndex;
-        barrier.dstQueueFamilyIndex = m_queueFamilyIndex;
-        barrier.image = swapchainImage;
-        barrier.subresourceRange = subresourceRange;
-        m_api.vkCmdPipelineBarrier(
-            frameData.commandBuffer,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-            0,
-            0,
-            nullptr,
-            0,
-            nullptr,
-            1,
-            &barrier
-        );
-    }
+    // Change layout of swapchain image to be optimal for presenting.
+    // The renderFinished semaphore signal operation makes the transition visible to the presentation engine.
+    cmdImageBarrier(
+        m_api,
+        frameData.commandBuffer,
+        swapchainImage,
+        VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+        VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_NONE,
+        VK_ACCESS_2_NONE,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+        VK_QUEUE_FAMILY_IGNORED,
+        VK_QUEUE_FAMILY_IGNORED
+    );
 
     SLANG_VK_RETURN_ON_FAIL(m_api.vkEndCommandBuffer(frameData.commandBuffer));
 
-    VkSemaphore waitSemaphores[] = {frameData.imageAvailableSemaphore, frameData.sharedSemaphore};
-    VkPipelineStageFlags waitStages[] = {VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT};
-    uint64_t waitValues[] = {0, frameData.signalValue};
+    VkSemaphoreSubmitInfo waitInfos[2] = {};
+    waitInfos[0].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+    waitInfos[0].semaphore = frameData.imageAvailableSemaphore;
+    waitInfos[0].stageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    waitInfos[1].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+    waitInfos[1].semaphore = frameData.sharedSemaphore;
+    waitInfos[1].value = frameData.signalValue;
+    waitInfos[1].stageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
 
-    VkTimelineSemaphoreSubmitInfo timelineSubmitInfo = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
-    timelineSubmitInfo.pWaitSemaphoreValues = waitValues;
-    timelineSubmitInfo.waitSemaphoreValueCount = 2;
+    VkSemaphoreSubmitInfo signalInfo = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+    signalInfo.semaphore = renderFinishedSemaphore;
+    signalInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
 
-    VkSubmitInfo submitInfo = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submitInfo.pNext = &timelineSubmitInfo;
-    submitInfo.waitSemaphoreCount = 2;
-    submitInfo.pWaitSemaphores = waitSemaphores;
-    submitInfo.pWaitDstStageMask = waitStages;
-    submitInfo.commandBufferCount = 1;
-    submitInfo.pCommandBuffers = &frameData.commandBuffer;
-    submitInfo.signalSemaphoreCount = 1;
-    submitInfo.pSignalSemaphores = &renderFinishedSemaphore;
-    SLANG_VK_RETURN_ON_FAIL(m_api.vkQueueSubmit(m_queue, 1, &submitInfo, frameData.fence));
+    VkCommandBufferSubmitInfo commandBufferInfo = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+    commandBufferInfo.commandBuffer = frameData.commandBuffer;
+
+    VkSubmitInfo2 submitInfo = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    submitInfo.waitSemaphoreInfoCount = 2;
+    submitInfo.pWaitSemaphoreInfos = waitInfos;
+    submitInfo.commandBufferInfoCount = 1;
+    submitInfo.pCommandBufferInfos = &commandBufferInfo;
+    submitInfo.signalSemaphoreInfoCount = 1;
+    submitInfo.pSignalSemaphoreInfos = &signalInfo;
+    SLANG_VK_RETURN_ON_FAIL(m_api.vkQueueSubmit2(m_queue, 1, &submitInfo, frameData.fence));
 
     // Present the image.
     VkPresentInfoKHR presentInfo = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};

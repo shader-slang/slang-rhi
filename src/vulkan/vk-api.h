@@ -111,7 +111,6 @@ protected:
     x(vkDestroyDescriptorPool) \
     x(vkResetDescriptorPool) \
     x(vkGetDeviceQueue) \
-    x(vkQueueSubmit) \
     x(vkQueueWaitIdle) \
     x(vkCreateBuffer) \
     x(vkAllocateMemory) \
@@ -185,7 +184,6 @@ protected:
     x(vkCmdBindIndexBuffer) \
     x(vkCmdBeginRenderPass) \
     x(vkCmdEndRenderPass) \
-    x(vkCmdPipelineBarrier) \
     x(vkCmdCopyBufferToImage)\
     x(vkCmdCopyImage) \
     x(vkCmdCopyImageToBuffer) \
@@ -193,7 +191,6 @@ protected:
     x(vkCmdPushConstants) \
     x(vkCmdSetStencilReference) \
     x(vkCmdSetBlendConstants) \
-    x(vkCmdWriteTimestamp) \
     x(vkCmdBeginQuery) \
     x(vkCmdEndQuery) \
     x(vkCmdResetQueryPool) \
