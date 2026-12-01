@@ -1,4 +1,5 @@
 #include "testing.h"
+#include "core/common.h"
 
 using namespace rhi;
 using namespace rhi::testing;
@@ -685,8 +686,8 @@ GPU_TEST_CASE("cmd-draw-multiple-render-targets", D3D11 | D3D12 | Vulkan | Metal
     }
 }
 
-// Small fixture for draws into a 4x4 target that check every pixel. The vertex buffer holds four
-// quads of six vertices: 0 = left half red, 1 = right half green, 2 = full red, 3 = full green.
+// Small fixture for draws into a 4x4 target that check every pixel. The vertex buffer holds two
+// quads of six vertices: 0 = left half red, 1 = right half green.
 // The instance buffer holds two instances: 0 = no offset, red; 1 = offset by half the target, green.
 struct HalvesDrawTest
 {
@@ -764,15 +765,13 @@ struct HalvesDrawTest
         ));
 
         // minX and maxX of each quad (it spans the full height), and whether it is green.
-        const float kQuads[4][3] = {
+        const float kQuads[2][3] = {
             {-1, 0, 0},
             {0, 1, 1},
-            {-1, 1, 0},
-            {-1, 1, 1},
         };
         const int kCorners[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
-        QuadVertex vertices[4 * 6];
-        for (int q = 0; q < 4; ++q)
+        QuadVertex vertices[2 * 6];
+        for (int q = 0; q < 2; ++q)
         {
             for (int v = 0; v < 6; ++v)
             {
@@ -831,8 +830,6 @@ struct HalvesDrawTest
         pipelineDesc.targets = &colorTarget;
         pipelineDesc.targetCount = 1;
         pipelineDesc.rasterizer.cullMode = CullMode::None;
-        // D3D11 only applies scissor rects when this is set.
-        pipelineDesc.rasterizer.scissorEnable = true;
         REQUIRE_CALL(device->createRenderPipeline(pipelineDesc, pipeline.writeRef()));
     }
 
@@ -926,47 +923,149 @@ GPU_TEST_CASE("cmd-draw-start-instance", D3D11 | D3D12 | Vulkan | Metal | WGPU)
     test.endPassAndCheck(HalvesDrawTest::kClear, HalvesDrawTest::kGreen);
 }
 
-// Two full-target draws in one pass, each limited to one half by its scissor rect.
-GPU_TEST_CASE("cmd-draw-change-scissor-rect", D3D11 | D3D12 | Vulkan | Metal | WGPU)
+// Blend with BlendColor / InvBlendColor and check that each draw uses the blend constant from its render state.
+GPU_TEST_CASE("cmd-draw-blend-constant", D3D11 | D3D12 | Vulkan | Metal | WGPU)
 {
-    const uint32_t half = HalvesDrawTest::kSize / 2;
-    HalvesDrawTest test;
-    test.init(device, false);
-    test.beginPass();
-    for (uint32_t i = 0; i < 2; ++i)
-    {
-        RenderState state = test.defaultState();
-        state.scissorRects[0] = {i * half, 0, (i + 1) * half, HalvesDrawTest::kSize};
-        // Quad 2 (full red) for the first draw, quad 3 (full green) for the second.
-        state.vertexBuffers[0].offset = (2 + i) * 6 * sizeof(HalvesDrawTest::QuadVertex);
-        test.pass->setRenderState(state);
-        DrawArguments args = {};
-        args.vertexCount = 6;
-        test.pass->draw(args);
-    }
-    test.endPassAndCheck(HalvesDrawTest::kRed, HalvesDrawTest::kGreen);
-}
+    const char* shaderSource = R"(
+        [shader("vertex")]
+        float4 vertexMain(float2 position: POSITION) : SV_Position
+        {
+            return float4(position, 0, 1);
+        }
 
-// Two full-target draws in one pass, each mapped to one half by its viewport.
-GPU_TEST_CASE("cmd-draw-change-viewport", D3D11 | D3D12 | Vulkan | Metal | WGPU)
-{
-    const uint32_t half = HalvesDrawTest::kSize / 2;
-    HalvesDrawTest test;
-    test.init(device, false);
-    test.beginPass();
+        [shader("fragment")]
+        float4 fragmentMain() : SV_Target
+        {
+            return float4(1.0, 1.0, 0.0, 1.0);
+        }
+    )";
+
+    ComPtr<IShaderProgram> shaderProgram;
+    REQUIRE_CALL(
+        loadRenderProgramFromSource(device, shaderSource, "vertexMain", "fragmentMain", shaderProgram.writeRef())
+    );
+
+    const uint32_t kSize = 4;
+    const Format kFormat = Format::RGBA16Float;
+
+    TextureDesc textureDesc = {};
+    textureDesc.format = kFormat;
+    textureDesc.size = {kSize, kSize, 1};
+    textureDesc.usage = TextureUsage::RenderTarget | TextureUsage::CopySource;
+    textureDesc.defaultState = ResourceState::RenderTarget;
+    ComPtr<ITexture> texture;
+    REQUIRE_CALL(device->createTexture(textureDesc, nullptr, texture.writeRef()));
+
+    // result = src * constant + dst * (1 - constant), for color and alpha.
+    ColorTargetDesc colorTarget = {};
+    colorTarget.format = kFormat;
+    colorTarget.enableBlend = true;
+    colorTarget.color.srcFactor = BlendFactor::BlendColor;
+    colorTarget.color.dstFactor = BlendFactor::InvBlendColor;
+    colorTarget.alpha.srcFactor = BlendFactor::BlendColor;
+    colorTarget.alpha.dstFactor = BlendFactor::InvBlendColor;
+
+    // Vertices 0-5 cover the left half of the target, vertices 6-11 the right half.
+    const float kPositions[12][2] = {
+        {-1, -1},
+        {0, -1},
+        {-1, 1},
+        {0, -1},
+        {0, 1},
+        {-1, 1},
+        {0, -1},
+        {1, -1},
+        {0, 1},
+        {1, -1},
+        {1, 1},
+        {0, 1},
+    };
+    BufferDesc vertexBufferDesc = {};
+    vertexBufferDesc.size = sizeof(kPositions);
+    vertexBufferDesc.usage = BufferUsage::VertexBuffer;
+    vertexBufferDesc.defaultState = ResourceState::VertexBuffer;
+    ComPtr<IBuffer> vertexBuffer;
+    REQUIRE_CALL(device->createBuffer(vertexBufferDesc, kPositions, vertexBuffer.writeRef()));
+
+    VertexStreamDesc vertexStream = {sizeof(kPositions[0]), InputSlotClass::PerVertex, 0};
+    InputElementDesc inputElement = {"POSITION", 0, Format::RG32Float, 0, 0};
+    InputLayoutDesc inputLayoutDesc = {};
+    inputLayoutDesc.inputElementCount = 1;
+    inputLayoutDesc.inputElements = &inputElement;
+    inputLayoutDesc.vertexStreamCount = 1;
+    inputLayoutDesc.vertexStreams = &vertexStream;
+    ComPtr<IInputLayout> inputLayout;
+    REQUIRE_CALL(device->createInputLayout(inputLayoutDesc, inputLayout.writeRef()));
+
+    RenderPipelineDesc pipelineDesc = {};
+    pipelineDesc.program = shaderProgram.get();
+    pipelineDesc.inputLayout = inputLayout;
+    pipelineDesc.targets = &colorTarget;
+    pipelineDesc.targetCount = 1;
+    pipelineDesc.rasterizer.cullMode = CullMode::None;
+    ComPtr<IRenderPipeline> pipeline;
+    REQUIRE_CALL(device->createRenderPipeline(pipelineDesc, pipeline.writeRef()));
+
+    // The fragment shader writes (1, 1, 0, 1) over a (0, 0, 1, 0) clear. The left half is drawn with
+    // the first constant and the right half with the second (the vertex buffer offset selects the
+    // half), so a constant that is not updated between draws shows up as a wrong right half.
+    const float kConstants[2][4] = {
+        {0.25f, 0.5f, 0.75f, 0.5f},
+        {0.75f, 0.25f, 0.5f, 1.0f},
+    };
+    const float kExpected[2][4] = {
+        {0.25f, 0.5f, 0.25f, 0.5f},
+        {0.75f, 0.25f, 0.5f, 1.0f},
+    };
+
+    auto queue = device->getQueue(QueueType::Graphics);
+    auto encoder = queue->createCommandEncoder();
+    RenderPassColorAttachment colorAttachment = {};
+    colorAttachment.view = texture->getDefaultView();
+    colorAttachment.loadOp = LoadOp::Clear;
+    colorAttachment.clearValue[2] = 1.0f;
+    RenderPassDesc renderPass = {};
+    renderPass.colorAttachments = &colorAttachment;
+    renderPass.colorAttachmentCount = 1;
+    auto pass = encoder->beginRenderPass(renderPass);
+    pass->bindPipeline(pipeline);
     for (uint32_t i = 0; i < 2; ++i)
     {
-        RenderState state = test.defaultState();
-        state.viewports[0] = Viewport::fromSize(float(half), float(HalvesDrawTest::kSize));
-        state.viewports[0].originX = float(i * half);
-        // Quad 2 (full red) for the first draw, quad 3 (full green) for the second.
-        state.vertexBuffers[0].offset = (2 + i) * 6 * sizeof(HalvesDrawTest::QuadVertex);
-        test.pass->setRenderState(state);
+        RenderState state = {};
+        state.viewports[0] = Viewport::fromSize(kSize, kSize);
+        state.viewportCount = 1;
+        state.scissorRects[0] = ScissorRect::fromSize(kSize, kSize);
+        state.scissorRectCount = 1;
+        state.vertexBuffers[0] = BufferOffsetPair(vertexBuffer, i * 6 * sizeof(kPositions[0]));
+        state.vertexBufferCount = 1;
+        std::memcpy(state.blendConstant, kConstants[i], sizeof(state.blendConstant));
+        pass->setRenderState(state);
         DrawArguments args = {};
         args.vertexCount = 6;
-        test.pass->draw(args);
+        pass->draw(args);
     }
-    test.endPassAndCheck(HalvesDrawTest::kRed, HalvesDrawTest::kGreen);
+    pass->end();
+    queue->submit(encoder->finish());
+    queue->waitOnHost();
+
+    ComPtr<ISlangBlob> data;
+    SubresourceLayout layout;
+    REQUIRE_CALL(device->readTexture(texture, 0, 0, data.writeRef(), &layout));
+    for (uint32_t y = 0; y < kSize; ++y)
+    {
+        auto row = static_cast<const uint8_t*>(data->getBufferPointer()) + y * layout.rowPitch;
+        for (uint32_t x = 0; x < kSize; ++x)
+        {
+            auto pixel = reinterpret_cast<const uint16_t*>(row) + x * 4;
+            const float* expected = kExpected[x / (kSize / 2)];
+            CAPTURE(x);
+            CAPTURE(y);
+            CHECK(math::halfToFloat(pixel[0]) == expected[0]);
+            CHECK(math::halfToFloat(pixel[1]) == expected[1]);
+            CHECK(math::halfToFloat(pixel[2]) == expected[2]);
+            CHECK(math::halfToFloat(pixel[3]) == expected[3]);
+        }
+    }
 }
 
 GPU_TEST_CASE("cmd-draw-viewport-array", D3D11 | D3D12 | Vulkan)
@@ -1048,4 +1147,232 @@ GPU_TEST_CASE("cmd-draw-viewport-array", D3D11 | D3D12 | Vulkan)
             );
         }
     }
+}
+
+// Returns a pointer to the RGBA32Float pixel at (x, y) of a texture read back with readTexture.
+static const float* getPixel(ISlangBlob* data, const SubresourceLayout& layout, uint32_t x, uint32_t y)
+{
+    auto row = static_cast<const uint8_t*>(data->getBufferPointer()) + y * layout.rowPitch;
+    return reinterpret_cast<const float*>(row) + x * 4;
+}
+
+static void checkPixel(const float* pixel, float r, float g, float b, float a)
+{
+    CHECK(pixel[0] == r);
+    CHECK(pixel[1] == g);
+    CHECK(pixel[2] == b);
+    CHECK(pixel[3] == a);
+}
+
+// Changing only the viewport and scissor rect between two draws must take effect for the second draw.
+GPU_TEST_CASE("cmd-draw-change-viewport-scissor", D3D11 | D3D12 | Vulkan | Metal | WGPU)
+{
+    BaseDrawTest test;
+    test.init(device);
+    test.createRequiredResources();
+
+    auto queue = device->getQueue(QueueType::Graphics);
+    auto encoder = queue->createCommandEncoder();
+    RenderPassColorAttachment color = {};
+    color.view = test.colorBufferView;
+    RenderPassDesc passDesc = {};
+    passDesc.colorAttachments = &color;
+    passDesc.colorAttachmentCount = 1;
+    auto pass = encoder->beginRenderPass(passDesc);
+    pass->bindPipeline(test.pipeline);
+    RenderState state = {};
+    state.vertexBuffers[0] = test.vertexBuffer;
+    state.vertexBuffers[1] = test.instanceBuffer;
+    state.vertexBufferCount = 2;
+    // Draw the first triangle of the first instance into the top-left quarter of the target.
+    state.viewports[0] = Viewport::fromSize(kWidth / 2, kHeight / 2);
+    state.viewportCount = 1;
+    state.scissorRects[0] = ScissorRect::fromSize(kWidth / 2, kHeight / 2);
+    state.scissorRectCount = 1;
+    pass->setRenderState(state);
+    DrawArguments args = {};
+    args.vertexCount = 3;
+    pass->draw(args);
+    // Draw the same triangle into the bottom-right quarter of the target.
+    state.viewports[0].originX = kWidth / 2;
+    state.viewports[0].originY = kHeight / 2;
+    state.scissorRects[0].minX = kWidth / 2;
+    state.scissorRects[0].minY = kHeight / 2;
+    state.scissorRects[0].maxX = kWidth;
+    state.scissorRects[0].maxY = kHeight;
+    pass->setRenderState(state);
+    pass->draw(args);
+    pass->end();
+    REQUIRE_CALL(queue->submit(encoder->finish()));
+    REQUIRE_CALL(queue->waitOnHost());
+
+    ComPtr<ISlangBlob> data;
+    SubresourceLayout layout;
+    REQUIRE_CALL(device->readTexture(test.colorBuffer, 0, 0, data.writeRef(), &layout));
+    checkPixel(getPixel(data, layout, 80, 48), 1, 0, 0, 1);
+    checkPixel(getPixel(data, layout, 208, 176), 1, 0, 0, 1);
+    checkPixel(getPixel(data, layout, 80, 176), 0, 0, 0, 0);
+    checkPixel(getPixel(data, layout, 208, 48), 0, 0, 0, 0);
+}
+
+// The draw count must be read from the count buffer at the offset given for the count buffer.
+GPU_TEST_CASE("cmd-draw-indirect-count", D3D12 | Vulkan)
+{
+    DrawIndirectTest test;
+    test.init(device);
+    test.drawCount = 2;
+    test.createRequiredResources();
+    test.indirectBuffer = test.createIndirectBuffer();
+
+    // The count lives at a different offset than the arguments, and the value at the argument offset is zero.
+    const uint32_t countData[] = {0, 0, 2, 0};
+    BufferDesc countBufferDesc = {};
+    countBufferDesc.size = sizeof(countData);
+    countBufferDesc.usage = BufferUsage::IndirectArgument;
+    countBufferDesc.defaultState = ResourceState::IndirectArgument;
+    ComPtr<IBuffer> countBuffer = device->createBuffer(countBufferDesc, countData);
+    REQUIRE(countBuffer != nullptr);
+
+    auto queue = device->getQueue(QueueType::Graphics);
+    auto encoder = queue->createCommandEncoder();
+    RenderPassColorAttachment color = {};
+    color.view = test.colorBufferView;
+    RenderPassDesc passDesc = {};
+    passDesc.colorAttachments = &color;
+    passDesc.colorAttachmentCount = 1;
+    auto pass = encoder->beginRenderPass(passDesc);
+    pass->bindPipeline(test.pipeline);
+    RenderState state = {};
+    state.viewports[0] = Viewport::fromSize(kWidth, kHeight);
+    state.viewportCount = 1;
+    state.scissorRects[0] = ScissorRect::fromSize(kWidth, kHeight);
+    state.scissorRectCount = 1;
+    state.vertexBuffers[0] = test.vertexBuffer;
+    state.vertexBuffers[1] = test.instanceBuffer;
+    state.vertexBufferCount = 2;
+    pass->setRenderState(state);
+    BufferOffsetPair argBuffer = {test.indirectBuffer, offsetof(DrawIndirectTest::IndirectArgData, args)};
+    BufferOffsetPair countBufferPair = {countBuffer, 2 * sizeof(uint32_t)};
+    pass->drawIndirect(2, argBuffer, countBufferPair);
+    pass->end();
+    REQUIRE_CALL(queue->submit(encoder->finish()));
+    REQUIRE_CALL(queue->waitOnHost());
+
+    const int kPixelCount = 4;
+    const int kChannelCount = 4;
+    int testXCoords[kPixelCount] = {64, 192, 64, 192};
+    int testYCoords[kPixelCount] = {100, 100, 250, 250};
+    float testResults[kPixelCount * kChannelCount];
+    test.checkTestResults(kPixelCount, kChannelCount, testXCoords, testYCoords, testResults);
+}
+
+// A render pass that loads depth but clears stencil must leave the depth values untouched.
+GPU_TEST_CASE("cmd-draw-depth-load-stencil-clear", D3D11 | D3D12 | Vulkan | WGPU)
+{
+    const Format depthFormat = Format::D32FloatS8Uint;
+
+    const char* shaderSource = R"(
+        [shader("vertex")]
+        float4 vertexMain(uint vid: SV_VertexID) : SV_Position
+        {
+            float2 uv = float2((vid << 1) & 2, vid & 2);
+            return float4(uv * float2(2, -2) + float2(-1, 1), 0.5, 1);
+        }
+
+        [shader("fragment")]
+        float4 fragmentMain() : SV_Target
+        {
+            return float4(1.0, 0.0, 0.0, 1.0);
+        }
+    )";
+
+    ComPtr<IShaderProgram> shaderProgram;
+    REQUIRE_CALL(
+        loadRenderProgramFromSource(device, shaderSource, "vertexMain", "fragmentMain", shaderProgram.writeRef())
+    );
+
+    const uint32_t kSize = 4;
+
+    TextureDesc colorDesc = {};
+    colorDesc.format = Format::RGBA32Float;
+    colorDesc.size = {kSize, kSize, 1};
+    colorDesc.usage = TextureUsage::RenderTarget | TextureUsage::CopySource;
+    colorDesc.defaultState = ResourceState::RenderTarget;
+    ComPtr<ITexture> colorTexture;
+    REQUIRE_CALL(device->createTexture(colorDesc, nullptr, colorTexture.writeRef()));
+
+    TextureDesc depthDesc = {};
+    depthDesc.format = depthFormat;
+    depthDesc.size = {kSize, kSize, 1};
+    depthDesc.usage = TextureUsage::DepthStencil;
+    depthDesc.defaultState = ResourceState::DepthWrite;
+    ComPtr<ITexture> depthTexture;
+    REQUIRE_CALL(device->createTexture(depthDesc, nullptr, depthTexture.writeRef()));
+
+    ColorTargetDesc colorTarget = {};
+    colorTarget.format = colorDesc.format;
+    RenderPipelineDesc pipelineDesc = {};
+    pipelineDesc.program = shaderProgram.get();
+    pipelineDesc.targets = &colorTarget;
+    pipelineDesc.targetCount = 1;
+    pipelineDesc.depthStencil.format = depthFormat;
+    pipelineDesc.depthStencil.depthTestEnable = true;
+    pipelineDesc.depthStencil.depthWriteEnable = false;
+    pipelineDesc.depthStencil.depthFunc = ComparisonFunc::Less;
+    ComPtr<IRenderPipeline> pipeline;
+    REQUIRE_CALL(device->createRenderPipeline(pipelineDesc, pipeline.writeRef()));
+
+    auto queue = device->getQueue(QueueType::Graphics);
+    auto encoder = queue->createCommandEncoder();
+
+    // First pass clears depth to the near plane, so that nothing can pass the depth test afterwards.
+    {
+        RenderPassColorAttachment color = {};
+        color.view = colorTexture->getDefaultView();
+        RenderPassDepthStencilAttachment depth = {};
+        depth.view = depthTexture->getDefaultView();
+        depth.depthClearValue = 0.f;
+        RenderPassDesc passDesc = {};
+        passDesc.colorAttachments = &color;
+        passDesc.colorAttachmentCount = 1;
+        passDesc.depthStencilAttachment = &depth;
+        encoder->beginRenderPass(passDesc)->end();
+    }
+
+    // Second pass loads depth and only clears stencil. A depth clear value that would let the draw
+    // pass is provided to detect a backend clearing depth anyway.
+    {
+        RenderPassColorAttachment color = {};
+        color.view = colorTexture->getDefaultView();
+        color.loadOp = LoadOp::Load;
+        RenderPassDepthStencilAttachment depth = {};
+        depth.view = depthTexture->getDefaultView();
+        depth.depthLoadOp = LoadOp::Load;
+        depth.depthClearValue = 1.f;
+        depth.stencilLoadOp = LoadOp::Clear;
+        RenderPassDesc passDesc = {};
+        passDesc.colorAttachments = &color;
+        passDesc.colorAttachmentCount = 1;
+        passDesc.depthStencilAttachment = &depth;
+        auto pass = encoder->beginRenderPass(passDesc);
+        pass->bindPipeline(pipeline);
+        RenderState state = {};
+        state.viewports[0] = Viewport::fromSize(kSize, kSize);
+        state.viewportCount = 1;
+        state.scissorRects[0] = ScissorRect::fromSize(kSize, kSize);
+        state.scissorRectCount = 1;
+        pass->setRenderState(state);
+        DrawArguments args = {};
+        args.vertexCount = 3;
+        pass->draw(args);
+        pass->end();
+    }
+
+    REQUIRE_CALL(queue->submit(encoder->finish()));
+    REQUIRE_CALL(queue->waitOnHost());
+
+    ComPtr<ISlangBlob> data;
+    SubresourceLayout layout;
+    REQUIRE_CALL(device->readTexture(colorTexture, 0, 0, data.writeRef(), &layout));
+    checkPixel(getPixel(data, layout, 1, 1), 0, 0, 0, 0);
 }

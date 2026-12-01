@@ -341,7 +341,7 @@ Result BindingDataBuilder::bindAsValue(
                 if (textureView)
                 {
                     textureDescriptor = textureView->getSRV();
-                    writeTextureState(this, textureView, ResourceState::UnorderedAccess);
+                    writeTextureState(this, textureView, ResourceState::ShaderResource);
                 }
                 else
                 {

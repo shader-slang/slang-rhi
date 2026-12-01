@@ -786,6 +786,12 @@ void CommandRecorder::cmdSetRenderState(const commands::SetRenderState& cmd)
     bool updatePipeline = !m_renderStateValid || cmd.pipeline != m_renderPipeline;
     bool updateBindings = updatePipeline || cmd.bindingData != m_bindingData;
     bool updateStencilRef = !m_renderStateValid || state.stencilRef != m_renderState.stencilRef;
+    bool updateBlendConstant = !m_renderStateValid || !arraysEqual(
+                                                          SLANG_COUNT_OF(state.blendConstant),
+                                                          SLANG_COUNT_OF(m_renderState.blendConstant),
+                                                          state.blendConstant,
+                                                          m_renderState.blendConstant
+                                                      );
     bool updateVertexBuffers = !m_renderStateValid || !arraysEqual(
                                                           state.vertexBufferCount,
                                                           m_renderState.vertexBufferCount,
@@ -836,6 +842,11 @@ void CommandRecorder::cmdSetRenderState(const commands::SetRenderState& cmd)
     if (updateStencilRef)
     {
         api.vkCmdSetStencilReference(m_cmdBuffer, VK_STENCIL_FRONT_AND_BACK, state.stencilRef);
+    }
+
+    if (updateBlendConstant)
+    {
+        api.vkCmdSetBlendConstants(m_cmdBuffer, state.blendConstant);
     }
 
     if (updateVertexBuffers)
@@ -972,7 +983,7 @@ void CommandRecorder::cmdDrawIndirect(const commands::DrawIndirect& cmd)
             argBuffer->m_buffer,
             cmd.argBuffer.offset,
             countBuffer->m_buffer,
-            cmd.argBuffer.offset,
+            cmd.countBuffer.offset,
             cmd.maxDrawCount,
             sizeof(VkDrawIndirectCommand)
         );
