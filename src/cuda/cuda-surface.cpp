@@ -257,9 +257,6 @@ Result SurfaceImpl::createVulkanInstance()
 
     short_vector<const char*, 16> instanceExtensions;
 
-    instanceExtensions.push_back(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
-    instanceExtensions.push_back(VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME);
-
     instanceExtensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
     // Note: this extension is not yet supported by nvidia drivers, disable for now.
     // instanceExtensions.push_back("VK_GOOGLE_surfaceless_query");
@@ -331,11 +328,6 @@ Result SurfaceImpl::createVulkanDevice()
 #error "Unsupported platform"
 #endif
 
-    if (!m_api.vkGetPhysicalDeviceFeatures2)
-    {
-        return SLANG_FAIL;
-    }
-
     for (uint32_t i = 0; i < physicalDeviceCount; ++i)
     {
         // Get Vulkan device LUID.
@@ -393,14 +385,15 @@ Result SurfaceImpl::createVulkanDevice()
 
     SLANG_RETURN_ON_FAIL(m_api.initPhysicalDevice(m_physicalDevice));
 
+    // Timeline semaphores are used to synchronize with CUDA.
+    VkPhysicalDeviceVulkan12Features vulkan12Features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    vulkan12Features.timelineSemaphore = VK_TRUE;
+
     VkPhysicalDeviceFeatures2 deviceFeatures2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    deviceFeatures2.pNext = &m_api.m_extendedFeatures.vulkan12Features;
-    m_api.vkGetPhysicalDeviceFeatures2(m_physicalDevice, &deviceFeatures2);
+    deviceFeatures2.pNext = &vulkan12Features;
 
     std::vector<const char*> deviceExtensions;
     deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-    deviceExtensions.push_back(VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);
-    deviceExtensions.push_back(VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME);
 #if SLANG_WINDOWS_FAMILY
     deviceExtensions.push_back(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
     deviceExtensions.push_back(VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME);
