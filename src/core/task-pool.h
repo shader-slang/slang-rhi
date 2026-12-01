@@ -27,6 +27,8 @@ public:
 
     virtual SLANG_NO_THROW void SLANG_MCALL waitAndReleaseTaskGroup(TaskGroupHandle group) override;
 
+    virtual SLANG_NO_THROW uint32_t SLANG_MCALL getWorkerCount() override;
+
 private:
     struct Task;
 };
@@ -42,9 +44,6 @@ public:
     ThreadedTaskPool(int workerCount = -1);
     ~ThreadedTaskPool() override;
 
-    /// Number of worker threads, fixed at construction.
-    uint32_t getWorkerCount() const;
-
     virtual SLANG_NO_THROW TaskHandle SLANG_MCALL submitTask(
         void (*func)(void*),
         void* payload,
@@ -59,6 +58,8 @@ public:
     virtual SLANG_NO_THROW TaskGroupHandle SLANG_MCALL createTaskGroup() override;
 
     virtual SLANG_NO_THROW void SLANG_MCALL waitAndReleaseTaskGroup(TaskGroupHandle group) override;
+
+    virtual SLANG_NO_THROW uint32_t SLANG_MCALL getWorkerCount() override;
 
 private:
     struct Task;
@@ -80,10 +81,5 @@ Result initGlobalTaskPool(int workerCount);
 
 /// Returns the global task pool.
 ITaskPool* globalTaskPool();
-
-/// Returns the number of worker threads that run the tasks of `taskPool`: 0 for a BlockingTaskPool,
-/// the worker count for a ThreadedTaskPool, and -1 for any other pool (one set with setGlobalTaskPool),
-/// whose thread count is unknown.
-int getTaskPoolWorkerCount(ITaskPool* taskPool);
 
 } // namespace rhi

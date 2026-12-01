@@ -10,7 +10,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <thread>
 
 namespace rhi::cpu {
 
@@ -226,20 +225,6 @@ void CommandExecutor::cmdSetComputeState(const commands::SetComputeState& cmd)
 // larger ones run 1.4-2x (32K threads) to 6-8x (1M threads) faster than serially.
 static constexpr uint64_t kMinThreadsPerSlice = 8192;
 
-// Worker threads of a task pool that can run dispatch slices next to the submitting thread: the
-// pool's worker count when slang-rhi created it (0 for a BlockingTaskPool, so every slice runs
-// inline). A pool set with setGlobalTaskPool does not report its size; assume one worker per
-// hardware thread, capped at kMaxAssumedWorkerCount so that an unknown pool on a large machine
-// (or in a container with few CPUs) is not flooded with tasks that only find the slices taken.
-static uint32_t getDispatchWorkerCount(ITaskPool* taskPool)
-{
-    static constexpr uint32_t kMaxAssumedWorkerCount = 8;
-    int workerCount = getTaskPoolWorkerCount(taskPool);
-    if (workerCount >= 0)
-        return uint32_t(workerCount);
-    return std::min(std::max(1u, std::thread::hardware_concurrency()), kMaxAssumedWorkerCount);
-}
-
 void CommandExecutor::cmdDispatchCompute(const commands::DispatchCompute& cmd)
 {
     if (!m_computeStateValid)
@@ -306,11 +291,12 @@ void CommandExecutor::cmdDispatchCompute(const commands::DispatchCompute& cmd)
 
     // Slices run on the pool's workers and on the submitting thread. Each slice gets at least
     // kMinThreadsPerSlice threads, because submitting pool tasks and waiting for them costs more
-    // than a smaller slice saves. A small dispatch, or one without pool workers, runs inline.
+    // than a smaller slice saves. A small dispatch runs inline, and so does every dispatch when the
+    // pool has no workers (a BlockingTaskPool, for example).
     uint64_t threadTotal = uint64_t(cmd.x) * cmd.y * cmd.z * m_computePipeline->m_threadGroupThreadCount;
     uint64_t sliceCount = std::min<uint64_t>(ctx.extent, threadTotal / kMinThreadsPerSlice);
-    ITaskPool* taskPool = sliceCount > 1 ? globalTaskPool() : nullptr;
-    uint32_t workerCount = taskPool ? getDispatchWorkerCount(taskPool) : 0;
+    ITaskPool* taskPool = globalTaskPool();
+    uint32_t workerCount = sliceCount > 1 ? taskPool->getWorkerCount() : 0;
     if (workerCount == 0)
     {
         ctx.func(&ctx.whole, ctx.entryPointData, ctx.globalData);

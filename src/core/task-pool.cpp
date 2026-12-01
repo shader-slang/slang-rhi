@@ -90,6 +90,11 @@ void BlockingTaskPool::waitAndReleaseTaskGroup(TaskGroupHandle group)
     delete g;
 }
 
+uint32_t BlockingTaskPool::getWorkerCount()
+{
+    return 0;
+}
+
 // ----------------------------------------------------------------------------
 // ThreadedTaskPool
 // ----------------------------------------------------------------------------
@@ -460,7 +465,7 @@ ThreadedTaskPool::~ThreadedTaskPool()
     delete m_pool;
 }
 
-uint32_t ThreadedTaskPool::getWorkerCount() const
+uint32_t ThreadedTaskPool::getWorkerCount()
 {
     return uint32_t(m_pool->m_workerThreads.size());
 }
@@ -549,15 +554,6 @@ ITaskPool* globalTaskPool()
         s_globalTaskPool->addRef();
     }
     return s_globalTaskPool;
-}
-
-int getTaskPoolWorkerCount(ITaskPool* taskPool)
-{
-    if (dynamic_cast<BlockingTaskPool*>(taskPool))
-        return 0;
-    if (ThreadedTaskPool* threadedTaskPool = dynamic_cast<ThreadedTaskPool*>(taskPool))
-        return int(threadedTaskPool->getWorkerCount());
-    return -1;
 }
 
 } // namespace rhi

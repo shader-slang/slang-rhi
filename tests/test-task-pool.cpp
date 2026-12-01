@@ -226,14 +226,14 @@ TEST_CASE("task-pool-threaded-single-worker")
     testTaskPool(pool, 1);
 }
 
-// slang-rhi's own pools report their worker count; any other pool reports -1 (unknown).
+// A BlockingTaskPool runs tasks inline (0 workers); a ThreadedTaskPool reports its thread count.
 TEST_CASE("task-pool-worker-count")
 {
-    CHECK_EQ(getTaskPoolWorkerCount(ComPtr<ITaskPool>(new BlockingTaskPool())), 0);
-    CHECK_EQ(getTaskPoolWorkerCount(ComPtr<ITaskPool>(new ThreadedTaskPool(3))), 3);
-    int defaultWorkerCount = std::max(1, int(std::thread::hardware_concurrency()));
-    CHECK_EQ(getTaskPoolWorkerCount(ComPtr<ITaskPool>(new ThreadedTaskPool())), defaultWorkerCount);
-    CHECK_EQ(getTaskPoolWorkerCount(nullptr), -1);
+    CHECK_EQ(ComPtr<ITaskPool>(new BlockingTaskPool())->getWorkerCount(), 0u);
+    CHECK_EQ(ComPtr<ITaskPool>(new ThreadedTaskPool(1))->getWorkerCount(), 1u);
+    CHECK_EQ(ComPtr<ITaskPool>(new ThreadedTaskPool(3))->getWorkerCount(), 3u);
+    uint32_t defaultWorkerCount = std::max(1u, std::thread::hardware_concurrency());
+    CHECK_EQ(ComPtr<ITaskPool>(new ThreadedTaskPool())->getWorkerCount(), defaultWorkerCount);
 }
 
 // Work-stealing tests use a single worker thread so the waiting caller also
