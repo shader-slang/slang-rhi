@@ -50,6 +50,7 @@ option(SLANG_RHI_ENABLE_ASAN "Enable AddressSanitizer (clang only)" OFF)
 option(SLANG_RHI_ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer (clang only)" OFF)
 option(SLANG_RHI_ENABLE_TSAN "Enable ThreadSanitizer (clang only)" OFF)
 option(SLANG_RHI_INSTALL "Install library" ON)
+option(SLANG_RHI_ENABLE_PCH "Use precompiled headers to speed up building the library" OFF)
 
 # Configure coverage flags
 if(SLANG_RHI_ENABLE_COVERAGE)
@@ -1039,6 +1040,22 @@ target_compile_definitions(slang-rhi
 )
 target_compile_features(slang-rhi PRIVATE cxx_std_20)
 set_target_properties(slang-rhi PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# Precompiled headers. Most of the compile time is spent parsing the same standard library and Slang
+# headers in every translation unit.
+if(SLANG_RHI_ENABLE_PCH)
+    target_precompile_headers(slang-rhi PRIVATE
+        $<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/src/pch.h>
+    )
+    # Exclude sources that define macros affecting the headers they include
+    # or that are compiled with different include directories.
+    get_target_property(slang_rhi_sources slang-rhi SOURCES)
+    foreach(source IN LISTS slang_rhi_sources)
+        if(source MATCHES "(cuda-driver-api\\.cpp|optix-api-impl-.*\\.cpp|\\.mm)$")
+            set_source_files_properties(${source} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+        endif()
+    endforeach()
+endif()
 
 # Native tests require linking statically due to reaching into internal details of the RHI implementation.
 if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)

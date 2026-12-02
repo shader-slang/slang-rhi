@@ -91,6 +91,7 @@ cmake --preset default -DSLANG_RHI_BUILD_EXAMPLES=OFF
 | `SLANG_RHI_BUILD_TESTS_WITH_GLFW` | `ON` for standalone builds | Include tests that require GLFW. |
 | `SLANG_RHI_BUILD_EXAMPLES` | `ON` for standalone builds | Build example applications. |
 | `SLANG_RHI_BUILD_SHARED` | `OFF` | Build a shared library instead of a static library. |
+| `SLANG_RHI_ENABLE_PCH` | `OFF` | Use a precompiled header (`src/pch.h`) to speed up building the library. |
 | `SLANG_RHI_ENABLE_<BACKEND>` | `ON` where available | Enable `CPU`, `D3D11`, `D3D12`, `VULKAN`, `METAL`, `CUDA`, or `WGPU`. |
 | `SLANG_RHI_FETCH_SLANG` | `ON` | Download the Slang version selected by the build configuration. |
 
