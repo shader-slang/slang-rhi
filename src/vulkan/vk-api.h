@@ -3,21 +3,18 @@
 #include <slang-com-helper.h>
 #include <slang-rhi.h>
 
-#if SLANG_APPLE_FAMILY
-#define VK_USE_PLATFORM_METAL_EXT 1
-#elif SLANG_LINUX_FAMILY && SLANG_ANDROID
-#define VK_USE_PLATFORM_ANDROID_KHR 1
-#endif
-
 #define VK_NO_PROTOTYPES
 #define VK_ENABLE_BETA_EXTENSIONS
 #include <vulkan/vulkan.h>
 
+// Platform specific Vulkan headers.
+// These are included directly instead of defining VK_USE_PLATFORM_*, because for some platforms that
+// would make vulkan.h include system headers: windows.h is expensive to parse and would be included by
+// every Vulkan translation unit, and X11/Xlib.h requires the X11 development headers. RHI only passes
+// opaque handles to Vulkan, so we declare the few system types used by these headers instead.
 #if SLANG_WINDOWS_FAMILY
-// Defining VK_USE_PLATFORM_WIN32_KHR makes vulkan.h pull in windows.h, which is expensive to parse
-// and would be included by every Vulkan translation unit. Declare the few Win32 types used by
-// vulkan_win32.h instead. These match the windows.h (STRICT) declarations, so translation units
-// that also include windows.h still compile.
+// These match the windows.h (STRICT) declarations, so translation units that also include windows.h
+// still compile.
 typedef void* HANDLE;
 typedef unsigned long DWORD;
 typedef const wchar_t* LPCWSTR;
@@ -26,12 +23,11 @@ typedef struct HWND__* HWND;
 typedef struct HMONITOR__* HMONITOR;
 typedef struct _SECURITY_ATTRIBUTES SECURITY_ATTRIBUTES;
 #include <vulkan/vulkan_win32.h>
-#endif
-
-#if SLANG_LINUX_FAMILY && !SLANG_ANDROID
-// Defining VK_USE_PLATFORM_XLIB_KHR makes vulkan.h pull in X11/Xlib.h.
-// RHI only passes opaque handles to Vulkan, so declare the required Xlib types
-// here to build without X11 development headers while retaining presentation.
+#elif SLANG_APPLE_FAMILY
+#include <vulkan/vulkan_metal.h>
+#elif SLANG_LINUX_FAMILY && SLANG_ANDROID
+#include <vulkan/vulkan_android.h>
+#elif SLANG_LINUX_FAMILY
 // Keep unsigned long (not uint32_t) to preserve the Xlib ABI on 64-bit systems.
 typedef struct _XDisplay Display;
 typedef unsigned long Window;
@@ -48,14 +44,6 @@ typedef unsigned long VisualID;
 #include <vk_mem_alloc.h>
 #ifdef __clang__
 #pragma clang diagnostic pop
-#endif
-
-// Undef xlib macros
-#ifdef Always
-#undef Always
-#endif
-#ifdef None
-#undef None
 #endif
 
 namespace rhi::vk {
