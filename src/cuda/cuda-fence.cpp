@@ -68,9 +68,14 @@ Result DeviceImpl::waitForFences(
     uint64_t currentTime = startTime;
     while (currentTime <= endTime || timeout == kTimeoutInfinite)
     {
-        for (uint32_t i = 0; i < fenceCount && waitFences[i]; ++i)
+        for (uint32_t i = 0; i < fenceCount; ++i)
         {
             FenceImpl* fence = waitFences[i];
+            if (!fence)
+            {
+                // Already signaled.
+                continue;
+            }
             uint64_t value;
             SLANG_RETURN_ON_FAIL(fence->getCurrentValue(&value));
             if (value >= fenceValues[i])
