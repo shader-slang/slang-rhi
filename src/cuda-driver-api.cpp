@@ -151,6 +151,7 @@ extern "C" SLANG_RHI_API bool SLANG_STDCALL rhiCudaDriverApiInit()
         LOAD(cuModuleUnload);
         LOAD(cuFuncGetAttribute);
         LOAD(cuLaunchKernel);
+        LOAD(cuLaunchHostFunc);
         LOAD(cuMipmappedArrayGetLevel);
         LOAD(cuArrayCreate, "v2");
         LOAD(cuArrayDestroy);
@@ -271,6 +272,7 @@ static void shutdownImpl()
     UNLOAD(cuModuleUnload);
     UNLOAD(cuFuncGetAttribute);
     UNLOAD(cuLaunchKernel);
+    UNLOAD(cuLaunchHostFunc);
     UNLOAD(cuMipmappedArrayGetLevel);
     UNLOAD(cuArrayCreate);
     UNLOAD(cuArrayDestroy);

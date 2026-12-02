@@ -1,5 +1,6 @@
 #include "cuda-command.h"
 #include "cuda-device.h"
+#include "cuda-fence.h"
 #include "cuda-heap.h"
 #include "cuda-pipeline.h"
 #include "cuda-buffer.h"
@@ -986,13 +987,21 @@ void CommandQueueImpl::waitAndReleaseCommandBuffers()
         SLANG_CUDA_ASSERT_ON_FAIL(cuEventDestroy(ev.event));
     }
     m_submitEvents.clear();
+    for (CUevent event : m_eventPool)
+    {
+        SLANG_CUDA_ASSERT_ON_FAIL(cuEventDestroy(event));
+    }
+    m_eventPool.clear();
 
     // Always synchronize the CUDA context before destruction.
     // This is critical for single-stream workloads using the default stream (m_stream == nullptr)
     // where lazy events optimization means m_submitEvents is empty.
     // Without this, heap destruction could call cuMemFree while GPU is still using memory!
     SLANG_CUDA_ASSERT_ON_FAIL(cuCtxSynchronize());
-    m_lastFinishedID = m_lastSubmittedID;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        advanceLastFinishedID(m_lastSubmittedID);
+    }
 
     // Retire finished command buffers, which should be all of them now
     SLANG_RHI_ASSERT(retireCommandBuffers() == SLANG_OK);
@@ -1101,7 +1110,7 @@ Result CommandQueueImpl::retireCommandBuffersLocked()
         if (result == CUDA_SUCCESS)
         {
             // Stream is idle - all submitted work is complete
-            m_lastFinishedID = m_lastSubmittedID;
+            advanceLastFinishedID(m_lastSubmittedID);
         }
         else if (result != CUDA_ERROR_NOT_READY)
         {
@@ -1233,22 +1242,51 @@ Result CommandQueueImpl::signalFence(CUstream stream, uint64_t* outId)
 {
     // Increment submit count
     m_lastSubmittedID++;
-    m_submitsSinceEvent = 0;
 
     // Record submission event so we can detect completion
-    SubmitEvent ev;
-    ev.submitID = m_lastSubmittedID;
-    SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuEventCreate(&ev.event, CU_EVENT_DISABLE_TIMING), this);
-    SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuEventRecord(ev.event, stream), this);
-    m_submitEvents.push_back(ev);
+    SLANG_RETURN_ON_FAIL(recordSubmitEvent(stream, m_lastSubmittedID));
 
     if (outId)
         *outId = m_lastSubmittedID;
     return SLANG_OK;
 }
 
+Result CommandQueueImpl::recordSubmitEvent(CUstream stream, uint64_t submitID)
+{
+    // NOTE: Caller must hold m_mutex!
+    SubmitEvent ev;
+    ev.submitID = submitID;
+    if (!m_eventPool.empty())
+    {
+        ev.event = m_eventPool.back();
+        m_eventPool.pop_back();
+    }
+    else
+    {
+        SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuEventCreate(&ev.event, CU_EVENT_DISABLE_TIMING), this);
+    }
+    CUresult result = cuEventRecord(ev.event, stream);
+    if (result != CUDA_SUCCESS)
+    {
+        m_eventPool.push_back(ev.event);
+        SLANG_CUDA_RETURN_ON_FAIL_REPORT(result, this);
+    }
+    m_submitEvents.push_back(ev);
+    m_submitsSinceEvent = 0;
+    return SLANG_OK;
+}
+
+void CommandQueueImpl::advanceLastFinishedID(uint64_t submitID)
+{
+    // NOTE: Caller must hold m_mutex!
+    // m_lastFinishedID may already be ahead (e.g. after a context sync), so never move it backwards.
+    if (submitID > m_lastFinishedID)
+        m_lastFinishedID = submitID;
+}
+
 Result CommandQueueImpl::updateFence()
 {
+    // NOTE: Caller must hold m_mutex!
     // Iterate the submit events to update the last finished ID
     auto submitIt = m_submitEvents.begin();
     while (submitIt != m_submitEvents.end())
@@ -1256,14 +1294,9 @@ Result CommandQueueImpl::updateFence()
         CUresult result = cuEventQuery(submitIt->event);
         if (result == CUDA_SUCCESS)
         {
-            // Event is complete.
-            // We aren't recycling, so all we have to do is destroy the event
-            SLANG_CUDA_ASSERT_ON_FAIL(cuEventDestroy(submitIt->event));
-
-            // If called after a context sync, m_lastFinishedID may already have been
-            // skipped to the end, so only overwrite it if this event's ID is greater.
-            if (submitIt->submitID > m_lastFinishedID)
-                m_lastFinishedID = submitIt->submitID;
+            // Event is complete, return it to the pool for reuse.
+            m_eventPool.push_back(submitIt->event);
+            advanceLastFinishedID(submitIt->submitID);
 
             // Remove the event from the list.
             submitIt = m_submitEvents.erase(submitIt);
@@ -1283,6 +1316,64 @@ Result CommandQueueImpl::updateFence()
     return SLANG_OK;
 }
 
+Result CommandQueueImpl::trackSubmission(uint64_t submitID, CUevent* outEvent)
+{
+    if (outEvent)
+        *outEvent = nullptr;
+
+    if (m_lastFinishedID >= submitID)
+        return SLANG_OK;
+
+    SLANG_CUDA_CTX_SCOPE(getDevice<DeviceImpl>());
+    // Queries the queue's events. If any stream is capturing, these functions fail
+    // unless relaxed capture mode is used.
+    RelaxedStreamCaptureScope relaxedCaptureScope;
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    SLANG_RETURN_ON_FAIL(updateFence());
+    if (m_lastFinishedID >= submitID)
+        return SLANG_OK;
+
+    // Submissions on the default stream only record an event every kMaxSubmitsWithoutEvent submissions.
+    // If no recorded event covers the submission, record one now. The stream executes in order, so the
+    // new event covers all submissions made so far. This bounds the cost to one event per query of a
+    // submission that is not yet covered.
+    if (m_submitEvents.empty() || m_submitEvents.back().submitID < submitID)
+    {
+        if (m_submitEvents.empty())
+        {
+            // If no other events are in flight, an idle stream means all work has finished.
+            CUresult result = cuStreamQuery(m_stream);
+            if (result == CUDA_SUCCESS)
+            {
+                advanceLastFinishedID(m_lastSubmittedID);
+                return SLANG_OK;
+            }
+            else if (result != CUDA_ERROR_NOT_READY)
+            {
+                SLANG_CUDA_RETURN_ON_FAIL_REPORT(result, this);
+            }
+        }
+        SLANG_RETURN_ON_FAIL(recordSubmitEvent(m_stream, m_lastSubmittedID));
+        SLANG_RETURN_ON_FAIL(updateFence());
+        if (m_lastFinishedID >= submitID)
+            return SLANG_OK;
+    }
+
+    if (outEvent)
+    {
+        for (const SubmitEvent& ev : m_submitEvents)
+        {
+            if (ev.submitID >= submitID)
+            {
+                *outEvent = ev.event;
+                break;
+            }
+        }
+    }
+    return SLANG_OK;
+}
 
 Result CommandQueueImpl::submit(const SubmitDesc& desc)
 {
@@ -1320,12 +1411,14 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     }
 
     // Wait for fences.
+    // All work is submitted to the queue in order, so a fence signal that was submitted to this
+    // queue earlier is ordered before this submission. It is therefore enough to check that the
+    // fence has been signaled, i.e. it was set on the host or a signal was submitted.
+    // TODO: Signals submitted on a different CUDA stream are not synchronized with this submission.
     for (uint32_t i = 0; i < desc.waitFenceCount; ++i)
     {
-        // TODO: wait for fence
-        uint64_t fenceValue;
-        SLANG_RETURN_ON_FAIL(desc.waitFences[i]->getCurrentValue(&fenceValue));
-        if (fenceValue < desc.waitFenceValues[i])
+        FenceImpl* fence = checked_cast<FenceImpl*>(desc.waitFences[i]);
+        if (fence->getSignaledValue() < desc.waitFenceValues[i])
         {
             return SLANG_FAIL;
         }
@@ -1354,6 +1447,10 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
         {
             continue;
         }
+
+        // Submission IDs are assigned after the work is enqueued, so any event recorded while
+        // holding the lock covers all submissions with an ID up to the event's ID.
+        std::lock_guard<std::mutex> lock(m_mutex);
 
         // Lazy events: timestamp writes need per-submission completion so getResultState can make
         // progress without waiting for unrelated later work to drain the whole stream.
@@ -1385,9 +1482,34 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     }
 
     // Signal fences.
-    for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
+    if (desc.signalFenceCount > 0)
     {
-        SLANG_RETURN_ON_FAIL(desc.signalFences[i]->setCurrentValue(desc.signalFenceValues[i]));
+        if (streamIsCapturing)
+        {
+            // Captured work is not executed until the graph is launched, so there is no submission to track.
+            for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
+            {
+                SLANG_RETURN_ON_FAIL(desc.signalFences[i]->setCurrentValue(desc.signalFenceValues[i]));
+            }
+            return SLANG_OK;
+        }
+
+        // Fences are signaled once the GPU finished all work submitted so far. The signal is only
+        // tracked on the host here; completion is resolved when the fence is queried (see FenceImpl).
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (desc.commandBufferCount == 0 && requestedStream != m_stream)
+        {
+            // Signal-only submission on a different stream: record an event on that stream so the signal
+            // completes after the work previously submitted to it.
+            SLANG_RETURN_ON_FAIL(signalFence(requestedStream, nullptr));
+        }
+        uint64_t submitID = m_lastSubmittedID;
+        uint64_t lastFinishedID = m_lastFinishedID;
+        for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
+        {
+            FenceImpl* fence = checked_cast<FenceImpl*>(desc.signalFences[i]);
+            fence->addPendingSignal(submitID, desc.signalFenceValues[i], lastFinishedID);
+        }
     }
 
     return SLANG_OK;
@@ -1395,9 +1517,14 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
 
 Result CommandQueueImpl::waitOnHost()
 {
+    // Only work submitted before the synchronization is known to be finished.
+    uint64_t lastSubmittedID = m_lastSubmittedID;
     SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuStreamSynchronize(m_stream), this);
     SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuCtxSynchronize(), this);
-    m_lastFinishedID = m_lastSubmittedID;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        advanceLastFinishedID(lastSubmittedID);
+    }
 
     // Retire command buffers that have completed.
     SLANG_RETURN_ON_FAIL(retireCommandBuffers());

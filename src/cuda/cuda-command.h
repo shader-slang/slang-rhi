@@ -7,6 +7,8 @@
 #include "core/ring-queue.h"
 
 #include <array>
+#include <atomic>
+#include <vector>
 
 namespace rhi::cuda {
 
@@ -35,14 +37,19 @@ public:
     uint64_t m_currentAnchorGeneration = 0;
     uint64_t m_timestampAnchorTimeNs = 0;
 
-    uint64_t m_lastSubmittedID = 0;
-    uint64_t m_lastFinishedID = 0;
+    // Submission tracking. Both IDs are only written while holding m_mutex, but can be read without it.
+    std::atomic<uint64_t> m_lastSubmittedID{0};
+    std::atomic<uint64_t> m_lastFinishedID{0};
     uint64_t m_submitsSinceEvent = 0;
 
     std::mutex m_mutex;
     std::list<InternalRefPtr<CommandBufferImpl>> m_commandBuffersPool;
     std::list<InternalRefPtr<CommandBufferImpl>> m_commandBuffersInFlight;
+    // Recorded submit events, ordered by submission ID.
     std::list<SubmitEvent> m_submitEvents;
+    // Completed events available for reuse. Events are only destroyed on shutdown, so a host thread can safely
+    // synchronize on an event handle without holding m_mutex (a reused event only makes it wait longer).
+    std::vector<CUevent> m_eventPool;
 
     // Deferred delete queue for GPU resources.
     // Resources are held here until the GPU has finished using them.
@@ -71,8 +78,19 @@ public:
     Result retireCommandBuffersLocked();
 
     Result resolveTimestampQueries(CommandBufferImpl* commandBuffer);
+    /// Start a new submission and record an event for it on the given stream. Caller must hold m_mutex.
     Result signalFence(CUstream stream, uint64_t* outId);
+    /// Query recorded events and advance m_lastFinishedID. Caller must hold m_mutex.
     Result updateFence();
+    /// Record an event on the queue's stream covering all submissions so far. Caller must hold m_mutex.
+    Result recordSubmitEvent(CUstream stream, uint64_t submitID);
+    /// Advance m_lastFinishedID to at least the given ID. Caller must hold m_mutex.
+    void advanceLastFinishedID(uint64_t submitID);
+
+    /// Update m_lastFinishedID and make sure an event covering the given submission exists,
+    /// so that its completion can be detected later. Returns the event covering the submission
+    /// in outEvent (nullptr if the submission has already finished).
+    Result trackSubmission(uint64_t submitID, CUevent* outEvent = nullptr);
 
     /// Queue a resource for deferred deletion. The resource will be deleted
     /// once the GPU has finished all work submitted up to this point.
