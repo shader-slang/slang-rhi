@@ -3,6 +3,7 @@
 #include "vk-base.h"
 #include "core/static_vector.h"
 
+#include <atomic>
 #include <map>
 #include <vector>
 
@@ -536,6 +537,11 @@ public:
     static_vector<VkDescriptorSetLayout, kMaxDescriptorSets> m_vkDescriptorSetLayouts;
     std::vector<VkPushConstantRange> m_allPushConstantRanges;
     uint32_t m_totalPushConstantSize = 0;
+
+    // Largest number of buffer/texture states recorded by a previous bind with this layout.
+    // Used as the initial capacity of the per-bind resource state arrays.
+    std::atomic<uint32_t> m_bufferStateCountHint{0};
+    std::atomic<uint32_t> m_textureStateCountHint{0};
 
     DeviceImpl* m_device = nullptr;
 };

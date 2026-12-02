@@ -197,7 +197,7 @@ inline void writeBufferState(BindingDataBuilder* builder, BufferImpl* buffer, Re
     BindingDataImpl* bindingData = builder->m_bindingData;
     if (bindingData->bufferStateCount >= bindingData->bufferStateCapacity)
     {
-        bindingData->bufferStateCapacity *= 2;
+        bindingData->bufferStateCapacity = max(bindingData->bufferStateCapacity * 2, 16u);
         BindingDataImpl::BufferState* newBufferStates =
             builder->m_allocator->allocate<BindingDataImpl::BufferState>(bindingData->bufferStateCapacity);
         std::memcpy(
@@ -215,7 +215,7 @@ inline void writeTextureState(BindingDataBuilder* builder, TextureViewImpl* text
     BindingDataImpl* bindingData = builder->m_bindingData;
     if (bindingData->textureStateCount >= bindingData->textureStateCapacity)
     {
-        bindingData->textureStateCapacity *= 2;
+        bindingData->textureStateCapacity = max(bindingData->textureStateCapacity * 2, 16u);
         BindingDataImpl::TextureState* newTextureStates =
             builder->m_allocator->allocate<BindingDataImpl::TextureState>(bindingData->textureStateCapacity);
         std::memcpy(
@@ -228,6 +228,13 @@ inline void writeTextureState(BindingDataBuilder* builder, TextureViewImpl* text
     bindingData->textureStates[bindingData->textureStateCount++] = {textureView, state};
 }
 
+inline void updateStateCountHint(std::atomic<uint32_t>& hint, uint32_t count)
+{
+    uint32_t current = hint.load(std::memory_order_relaxed);
+    while (count > current && !hint.compare_exchange_weak(current, count, std::memory_order_relaxed))
+    {
+    }
+}
 
 Result BindingDataBuilder::bindAsRoot(
     RootShaderObject* shaderObject,
@@ -241,13 +248,13 @@ Result BindingDataBuilder::bindAsRoot(
     m_bindingData = m_allocator->allocate<BindingDataImpl>();
     m_bindingCache->bindingData.push_back(m_bindingData);
 
-    // TODO(shaderobject): we should count number of buffers/textures in the layout and allocate appropriately
-    // For now we use a fixed starting capacity and grow as needed.
-    m_bindingData->bufferStateCapacity = 1024;
+    // Size the resource state arrays from the largest count seen in previous binds with this layout.
+    // The arrays grow as needed if more states are recorded.
+    m_bindingData->bufferStateCapacity = specializedLayout->m_bufferStateCountHint.load(std::memory_order_relaxed);
     m_bindingData->bufferStates =
         m_allocator->allocate<BindingDataImpl::BufferState>(m_bindingData->bufferStateCapacity);
     m_bindingData->bufferStateCount = 0;
-    m_bindingData->textureStateCapacity = 1024;
+    m_bindingData->textureStateCapacity = specializedLayout->m_textureStateCountHint.load(std::memory_order_relaxed);
     m_bindingData->textureStates =
         m_allocator->allocate<BindingDataImpl::TextureState>(m_bindingData->textureStateCapacity);
     m_bindingData->textureStateCount = 0;
@@ -332,6 +339,9 @@ Result BindingDataBuilder::bindAsRoot(
         m_bindingData->descriptorSets[m_bindingData->descriptorSetCount++] =
             m_device->m_bindlessDescriptorSet->m_descriptorSet;
     }
+
+    updateStateCountHint(specializedLayout->m_bufferStateCountHint, m_bindingData->bufferStateCount);
+    updateStateCountHint(specializedLayout->m_textureStateCountHint, m_bindingData->textureStateCount);
 
     outBindingData = m_bindingData;
 
