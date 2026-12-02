@@ -372,6 +372,9 @@ protected:
     };
 
     Result _init(const Builder* builder);
+
+    /// Create the `VkDescriptorSetLayout` for each of this object's own descriptor sets.
+    Result createDescriptorSetLayouts();
 };
 
 class EntryPointLayout : public ShaderObjectLayoutImpl
@@ -506,6 +509,10 @@ public:
 
 protected:
     Result _init(Builder* builder);
+
+    /// Collect the descriptor set layouts of this object and its sub-objects and
+    /// create the `VkPipelineLayout`.
+    Result createPipelineLayout();
 
     /// Add all the descriptor sets implied by this root object and sub-objects
     Result addAllDescriptorSets();

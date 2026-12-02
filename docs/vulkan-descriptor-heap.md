@@ -9,7 +9,7 @@ This document plans opt-in support for `VK_EXT_descriptor_heap` in the Vulkan ba
 Goals:
 
 - Add a descriptor heap binding model to the Vulkan backend, selectable per device at creation time.
-- Substantially reduce CPU cost per draw/dispatch compared to the current descriptor set path.
+- Reduce CPU cost per draw/dispatch compared to the current descriptor set path. Phase 1 measurements on NVIDIA put the replaceable descriptor work at about 10% of a descriptor-heavy dispatch (see Phase 1), so the main value is the simpler binding model, alignment with D3D12, and direct heap indexing, more than raw CPU savings.
 - Bring the Vulkan binding model in line with the D3D12 backend (one global heap, per-command-buffer linear allocation of descriptor tables).
 - Keep the public API unchanged apart from the opt-in switch. Shaders, shader objects and `DescriptorHandle` semantics stay the same from the application's point of view.
 
@@ -209,8 +209,58 @@ Exit: answers recorded in this document; design adjusted if needed.
 
 - Split layout lowering out of `ShaderObjectLayoutImpl::_init` / `RootShaderObjectLayoutImpl::_init` into a descriptor set lowering.
 - Turn `BindingDataBuilder` into `BindingDataBuilderT<Writer>` and add `SetWriter`.
-- `SetWriter` batches `VkWriteDescriptorSet`s and makes one `vkUpdateDescriptorSets` call per set instead of one per descriptor. This is a CPU win on every driver.
+- `SetWriter` batches `VkWriteDescriptorSet`s and makes one `vkUpdateDescriptorSets` call per set instead of one per descriptor. ~~This is a CPU win on every driver.~~ Measured: a small win on NVIDIA (see below).
 - Exit: full test suite passes; `test-benchmark-command` shows equal or better numbers.
+
+**Status:** done, with these changes from the plan:
+
+- **Writer:** `DescriptorSetWriter` (`vk-descriptor-set-writer.{h,cpp}`, owned by the command buffer) records all writes of one bind and submits them in a single `vkUpdateDescriptorSets` call at the end of `bindAsRoot`. Consecutive elements of the same binding are merged into one `VkWriteDescriptorSet` with `descriptorCount > 1`, so a 64-element array is one write. Descriptor infos are stored in typed, contiguous arrays and the pointers are resolved in `flush()`.
+- **Not templated yet:** the builder is not turned into `BindingDataBuilderT<Writer>`. That is deferred to Phase 4, when `HeapWriter` exists as a second implementation.
+- **Layout split:** two extracted functions, `ShaderObjectLayoutImpl::createDescriptorSetLayouts()` and `RootShaderObjectLayoutImpl::createPipelineLayout()`. Push constant packing stays in the shared path because heap mode needs the same offsets (D4).
+- **New benchmark:** `benchmark-command-descriptors` binds 65 descriptors per dispatch (64-element buffer array, result buffer and a uniform), next to the existing 4-descriptor `benchmark-command`.
+
+#### Phase 1 measurements
+
+All on NVIDIA TITAN RTX, driver 617.42, 2026-12-02.
+
+**End-to-end benchmarks** (Release, alternating runs of the old and new executable):
+
+| Benchmark | Before | First writer (10 runs, mean) | Final writer (15 runs, median) |
+|---|---|---|---|
+| `benchmark-command` (4 descriptors) | 65–69 ms | 66.0 ms | 72 ms (before: 68) |
+| `benchmark-command-descriptors` (65 descriptors) | 302–315 ms | 312.2 ms | 315 ms (before: 314) |
+
+The run-to-run noise (about ±5% here) is larger than any effect of the writer. Skipping `vkUpdateDescriptorSets` entirely (an experiment, not committed) saved only about 1% of the 65-descriptor benchmark, so per-descriptor update calls were never expensive on this driver.
+
+**CPU profile.** Superluminal sampling profile of `benchmark-command-descriptors` (RelWithDebInfo, 20,000 dispatches including the warm-up submit; about 45 µs per dispatch under the profiler):
+
+| Area | µs per dispatch | Details |
+|---|---|---|
+| Test's `ShaderCursor` use | 19.9 | `ShaderCursor::getElement` 13.5: each `inputs[i]` repeats 4–5 Slang reflection calls (`getKind`, `GetElementTypeLayout`, `GetElementStride`, `GetSpecializedElementCount`). `ShaderObject::setBinding` 2.3. |
+| `bindPipeline` | 14.1 | `RootShaderObject::create` 10.0 (shader object and sub-object allocation, refcounting, a mutex in `ShaderObject::operator new`). Releasing the previous root object 4.1. |
+| `dispatchCompute` → `getBindingData` | 7.5 | `bindAsRoot` 5.9 and `trackResources` 1.6. |
+| ...descriptor set allocation | 2.3 | `vkAllocateDescriptorSets` in the driver ~1.2; page faults ~0.9 (see below). |
+| ...descriptor writes (first writer) | 1.9 | Writer bookkeeping 1.0; driver ~0.85. |
+| `finish` (command replay) | 2.4 | State tracking 0.75, barriers 0.57. |
+
+**Profile A/B of the final writer** (same setup, unchanged code vs final writer):
+
+| | Unchanged | Final writer |
+|---|---|---|
+| `getBindingData` | 7.24 µs | 6.85 µs (−5%) |
+| Writer bookkeeping (`writeBuffer` + `addDescriptor`) | — | 0.30 µs (first writer: ~1.0 µs) |
+| `flush` (driver, 2–3 merged writes) | — | 0.75 µs |
+
+The final writer makes binding about 5% faster than the unchanged code. That is about 1% of a whole dispatch, below what the end-to-end benchmark can resolve.
+
+#### Consequences for the plan
+
+- **Heap mode's CPU gain is small on this driver.** The descriptor work heap mode replaces (set allocation plus descriptor writes) is about 3 µs of a ~32 µs dispatch (unprofiled), under 10%. Heap mode is still worth doing for the simpler binding model, alignment with D3D12 and direct heap indexing, but not mainly for CPU time. The goal in section 1 is adjusted accordingly.
+- **The batching stays.** It is a small win on NVIDIA, cuts driver calls from one per descriptor to one per bind (which matters with validation layers and possibly on other drivers), and the writer is where `HeapWriter` plugs in. Re-measure on RADV/ANV.
+- **Larger CPU wins are in shared code.** These help every backend and do not depend on the extension. They are separate work, outside this plan:
+  1. **`ShaderCursor` element access** (~0.2 µs per element): cache the element type layout and stride in the cursor instead of querying Slang reflection on every `[i]`.
+  2. **Root shader object create/destroy per `bindPipeline`** (~14 µs): reuse objects or reduce allocation and refcount overhead (including the mutex in `operator new`).
+  3. **Resource-state arrays pre-allocated with 1024 entries per bind** (Vulkan and D3D12 `bindAsRoot`, marked TODO). This is 32 KB of arena memory per bind that is never released while the command buffer lives (about 320 MB of arena for 10,000 dispatches), and first touch causes page faults (~0.9 µs per dispatch). Size the arrays from the layout, or start small; the growth code already exists.
 
 ### Phase 2 — Device plumbing (M)
 

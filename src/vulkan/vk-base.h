@@ -37,5 +37,6 @@ class QueryPoolImpl;
 class ResourceHeapImpl;
 struct BindingDataImpl;
 struct BindingCache;
+class DescriptorSetWriter;
 
 } // namespace rhi::vk

@@ -18,6 +18,7 @@ struct BindingDataBuilder
     BindingDataImpl* m_bindingData;
     TransientBufferArena* m_constantBufferArena;
     DescriptorSetAllocator* m_descriptorSetAllocator;
+    DescriptorSetWriter* m_descriptorSetWriter;
     bool m_useExplicitDescriptorSets = false;
 
     // TODO remove

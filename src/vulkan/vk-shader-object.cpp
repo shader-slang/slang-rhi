@@ -6,191 +6,13 @@
 #include "vk-acceleration-structure.h"
 #include "vk-shader-object-layout.h"
 #include "vk-bindless-descriptor-set.h"
+#include "vk-descriptor-set-writer.h"
 
 #include "../state-tracking.h"
 
 #include <string>
 
 namespace rhi::vk {
-
-inline void writeDescriptor(DeviceImpl* device, const VkWriteDescriptorSet& write)
-{
-    device->m_api.vkUpdateDescriptorSets(device->m_device, 1, &write, 0, nullptr);
-}
-
-inline void writePlainBufferDescriptor(
-    DeviceImpl* device,
-    VkDescriptorSet descriptorSet,
-    uint32_t binding,
-    uint32_t index,
-    VkDescriptorType descriptorType,
-    BufferImpl* buffer,
-    BufferRange range
-)
-{
-    VkDescriptorBufferInfo bufferInfo = {};
-    bufferInfo.range = VK_WHOLE_SIZE;
-
-    if (buffer)
-    {
-        bufferInfo.buffer = buffer->m_buffer;
-        bufferInfo.offset = range.offset;
-        bufferInfo.range = range.size;
-    }
-
-    VkWriteDescriptorSet write = {};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = descriptorSet;
-    write.dstBinding = binding;
-    write.dstArrayElement = index;
-    write.descriptorCount = 1;
-    write.descriptorType = descriptorType;
-    write.pBufferInfo = &bufferInfo;
-
-    writeDescriptor(device, write);
-}
-
-inline void writeTexelBufferDescriptor(
-    DeviceImpl* device,
-    VkDescriptorSet descriptorSet,
-    uint32_t binding,
-    uint32_t index,
-    VkDescriptorType descriptorType,
-    BufferImpl* buffer,
-    Format format,
-    BufferRange range
-)
-{
-    VkBufferView bufferView = buffer ? buffer->getView(format, range) : VK_NULL_HANDLE;
-
-    VkWriteDescriptorSet write = {};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = descriptorSet;
-    write.dstBinding = binding;
-    write.dstArrayElement = index;
-    write.descriptorCount = 1;
-    write.descriptorType = descriptorType;
-    write.pTexelBufferView = &bufferView;
-    writeDescriptor(device, write);
-}
-
-inline void writeTextureSamplerDescriptor(
-    DeviceImpl* device,
-    VkDescriptorSet descriptorSet,
-    uint32_t binding,
-    uint32_t index,
-    TextureViewImpl* textureView,
-    SamplerImpl* sampler
-)
-{
-    VkDescriptorImageInfo imageInfo = {};
-    if (textureView && sampler)
-    {
-        imageInfo.imageView = textureView->getView().imageView;
-        imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        imageInfo.sampler = sampler->m_sampler;
-    }
-
-    VkWriteDescriptorSet write = {};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = descriptorSet;
-    write.dstBinding = binding;
-    write.dstArrayElement = index;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    write.pImageInfo = &imageInfo;
-
-    writeDescriptor(device, write);
-}
-
-inline void writeAccelerationStructureDescriptor(
-    DeviceImpl* device,
-    VkDescriptorSet descriptorSet,
-    uint32_t binding,
-    uint32_t index,
-    AccelerationStructureImpl* as
-)
-{
-    // The Vulkan spec states: If the nullDescriptor feature is not enabled, each element of
-    // pAccelerationStructures must not be VK_NULL_HANDLE
-    if (!as && !device->m_api.m_extendedFeatures.robustness2Features.nullDescriptor)
-    {
-        SLANG_RHI_ASSERT_FAILURE("nullDescriptor feature is not available on the device");
-        return;
-    }
-
-    VkWriteDescriptorSetAccelerationStructureKHR writeAS = {};
-    writeAS.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
-    writeAS.accelerationStructureCount = 1;
-    static const VkAccelerationStructureKHR nullHandle = VK_NULL_HANDLE;
-    writeAS.pAccelerationStructures = as ? &as->m_vkHandle : &nullHandle;
-
-    VkWriteDescriptorSet write = {};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = descriptorSet;
-    write.dstBinding = binding;
-    write.dstArrayElement = index;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
-    write.pNext = &writeAS;
-    writeDescriptor(device, write);
-}
-
-inline void writeTextureDescriptor(
-    DeviceImpl* device,
-    VkDescriptorSet descriptorSet,
-    uint32_t binding,
-    uint32_t index,
-    VkDescriptorType descriptorType,
-    TextureViewImpl* textureView
-)
-{
-    VkDescriptorImageInfo imageInfo = {};
-    if (textureView)
-    {
-        imageInfo.imageView = textureView->getView().imageView;
-        imageInfo.imageLayout = descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
-                                    ? VK_IMAGE_LAYOUT_GENERAL
-                                    : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    }
-    imageInfo.sampler = 0;
-
-    VkWriteDescriptorSet write = {};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = descriptorSet;
-    write.dstBinding = binding;
-    write.dstArrayElement = index;
-    write.descriptorCount = 1;
-    write.descriptorType = descriptorType;
-    write.pImageInfo = &imageInfo;
-
-    writeDescriptor(device, write);
-}
-
-inline void writeSamplerDescriptor(
-    DeviceImpl* device,
-    VkDescriptorSet descriptorSet,
-    uint32_t binding,
-    uint32_t index,
-    SamplerImpl* sampler
-)
-{
-    VkDescriptorImageInfo imageInfo = {};
-    imageInfo.imageView = 0;
-    imageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    imageInfo.sampler = sampler ? sampler->m_sampler : device->m_defaultSampler;
-
-    VkWriteDescriptorSet write = {};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = descriptorSet;
-    write.dstBinding = binding;
-    write.dstArrayElement = index;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
-    write.pImageInfo = &imageInfo;
-
-    writeDescriptor(device, write);
-}
 
 inline void writeBufferState(BindingDataBuilder* builder, BufferImpl* buffer, ResourceState state)
 {
@@ -240,6 +62,9 @@ Result BindingDataBuilder::bindAsRoot(
     // binding data and reuse that if possible.
     m_bindingData = m_allocator->allocate<BindingDataImpl>();
     m_bindingCache->bindingData.push_back(m_bindingData);
+
+    // Discard writes left over from a previous bind that failed part way.
+    m_descriptorSetWriter->reset();
 
     // TODO(shaderobject): we should count number of buffers/textures in the layout and allocate appropriately
     // For now we use a fixed starting capacity and grow as needed.
@@ -333,6 +158,9 @@ Result BindingDataBuilder::bindAsRoot(
             m_device->m_bindlessDescriptorSet->m_descriptorSet;
     }
 
+    // Write all descriptors recorded above with a single vkUpdateDescriptorSets call.
+    m_descriptorSetWriter->flush();
+
     outBindingData = m_bindingData;
 
     return SLANG_OK;
@@ -423,8 +251,7 @@ Result BindingDataBuilder::bindOrdinaryDataBufferIfNeeded(
     // the given `descriptorSet` and update the base range index for
     // subsequent binding operations to account for it.
     //
-    writePlainBufferDescriptor(
-        m_device,
+    m_descriptorSetWriter->writeBuffer(
         m_bindingData->descriptorSets[ioOffset.bindingSet],
         ioOffset.binding,
         0,
@@ -453,7 +280,6 @@ Result BindingDataBuilder::bindAsValue(
         rangeOffset.bindingSet += bindingRangeInfo.setOffset;
         rangeOffset.binding += bindingRangeInfo.bindingOffset;
 
-        DeviceImpl* device = m_device;
         uint32_t binding = rangeOffset.binding;
 
         uint32_t slotIndex = bindingRangeInfo.slotIndex;
@@ -481,7 +307,7 @@ Result BindingDataBuilder::bindAsValue(
             {
                 const ResourceSlot& slot = shaderObject->m_slots[slotIndex + i];
                 TextureViewImpl* textureView = checked_cast<TextureViewImpl*>(slot.resource.get());
-                writeTextureDescriptor(device, descriptorSet, binding, i, descriptorType, textureView);
+                m_descriptorSetWriter->writeTexture(descriptorSet, binding, i, descriptorType, textureView);
                 if (textureView)
                 {
                     writeTextureState(this, textureView, requiredState);
@@ -498,7 +324,7 @@ Result BindingDataBuilder::bindAsValue(
                 const ResourceSlot& slot = shaderObject->m_slots[slotIndex + i];
                 TextureViewImpl* textureView = checked_cast<TextureViewImpl*>(slot.resource.get());
                 SamplerImpl* sampler = checked_cast<SamplerImpl*>(slot.resource2.get());
-                writeTextureSamplerDescriptor(device, descriptorSet, binding, i, textureView, sampler);
+                m_descriptorSetWriter->writeTextureSampler(descriptorSet, binding, i, textureView, sampler);
                 if (textureView)
                 {
                     writeTextureState(this, textureView, requiredState);
@@ -513,7 +339,7 @@ Result BindingDataBuilder::bindAsValue(
             {
                 const ResourceSlot& slot = shaderObject->m_slots[slotIndex + i];
                 SamplerImpl* sampler = checked_cast<SamplerImpl*>(slot.resource.get());
-                writeSamplerDescriptor(device, descriptorSet, binding, i, sampler);
+                m_descriptorSetWriter->writeSampler(descriptorSet, binding, i, sampler);
             }
             break;
         }
@@ -530,7 +356,7 @@ Result BindingDataBuilder::bindAsValue(
             {
                 const ResourceSlot& slot = shaderObject->m_slots[slotIndex + i];
                 BufferImpl* buffer = checked_cast<BufferImpl*>(slot.resource.get());
-                writePlainBufferDescriptor(device, descriptorSet, binding, i, descriptorType, buffer, slot.bufferRange);
+                m_descriptorSetWriter->writeBuffer(descriptorSet, binding, i, descriptorType, buffer, slot.bufferRange);
                 if (buffer)
                 {
                     writeBufferState(this, buffer, requiredState);
@@ -552,8 +378,7 @@ Result BindingDataBuilder::bindAsValue(
             {
                 const ResourceSlot& slot = shaderObject->m_slots[slotIndex + i];
                 BufferImpl* buffer = checked_cast<BufferImpl*>(slot.resource.get());
-                writeTexelBufferDescriptor(
-                    device,
+                m_descriptorSetWriter->writeTexelBuffer(
                     descriptorSet,
                     binding,
                     i,
@@ -576,7 +401,7 @@ Result BindingDataBuilder::bindAsValue(
             {
                 const ResourceSlot& slot = shaderObject->m_slots[slotIndex + i];
                 AccelerationStructureImpl* as = checked_cast<AccelerationStructureImpl*>(slot.resource.get());
-                writeAccelerationStructureDescriptor(device, descriptorSet, binding, i, as);
+                m_descriptorSetWriter->writeAccelerationStructure(descriptorSet, binding, i, as);
                 if (as)
                 {
                     writeBufferState(this, as->m_buffer, ResourceState::AccelerationStructureRead);

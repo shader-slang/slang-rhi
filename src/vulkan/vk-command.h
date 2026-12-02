@@ -2,6 +2,7 @@
 
 #include "vk-base.h"
 #include "vk-shader-object.h"
+#include "vk-descriptor-set-writer.h"
 #include "../transient-buffer-heap.h"
 
 #include "core/ring-queue.h"
@@ -112,6 +113,7 @@ public:
     VkCommandBuffer m_commandBuffer = VK_NULL_HANDLE;
     TransientBufferArena m_constantBufferArena;
     DescriptorSetAllocator m_descriptorSetAllocator;
+    DescriptorSetWriter m_descriptorSetWriter;
     BindingCache m_bindingCache;
     uint64_t m_submissionID = 0;
 

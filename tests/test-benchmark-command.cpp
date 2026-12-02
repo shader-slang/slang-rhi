@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cinttypes>
+#include <functional>
 
 using namespace rhi;
 using namespace rhi::testing;
@@ -14,37 +15,19 @@ struct Shader
     ComPtr<IComputePipeline> pipeline;
 };
 
-GPU_TEST_CASE("benchmark-command", ALL)
+// Records `DISPATCH_COUNT_PER_SUBMIT` dispatches that each bind the shader parameters through
+// `bindParameters`, and reports the CPU time spent recording and submitting them.
+static void runCommandBenchmark(
+    IDevice* device,
+    const char* moduleName,
+    const char* entryPointName,
+    const std::function<void(ShaderCursor&)>& bindParameters
+)
 {
-    if (!device->hasFeature(Feature::ParameterBlock))
-        SKIP("no support for parameter blocks");
-
     Shader shader;
-    REQUIRE_CALL(
-        loadAndLinkProgram(device, "test-benchmark-command", "addkernel", shader.program.writeRef(), &shader.reflection)
-    );
+    REQUIRE_CALL(loadAndLinkProgram(device, moduleName, entryPointName, shader.program.writeRef(), &shader.reflection));
     shader.pipelineDesc.program = shader.program.get();
     REQUIRE_CALL(device->createComputePipeline(shader.pipelineDesc, shader.pipeline.writeRef()));
-
-    float initialData[32];
-    for (int i = 0; i < 32; ++i)
-    {
-        initialData[i] = (float)i;
-    }
-    BufferDesc bufferDesc = {};
-    bufferDesc.size = 32 * sizeof(float);
-    bufferDesc.format = Format::Undefined;
-    bufferDesc.elementSize = sizeof(float);
-    bufferDesc.memoryType = MemoryType::DeviceLocal;
-    bufferDesc.usage = BufferUsage::ShaderResource | BufferUsage::CopyDestination;
-
-    ComPtr<IBuffer> bufA;
-    ComPtr<IBuffer> bufB;
-    ComPtr<IBuffer> bufC;
-    REQUIRE_CALL(device->createBuffer(bufferDesc, initialData, bufA.writeRef()));
-    REQUIRE_CALL(device->createBuffer(bufferDesc, nullptr, bufB.writeRef()));
-    bufferDesc.usage = BufferUsage::UnorderedAccess | BufferUsage::CopySource;
-    REQUIRE_CALL(device->createBuffer(bufferDesc, nullptr, bufC.writeRef()));
 
     uint32_t DISPATCH_COUNT_PER_SUBMIT = 10000;
     uint32_t SUBMIT_COUNT = 1;
@@ -71,12 +54,7 @@ GPU_TEST_CASE("benchmark-command", ALL)
                 auto shaderObject = computePass->bindPipeline(shader.pipeline);
 
                 ShaderCursor cursor(shaderObject);
-                ShaderCursor block = cursor["addKernelData"];
-                block["a"].setBinding(bufA);
-                block["b"].setBinding(bufB);
-                block["res"].setBinding(bufC);
-                int count = 32;
-                block["count"].setData(&count);
+                bindParameters(cursor);
 
                 computePass->dispatchCompute(1, 1, 1);
                 computePass->end();
@@ -92,6 +70,85 @@ GPU_TEST_CASE("benchmark-command", ALL)
     fprintf(stderr, ": Duration: %" PRIi64 " ms)", duration);
 
     queue->waitOnHost();
+}
 
-    // compareComputeResult(device, outputBuffer, makeArray<float>(11.0f, 12.0f, 13.0f, 14.0f));
+static ComPtr<IBuffer> createBenchmarkBuffer(IDevice* device, BufferUsage usage, const float* initialData)
+{
+    BufferDesc bufferDesc = {};
+    bufferDesc.size = 32 * sizeof(float);
+    bufferDesc.format = Format::Undefined;
+    bufferDesc.elementSize = sizeof(float);
+    bufferDesc.memoryType = MemoryType::DeviceLocal;
+    bufferDesc.usage = usage;
+    ComPtr<IBuffer> buffer;
+    REQUIRE_CALL(device->createBuffer(bufferDesc, initialData, buffer.writeRef()));
+    return buffer;
+}
+
+GPU_TEST_CASE("benchmark-command", ALL)
+{
+    if (!device->hasFeature(Feature::ParameterBlock))
+        SKIP("no support for parameter blocks");
+
+    float initialData[32];
+    for (int i = 0; i < 32; ++i)
+    {
+        initialData[i] = (float)i;
+    }
+    BufferUsage inputUsage = BufferUsage::ShaderResource | BufferUsage::CopyDestination;
+    ComPtr<IBuffer> bufA = createBenchmarkBuffer(device, inputUsage, initialData);
+    ComPtr<IBuffer> bufB = createBenchmarkBuffer(device, inputUsage, nullptr);
+    ComPtr<IBuffer> bufC =
+        createBenchmarkBuffer(device, BufferUsage::UnorderedAccess | BufferUsage::CopySource, nullptr);
+
+    runCommandBenchmark(
+        device,
+        "test-benchmark-command",
+        "addkernel",
+        [&](ShaderCursor& cursor)
+        {
+            ShaderCursor block = cursor["addKernelData"];
+            block["a"].setBinding(bufA);
+            block["b"].setBinding(bufB);
+            block["res"].setBinding(bufC);
+            int count = 32;
+            block["count"].setData(&count);
+        }
+    );
+}
+
+// Same as "benchmark-command", but binds 65 descriptors per dispatch to measure
+// per-descriptor binding cost.
+GPU_TEST_CASE("benchmark-command-descriptors", ALL)
+{
+    if (!device->hasFeature(Feature::ParameterBlock))
+        SKIP("no support for parameter blocks");
+
+    float initialData[32];
+    for (int i = 0; i < 32; ++i)
+    {
+        initialData[i] = (float)i;
+    }
+    BufferUsage inputUsage = BufferUsage::ShaderResource | BufferUsage::CopyDestination;
+    std::vector<ComPtr<IBuffer>> inputs;
+    for (int i = 0; i < 64; ++i)
+        inputs.push_back(createBenchmarkBuffer(device, inputUsage, initialData));
+    ComPtr<IBuffer> result =
+        createBenchmarkBuffer(device, BufferUsage::UnorderedAccess | BufferUsage::CopySource, nullptr);
+
+    runCommandBenchmark(
+        device,
+        "test-benchmark-command-descriptors",
+        "sumKernel",
+        [&](ShaderCursor& cursor)
+        {
+            ShaderCursor block = cursor["data"];
+            ShaderCursor inputsCursor = block["inputs"];
+            for (uint32_t i = 0; i < 64; ++i)
+                inputsCursor[i].setBinding(inputs[i]);
+            block["res"].setBinding(result);
+            int count = 32;
+            block["count"].setData(&count);
+        }
+    );
 }

@@ -641,7 +641,14 @@ Result ShaderObjectLayoutImpl::_init(const Builder* builder)
 
     m_containerType = builder->m_containerType;
 
-    // Create VkDescriptorSetLayout for all descriptor sets.
+    // Everything above is independent of how descriptors are bound. What follows
+    // creates the Vulkan objects for binding through descriptor sets.
+    return createDescriptorSetLayouts();
+}
+
+Result ShaderObjectLayoutImpl::createDescriptorSetLayouts()
+{
+    DeviceImpl* device = getDevice();
     for (auto& descriptorSetInfo : m_descriptorSetInfos)
     {
         VkDescriptorSetLayoutCreateInfo createInfo = {};
@@ -779,18 +786,21 @@ Result RootShaderObjectLayoutImpl::_init(Builder* builder)
 
     // Otherwise, we need to create a final (bindable) layout.
     //
-    // We will use a recursive walk to collect all the `VkDescriptorSetLayout`s
-    // that are required for the global scope, sub-objects, and entry points.
-    //
-    SLANG_RETURN_ON_FAIL(addAllDescriptorSets());
-
-    // We will also use a recursive walk to collect all the push-constant
-    // ranges needed for this object, sub-objects, and entry points.
+    // We use a recursive walk to collect all the push-constant ranges needed
+    // for this object, sub-objects, and entry points. Their packing does not
+    // depend on how descriptors are bound.
     //
     SLANG_RETURN_ON_FAIL(addAllPushConstantRanges());
 
-    // Once we've collected the information across the entire
-    // tree of sub-objects
+    return createPipelineLayout();
+}
+
+Result RootShaderObjectLayoutImpl::createPipelineLayout()
+{
+    // We use a recursive walk to collect all the `VkDescriptorSetLayout`s
+    // that are required for the global scope, sub-objects, and entry points.
+    //
+    SLANG_RETURN_ON_FAIL(addAllDescriptorSets());
 
     // Add bindless descriptor set layout if needed.
     // We currently assume that the bindless descriptor set is always the last,
