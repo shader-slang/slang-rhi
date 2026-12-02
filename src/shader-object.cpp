@@ -36,6 +36,22 @@ void ShaderObjectLayout::initBase(
 // ShaderObject
 // ----------------------------------------------------------------------------
 
+// Sub-objects in these ranges are consumed by the backend binding code and are therefore
+// allocated eagerly. Sub-objects in other ranges (e.g. structured buffers, which some targets
+// report as sub-object ranges) are only reachable through `getObject()` and are created on demand.
+static bool isEagerSubObjectBindingType(slang::BindingType bindingType)
+{
+    switch (bindingType)
+    {
+    case slang::BindingType::ConstantBuffer:
+    case slang::BindingType::ParameterBlock:
+    case slang::BindingType::PushConstant:
+        return true;
+    default:
+        return false;
+    }
+}
+
 ShaderObject::ShaderObject(Device* device)
     : DeviceChild(device)
 {
@@ -137,8 +153,27 @@ Result ShaderObject::getObject(const ShaderOffset& offset, IShaderObject** outOb
     if (offset.bindingRangeIndex >= m_layout->getBindingRangeCount())
         return SLANG_E_INVALID_ARG;
     const auto& bindingRange = m_layout->getBindingRange(offset.bindingRangeIndex);
+    uint32_t objectIndex = bindingRange.subObjectIndex + offset.bindingArrayIndex;
 
-    returnComPtrCopy(outObject, m_objects[bindingRange.subObjectIndex + offset.bindingArrayIndex]);
+    if (!m_objects[objectIndex] && !isEagerSubObjectBindingType(bindingRange.bindingType))
+    {
+        for (uint32_t r = 0; r < m_layout->getSubObjectRangeCount(); ++r)
+        {
+            if (m_layout->getSubObjectRange(r).bindingRangeIndex != offset.bindingRangeIndex)
+                continue;
+            if (ShaderObjectLayout* subObjectLayout = m_layout->getSubObjectRangeLayout(r))
+            {
+                RefPtr<ShaderObject> subObject;
+                SLANG_RETURN_ON_FAIL(
+                    ShaderObject::create(m_device, subObjectLayout, subObject.writeRef(), m_shaderProgram, m_slangOwner)
+                );
+                m_objects[objectIndex] = subObject;
+            }
+            break;
+        }
+    }
+
+    returnComPtrCopy(outObject, m_objects[objectIndex]);
     return SLANG_OK;
 }
 
@@ -558,6 +593,8 @@ Result ShaderObject::init(ShaderObjectLayout* layout, ShaderProgram* program, sl
         // information we already have.
 
         const auto& bindingRange = layout->getBindingRange(subObjectRange.bindingRangeIndex);
+        if (!isEagerSubObjectBindingType(bindingRange.bindingType))
+            continue;
         for (uint32_t i = 0; i < bindingRange.count; ++i)
         {
             RefPtr<ShaderObject> subObject;
@@ -601,14 +638,19 @@ Result ShaderObject::collectSpecializationArgs(ExtendedShaderObjectTypeList& arg
             uint32_t objectIndex = bindingRange.subObjectIndex + subObjectIndexInRange;
             auto subObject = m_objects[objectIndex];
 
-            if (!subObject)
-                continue;
-
-            if (objectIndex < m_userProvidedSpecializationArgs.size() && m_userProvidedSpecializationArgs[objectIndex])
+            // User-provided args do not depend on the sub-object, which may not have been
+            // created for ranges that are allocated on demand.
+            if (objectIndex < m_userProvidedSpecializationArgs.size() &&
+                m_userProvidedSpecializationArgs[objectIndex] &&
+                (subObject || (!isEagerSubObjectBindingType(bindingRange.bindingType) &&
+                               bindingRange.bindingType != slang::BindingType::ExistentialValue)))
             {
                 args.addRange(*m_userProvidedSpecializationArgs[objectIndex]);
                 continue;
             }
+
+            if (!subObject)
+                continue;
 
             switch (bindingRange.bindingType)
             {
