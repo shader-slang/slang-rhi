@@ -11,6 +11,10 @@
 #include <algorithm>
 #include <vector>
 
+#if SLANG_WINDOWS_FAMILY
+#include <windows.h>
+#endif
+
 namespace rhi::vk {
 
 static Format translateVkFormat(VkFormat format)
