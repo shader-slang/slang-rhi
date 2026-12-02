@@ -16,8 +16,6 @@
 
 #include "core/string.h"
 
-#include <chrono>
-#include <thread>
 
 namespace rhi::d3d11 {
 
@@ -208,7 +206,7 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
         HRESULT hr = S_FALSE;
         while ((hr = m_immediateContext->GetData(disjointQuery, &disjointData, sizeof(disjointData), 0)) == S_FALSE)
         {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            sleepMilliseconds(1);
         }
         if (SUCCEEDED(hr) && !disjointData.Disjoint)
         {
