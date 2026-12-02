@@ -15,12 +15,15 @@ struct Shader
     ComPtr<IComputePipeline> pipeline;
 };
 
-// Records `DISPATCH_COUNT_PER_SUBMIT` dispatches that each bind the shader parameters through
-// `bindParameters`, and reports the CPU time spent recording and submitting them.
+// Records `submitCount` submits of `dispatchesPerSubmit` dispatches that each bind the shader
+// parameters through `bindParameters`, and reports the CPU time spent recording and submitting
+// them. One extra submit is recorded first as a warm-up and is not timed.
 static void runCommandBenchmark(
     IDevice* device,
     const char* moduleName,
     const char* entryPointName,
+    uint32_t dispatchesPerSubmit,
+    uint32_t submitCount,
     const std::function<void(ShaderCursor&)>& bindParameters
 )
 {
@@ -29,10 +32,8 @@ static void runCommandBenchmark(
     shader.pipelineDesc.program = shader.program.get();
     REQUIRE_CALL(device->createComputePipeline(shader.pipelineDesc, shader.pipeline.writeRef()));
 
-    uint32_t DISPATCH_COUNT_PER_SUBMIT = 10000;
-    uint32_t SUBMIT_COUNT = 1;
-    // uint32_t DISPATCH_COUNT_PER_SUBMIT = 1;
-    // uint32_t SUBMIT_COUNT = 100000;
+    const uint32_t DISPATCH_COUNT_PER_SUBMIT = dispatchesPerSubmit;
+    const uint32_t SUBMIT_COUNT = submitCount;
 
     auto queue = device->getQueue(QueueType::Graphics);
 
@@ -105,6 +106,8 @@ GPU_TEST_CASE("benchmark-command", ALL)
         device,
         "test-benchmark-command",
         "addkernel",
+        10000,
+        1,
         [&](ShaderCursor& cursor)
         {
             ShaderCursor block = cursor["addKernelData"];
@@ -119,7 +122,8 @@ GPU_TEST_CASE("benchmark-command", ALL)
 
 // Same as "benchmark-command", but binds 65 descriptors per dispatch to measure
 // per-descriptor binding cost.
-GPU_TEST_CASE("benchmark-command-descriptors", ALL)
+// WGSL does not support arrays of resources.
+GPU_TEST_CASE("benchmark-command-descriptors", ALL & ~WGPU)
 {
     if (!device->hasFeature(Feature::ParameterBlock))
         SKIP("no support for parameter blocks");
@@ -140,6 +144,11 @@ GPU_TEST_CASE("benchmark-command-descriptors", ALL)
         device,
         "test-benchmark-command-descriptors",
         "sumKernel",
+        // Submit in batches: D3D12 only recycles a finished command buffer's shader-visible
+        // descriptors at the next submit, and 10,000 dispatches x 66 descriptors in each of two
+        // command buffers would not fit into its 1M descriptor heap.
+        1000,
+        10,
         [&](ShaderCursor& cursor)
         {
             ShaderCursor block = cursor["data"];

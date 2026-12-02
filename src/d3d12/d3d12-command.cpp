@@ -2418,7 +2418,11 @@ Result CommandBufferImpl::init()
 
     m_constantBufferArena.initialize(&m_queue->m_constantBufferHeap);
 
-    SLANG_RETURN_ON_FAIL(m_cbvSrvUavArena.init(device->m_gpuCbvSrvUavHeap, 128));
+    // Chunks are sub-allocated linearly per bind; a bind that does not fit in the rest of
+    // the current chunk starts a new one. Chunks must be large enough that typical binds
+    // share them, otherwise each bind wastes most of a chunk and the heap's allocation
+    // count limit is reached quickly.
+    SLANG_RETURN_ON_FAIL(m_cbvSrvUavArena.init(device->m_gpuCbvSrvUavHeap, 1024));
     SLANG_RETURN_ON_FAIL(m_samplerArena.init(device->m_gpuSamplerHeap, 4));
 
     return SLANG_OK;
