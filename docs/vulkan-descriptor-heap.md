@@ -260,7 +260,7 @@ The final writer makes binding about 5% faster than the unchanged code. That is 
 - **Larger CPU wins are in shared code.** These help every backend and do not depend on the extension. They are separate work, outside this plan:
   1. **`ShaderCursor` element access** (~0.2 µs per element): cache the element type layout and stride in the cursor instead of querying Slang reflection on every `[i]`.
   2. **Root shader object create/destroy per `bindPipeline`** (~14 µs): reuse objects or reduce allocation and refcount overhead (including the mutex in `operator new`).
-  3. **Resource-state arrays pre-allocated with 1024 entries per bind** (Vulkan and D3D12 `bindAsRoot`, marked TODO). This is 32 KB of arena memory per bind that is never released while the command buffer lives (about 320 MB of arena for 10,000 dispatches), and first touch causes page faults (~0.9 µs per dispatch). Size the arrays from the layout, or start small; the growth code already exists.
+  3. **Resource-state arrays pre-allocated with 1024 entries per bind** (Vulkan and D3D12 `bindAsRoot`). This was 32 KB of arena memory per bind, kept while the command buffer lives, and first touch caused page faults. **Fixed:** the arrays are now allocated on first use (16 entries) and grow by doubling. Measured on the benchmarks (20,000 binds each): peak committed memory drops by about 600 MB (Vulkan 4 descriptors: 1.15 GiB → 551 MiB; Vulkan 65 descriptors: 1.20 GiB → 654 MiB; D3D12 4 descriptors: 1.06 GiB → 459 MiB). The 4-descriptor benchmarks get faster (Vulkan median 71 → 59 ms, D3D12 69 → 56 ms, 15 alternating runs); the 65-descriptor benchmark is unchanged within noise.
 
 ### Phase 2 — Device plumbing (M)
 
