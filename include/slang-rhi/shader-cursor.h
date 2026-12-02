@@ -28,6 +28,22 @@ struct ShaderCursor
     ShaderObjectContainerType m_containerType = ShaderObjectContainerType::None;
     ShaderOffset m_offset;
 
+    /// Reflection data for `m_typeLayout`, queried lazily by `getField()`/`getElement()`.
+    /// Querying Slang reflection is relatively expensive, so caching this makes repeated
+    /// element/field access through the same cursor (e.g. `cursor[i]` in a loop) cheap.
+    /// Note: if `m_typeLayout` is modified directly, `m_reflectionCached` must be reset.
+    struct ReflectionCache
+    {
+        slang::TypeLayoutReflection* elementTypeLayout = nullptr;
+        size_t elementStride = 0;
+        size_t elementCount = 0;
+        slang::TypeReflection::Kind kind = slang::TypeReflection::Kind::None;
+    };
+    mutable ReflectionCache m_reflectionCache;
+    mutable bool m_reflectionCached = false;
+
+    const ReflectionCache& getReflectionCache() const;
+
     /// Get the type (layout) of the value being pointed at by the cursor
     slang::TypeLayoutReflection* getTypeLayout() const { return m_typeLayout; }
 
@@ -129,9 +145,43 @@ struct ShaderCursor
     ShaderCursor operator[](uint8_t index) const { return getElement((uint32_t)index); }
 };
 
+inline const ShaderCursor::ReflectionCache& ShaderCursor::getReflectionCache() const
+{
+    if (!m_reflectionCached)
+    {
+        ReflectionCache& cache = m_reflectionCache;
+        cache = {};
+        if (m_containerType != ShaderObjectContainerType::None)
+        {
+            cache.kind = m_typeLayout->getKind();
+            cache.elementTypeLayout = m_typeLayout->getElementTypeLayout();
+            cache.elementStride = m_typeLayout->getStride();
+        }
+        else
+        {
+            cache.kind = m_typeLayout->getKind();
+            switch (cache.kind)
+            {
+            case slang::TypeReflection::Kind::Array:
+                cache.elementCount = m_typeLayout->getElementCount();
+                [[fallthrough]];
+            case slang::TypeReflection::Kind::Vector:
+            case slang::TypeReflection::Kind::Matrix:
+                cache.elementTypeLayout = m_typeLayout->getElementTypeLayout();
+                cache.elementStride = m_typeLayout->getElementStride(SLANG_PARAMETER_CATEGORY_UNIFORM);
+                break;
+            default:
+                break;
+            }
+        }
+        m_reflectionCached = true;
+    }
+    return m_reflectionCache;
+}
+
 inline Result ShaderCursor::getDereferenced(ShaderCursor& outCursor) const
 {
-    switch (m_typeLayout->getKind())
+    switch (getReflectionCache().kind)
     {
     default:
         return SLANG_E_INVALID_ARG;
@@ -156,7 +206,7 @@ inline Result ShaderCursor::getField(const char* name, const char* nameEnd, Shad
     // If the cursor is valid, we want to consider the type of data
     // it is referencing.
     //
-    switch (m_typeLayout->getKind())
+    switch (getReflectionCache().kind)
     {
         // The easy/expected case is when the value has a structure type.
         //
@@ -321,30 +371,30 @@ inline ShaderCursor ShaderCursor::getExplicitCounter() const
 
 inline ShaderCursor ShaderCursor::getElement(uint32_t index) const
 {
+    const ReflectionCache& cache = getReflectionCache();
+
     if (m_containerType != ShaderObjectContainerType::None)
     {
         ShaderCursor elementCursor;
         elementCursor.m_baseObject = m_baseObject;
-        elementCursor.m_typeLayout = m_typeLayout->getElementTypeLayout();
+        elementCursor.m_typeLayout = cache.elementTypeLayout;
         elementCursor.m_containerType = m_containerType;
-        elementCursor.m_offset.uniformOffset = index * m_typeLayout->getStride();
+        elementCursor.m_offset.uniformOffset = index * cache.elementStride;
         elementCursor.m_offset.bindingRangeIndex = 0;
         elementCursor.m_offset.bindingArrayIndex = index;
         return elementCursor;
     }
 
-    switch (m_typeLayout->getKind())
+    switch (cache.kind)
     {
     case slang::TypeReflection::Kind::Array:
     {
         ShaderCursor elementCursor;
         elementCursor.m_baseObject = m_baseObject;
-        elementCursor.m_typeLayout = m_typeLayout->getElementTypeLayout();
-        elementCursor.m_offset.uniformOffset =
-            m_offset.uniformOffset + index * m_typeLayout->getElementStride(SLANG_PARAMETER_CATEGORY_UNIFORM);
+        elementCursor.m_typeLayout = cache.elementTypeLayout;
+        elementCursor.m_offset.uniformOffset = m_offset.uniformOffset + index * cache.elementStride;
         elementCursor.m_offset.bindingRangeIndex = m_offset.bindingRangeIndex;
-        elementCursor.m_offset.bindingArrayIndex =
-            m_offset.bindingArrayIndex * (uint32_t)m_typeLayout->getElementCount() + index;
+        elementCursor.m_offset.bindingArrayIndex = m_offset.bindingArrayIndex * (uint32_t)cache.elementCount + index;
         return elementCursor;
         break;
     }
@@ -373,9 +423,8 @@ inline ShaderCursor ShaderCursor::getElement(uint32_t index) const
     {
         ShaderCursor fieldCursor;
         fieldCursor.m_baseObject = m_baseObject;
-        fieldCursor.m_typeLayout = m_typeLayout->getElementTypeLayout();
-        fieldCursor.m_offset.uniformOffset =
-            m_offset.uniformOffset + m_typeLayout->getElementStride(SLANG_PARAMETER_CATEGORY_UNIFORM) * index;
+        fieldCursor.m_typeLayout = cache.elementTypeLayout;
+        fieldCursor.m_offset.uniformOffset = m_offset.uniformOffset + cache.elementStride * index;
         fieldCursor.m_offset.bindingRangeIndex = m_offset.bindingRangeIndex;
         fieldCursor.m_offset.bindingArrayIndex = m_offset.bindingArrayIndex;
         return fieldCursor;
