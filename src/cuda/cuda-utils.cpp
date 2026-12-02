@@ -1,6 +1,7 @@
 #include "cuda-utils.h"
 #include "cuda-device.h"
 
+#include <atomic>
 #include <cstdio>
 
 namespace rhi::cuda {

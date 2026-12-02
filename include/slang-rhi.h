@@ -4443,6 +4443,12 @@ public:
     ///
     /// \param group Task group handle to wait on and release. Must not be null.
     virtual SLANG_NO_THROW void SLANG_MCALL waitAndReleaseTaskGroup(TaskGroupHandle group) = 0;
+
+    /// \brief Get the number of worker threads.
+    ///
+    /// \return The number of threads, other than the caller, that can run submitted tasks
+    /// concurrently; 0 if tasks run inline on the submitting thread.
+    virtual SLANG_NO_THROW uint32_t SLANG_MCALL getWorkerCount() = 0;
 };
 
 class IPersistentCache : public ISlangUnknown

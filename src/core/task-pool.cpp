@@ -1,6 +1,7 @@
 #include "task-pool.h"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <exception>
@@ -88,6 +89,11 @@ void BlockingTaskPool::waitAndReleaseTaskGroup(TaskGroupHandle group)
     TaskGroup* g = static_cast<TaskGroup*>(group);
     SLANG_RHI_ASSERT(g->owner == this);
     delete g;
+}
+
+uint32_t BlockingTaskPool::getWorkerCount()
+{
+    return 0;
 }
 
 // ----------------------------------------------------------------------------
@@ -458,6 +464,11 @@ ThreadedTaskPool::ThreadedTaskPool(int workerCount)
 ThreadedTaskPool::~ThreadedTaskPool()
 {
     delete m_pool;
+}
+
+uint32_t ThreadedTaskPool::getWorkerCount()
+{
+    return uint32_t(m_pool->m_workerThreads.size());
 }
 
 ITaskPool::TaskHandle ThreadedTaskPool::submitTask(
