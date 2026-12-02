@@ -1,0 +1,378 @@
+# Vulkan descriptor heap support — design and implementation plan
+
+Status: **proposal** (not implemented).
+
+This document plans opt-in support for `VK_EXT_descriptor_heap` in the Vulkan backend. The existing descriptor set path remains the default and is kept fully functional.
+
+## 1. Goals and non-goals
+
+Goals:
+
+- Add a descriptor heap binding model to the Vulkan backend, selectable per device at creation time.
+- Substantially reduce CPU cost per draw/dispatch compared to the current descriptor set path.
+- Bring the Vulkan binding model in line with the D3D12 backend (one global heap, per-command-buffer linear allocation of descriptor tables).
+- Keep the public API unchanged apart from the opt-in switch. Shaders, shader objects and `DescriptorHandle` semantics stay the same from the application's point of view.
+
+Non-goals (for the initial work):
+
+- Removing or deprecating the descriptor set path.
+- Mixing both models on one device or per pipeline.
+- Per-shader-record bindings for ray tracing (possible later, see D9).
+- `VK_EXT_shader_object` (not used by the backend today), secondary command buffers (not used).
+
+## 2. Background
+
+### 2.1 Current Vulkan binding path
+
+- Layouts: [vk-shader-object-layout.cpp](../src/vulkan/vk-shader-object-layout.cpp) builds one `VkDescriptorSetLayout` per set and one `VkPipelineLayout` per program. Push constant ranges are packed back to back. The bindless set layout is appended last (`_init`, around line 795) under the assumption that Slang places it directly after the reflected sets.
+- Binding: [vk-shader-object.cpp](../src/vulkan/vk-shader-object.cpp) rebuilds `BindingDataImpl` on every draw/dispatch. It allocates descriptor sets from per-command-buffer pools ([vk-descriptor-allocator.cpp](../src/vulkan/vk-descriptor-allocator.cpp)), writes each descriptor with a separate `vkUpdateDescriptorSets` call (`writeDescriptor`, line 16), and uploads uniform data to transient UBOs.
+- Recording: `CommandRecorder::setBindings` ([vk-command.cpp](../src/vulkan/vk-command.cpp), around line 1735) calls `vkCmdPushConstants` per range and `vkCmdBindDescriptorSets` once.
+- Bindless: [vk-bindless-descriptor-set.cpp](../src/vulkan/vk-bindless-descriptor-set.cpp) holds one device-wide `UPDATE_AFTER_BIND` set: binding 0 samplers, binding 1 combined image samplers, binding 2 a `MUTABLE_EXT` array of buffers, textures and acceleration structures.
+- Synthetic resources ([synthetic-bindings.md](synthetic-bindings.md)) require their own sets and may introduce empty gap sets.
+
+The D3D12 backend already uses the target shape: one shader-visible heap ([d3d12-descriptor-heap.h](../src/d3d12/d3d12-descriptor-heap.h), `GPUDescriptorHeap` + per-command-buffer `GPUDescriptorArena`), descriptors copied from cached CPU descriptors, and descriptor tables set as root parameters.
+
+### 2.2 The extension, as far as this design is concerned
+
+- One resource heap and one sampler heap, each a buffer bound by device address with `vkCmdBindResourceHeapEXT` / `vkCmdBindSamplerHeapEXT`. Rebinding heaps may be expensive on some implementations, so the heaps should be bound once and kept.
+- Each heap has an implementation-reserved range that the application must back but never touch.
+- Descriptors are opaque bytes written to host memory with `vkWriteResourceDescriptorsEXT` / `vkWriteSamplerDescriptorsEXT` from create-info style structs (no `VkImageView`/`VkSampler` objects needed). The application copies them into heap memory.
+- Descriptor size upper bounds: sampler 32, image 64, buffer 128 bytes; all are powers of two, and alignment is `min(base, size)`.
+- Pipelines are created with `VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT` and a **NULL** pipeline layout. Set/binding SPIR-V is mapped with `VkShaderDescriptorSetAndBindingMappingInfoEXT` chained to each stage.
+- Mapping formula for `HEAP_WITH_PUSH_INDEX`: `offset = heapOffset + pushIndex * heapIndexStride + shaderIndex * heapArrayStride`, where `shaderIndex = (binding - firstBinding) + arrayIndex`. Shader arrays therefore **do not** shift later bindings in a multi-binding mapping entry. Overlapping mapping entries are invalid, and every set/binding declared in the shader must be mapped.
+- Push data (`vkCmdPushDataEXT`, at least 256 bytes, at least 512 recommended) replaces push constants. It is visible to shaders through the `PushConstant` storage class.
+- `SPV_EXT_descriptor_heap` adds the `ResourceHeapEXT` / `SamplerHeapEXT` built-ins for direct heap indexing (the SM6.6 `ResourceDescriptorHeap` equivalent).
+- The proposal notes, after release, that storing arbitrary non-descriptor data in heap memory does not work on some implementations; a KHR version is planned to fix that.
+
+### 2.3 Ecosystem status (as of 2026-12)
+
+- **Headers:** introduced in 1.4.340. We fetch 1.4.347.
+- **Validation layers:** supported since SDK 1.4.341; GPU-AV support since about SDK 1.4.357.
+- **Drivers:**
+  - NVIDIA: shipping (R595 and later; 610 and later per NVIDIA's blog).
+  - Mesa: RADV and ANV enabled by default from 26.2; lavapipe also has it.
+  - AMD Windows: reportedly supported, not verified.
+  - Not available: NVK and Turnip (open MRs), MoltenVK, Arm, Qualcomm proprietary.
+- **Slang:** `-capability spvDescriptorHeapEXT` (since v2026.4; we use 2026.22) lowers `DescriptorHandle` / `ResourceDescriptorHeap` to `SPV_EXT_descriptor_heap`.
+  - Handles become `uint2`: `.x` is the resource or sampler heap index, `.y` the sampler index for combined handles.
+  - Stride options: `-spirv-resource-heap-stride`, `-spirv-sampler-heap-stride`, `-spirv-unified-descriptor-heap-stride`.
+  - Open Slang bugs that matter here: #14541 (matrices in heap `ConstantBuffer` on NVIDIA) and #13022 (arrays of structs in heap `ConstantBuffer`).
+  - Without the capability, Slang places `__slang_resource_heap` in the set given by `-bindless-space-index` (default: the first free set), which can be queried with `ProgramLayout::getBindlessSpaceIndex()`.
+
+## 3. Key design decisions
+
+### D1. Opt-in per device
+
+The binding model is chosen when the device is created and never changes. Mixing both models on one device would give bindless handles two meanings and require two lowerings for every layout.
+
+```cpp
+struct VulkanDeviceExtendedDesc
+{
+    ...
+    /// Use VK_EXT_descriptor_heap for resource binding if supported.
+    /// Falls back to descriptor sets if the extension is not available.
+    bool enableDescriptorHeap = false;
+};
+```
+
+- If the extension is requested but unsupported, the device falls back to descriptor sets and logs a warning.
+- The model in use is queryable (exact API decided in Phase 2; for example a field in device info or native handles) so applications and tests can check it.
+- `DeviceImpl` stores `m_bindingModel` and creates only that model's infrastructure:
+  - descriptor set mode: `DescriptorSetAllocator`s and the bindless `VkDescriptorSet`;
+  - heap mode: a `DescriptorHeapManager`.
+
+### D2. Heap organisation: one uniform slot size, absolute indices
+
+- **Resource heap:** a sequence of fixed-size slots with stride `S = max(imageDescriptorSize, bufferDescriptorSize)` (typically 128 bytes). This mirrors D3D12's single descriptor increment.
+  - It wastes some space for image descriptors.
+  - It means a slot index is meaningful regardless of descriptor type, which keeps table layouts identical to today's binding indices.
+  - It matches Slang's `-spirv-unified-descriptor-heap-stride`.
+  - `S` satisfies every per-type alignment requirement because all sizes are powers of two.
+- **Sampler heap:** slots of stride `samplerDescriptorSize`.
+- **All indices are absolute slot indices from the heap start.** Mappings always use `heapOffset = 0` (plus per-binding slot offsets, see D3), so the same index space works for mapped tables and for direct heap indexing later.
+- **Heap layout:** `[ persistent region (bindless) | transient region (per-command-buffer arenas) | reserved range ]`. Putting the reserved range at the end keeps absolute indices independent of the reserved size.
+- **Allocation:** reuse the D3D12 structure. A heap-level `OffsetAllocator` ([offset-allocator.h](../src/core/offset-allocator.h)) hands out chunks, and a per-command-buffer arena sub-allocates linearly and frees its chunks in `CommandBufferImpl::reset()` (once the command buffer has completed).
+  - We could later move a generic chunked arena into `src/core` and use it from both backends, but that is not required.
+- **Memory:** heap memory is host-visible so descriptor bytes can be `memcpy`'d directly.
+  - Prefer device-local + host-visible (ReBAR); otherwise use host-visible system memory.
+  - Staging through copies is not planned (see open question Q3).
+- **Sizes:** configurable through `VulkanDeviceExtendedDesc`, with conservative defaults (on the order of 256K resource slots and 4K samplers). Defaults are clamped to `maxResourceHeapSize` / `maxSamplerHeapSize`. These limits can be small: NVIDIA reports 32 MB / 128 KB, which is 1M resource slots at `S = 32` and 4K samplers, minus the reserved ranges.
+
+### D3. Shader mapping: one entry per (set, binding), push-indexed tables
+
+Each descriptor set of today's layout becomes a **resource table** and, if it contains samplers, a **sampler table**, just like D3D12's two descriptor tables per set.
+
+- Each table's base slot index is written into push data per bind.
+- One mapping entry per (set, binding), `bindingCount = 1`, source `HEAP_WITH_PUSH_INDEX`:
+  - Fields: `heapOffset = slotOffsetInTable(binding) * S`, `pushOffset = <table base index offset in push data>`, `heapIndexStride = S`, `heapArrayStride = S`.
+  - Array element `k` of the binding resolves to `(tableBase + slotOffset + k) * S`.
+  - Per-binding entries are required because shader arrays do not shift later bindings in a multi-binding entry (see 2.2). Per-binding entries also rule out the overlap error by construction.
+- **Sampler bindings:** the base fields refer to the sampler heap; `pushOffset` points at the set's sampler table index and the stride is the sampler size.
+- **Combined image samplers:** the image comes from the resource table (base fields) and the sampler from the sampler table (`samplerPushOffset`, `samplerHeapOffset`, `samplerHeapIndexStride`, `samplerHeapArrayStride`).
+- **Table layout per set:**
+  - Slot offsets follow binding order; array bindings take `descriptorCount` slots.
+  - Computed once per `ShaderObjectLayoutImpl` from the same `VkDescriptorSetLayoutBinding` list used by the descriptor set path.
+- **Mapping list:** one list per program, chained into every stage. Extra entries for bindings a stage does not use are allowed.
+- **Simplifications:** synthetic resources become ordinary mapping entries, so gap sets and the `kMaxDescriptorSets` limit no longer apply. Unspecialized programs no longer need special handling, since there is no pipeline layout.
+
+### D4. Push data layout
+
+```
+[ user push constants (exactly as today, offsets unchanged) | pad to 8 | table base indices: u32 per resource/sampler table ]
+```
+
+- User push constants keep their current offsets, because the SPIR-V `PushConstant` block offsets are fixed by Slang.
+- If the total exceeds `maxPushDataSize`, the table indices move to a small transient buffer. The affected mappings then use `HEAP_WITH_INDIRECT_INDEX`, with that buffer's address in push data. This choice is made once when the root layout is built.
+- Later: root and entry-point constant buffers can move to `PUSH_ADDRESS` (D5), which adds 8 bytes each to push data.
+
+### D5. Constant buffers
+
+- **Initially:** each constant buffer remains a UBO descriptor in its table. The transient buffer's address changes on every bind, so its descriptor bytes are generated during binding with `vkWriteResourceDescriptorsEXT`. These calls are batched once per bind, not made per descriptor.
+- **Later optimisation:** map the root and entry-point constant buffers with `PUSH_ADDRESS` (device address in push data; no descriptor write at all). Nested constant buffers stay in tables because push data is small and their number is unbounded. Note that `PUSH_ADDRESS` reads are not bounds-checked.
+
+### D6. Descriptor bytes cached on resources
+
+The heap-mode equivalent of D3D12's CPU descriptor handles.
+
+- **What is cached:** `BufferImpl` (per view key, next to the existing `getDescriptorHandle` cache), `TextureViewImpl`, `SamplerImpl` and `AccelerationStructureImpl` lazily cache their descriptor bytes. In descriptor set mode nothing is cached and nothing is paid.
+- **`VkImageView` stays:** rendering still needs it.
+- **Null descriptors:** written once per descriptor type at device creation and used for empty slots.
+  - With robustness2 `nullDescriptor`, use the extension's NULL write path.
+  - Otherwise, use the same fallback rules as today ([vk-shader-object.cpp](../src/vulkan/vk-shader-object.cpp) around line 114).
+
+### D7. Bindless in two steps
+
+- **Step A — mapping (no shader codegen change):**
+  - Read the bindless set index from `ProgramLayout::getBindlessSpaceIndex()`. This replaces the current "always the last set" assumption and the SPIR-V scan in [vk-shader-program.cpp](../src/vulkan/vk-shader-program.cpp).
+  - Map Slang's fixed bindings with `HEAP_WITH_CONSTANT_OFFSET` onto the persistent region:
+    - binding 0 → sampler heap bindless region;
+    - binding 1 → resource region C plus sampler region C', allocated in parallel so one index addresses both;
+    - binding 2 → resource bindless region.
+  - `DescriptorHandle` values keep today's meaning (index within the binding's array), so shaders and handles behave the same in both modes.
+- **Step B — direct heap indexing:**
+  - Compile with `-capability spvDescriptorHeapEXT` and `-spirv-unified-descriptor-heap-stride` (stride `S`, matching D2) when the device is in heap mode.
+  - Handles become absolute heap slot indices packed as `uint2` (x = resource or sampler slot, y = sampler slot for combined handles).
+  - Depends on the Slang bugs in 2.3 and on acceleration structure support, which is currently broken (see 7.1). It ships only when tests are clean on the supported drivers.
+- **Implementation:** `BindlessDescriptorSet` stays for descriptor set mode. A new `BindlessHeapRegion` implements the same internal interface for heap mode, so the `getDescriptorHandle` functions in buffer, texture, sampler and acceleration structure code just forward to whichever exists.
+
+### D8. Code structure: share the traversal, split the lowering
+
+The reflection-driven logic does not depend on the binding model and stays shared: binding ranges, sub-object ranges, ordinary data sizes, resource slots, state tracking and SBT entry-point data. The model is checked at only five places:
+
+| Place | Descriptor set mode | Heap mode |
+|---|---|---|
+| Device creation | pools, bindless set | `DescriptorHeapManager`, bindless region, null descriptors |
+| `ShaderObjectLayoutImpl::_init` / `RootShaderObjectLayoutImpl::_init` | `VkDescriptorSetLayout`s, `VkPipelineLayout`, push constant ranges | table layouts, mapping list, push data layout |
+| `CommandEncoderImpl::getBindingData` | `BindingDataBuilderT<SetWriter>` | `BindingDataBuilderT<HeapWriter>` |
+| `CommandRecorder::setBindings` | `vkCmdPushConstants` + `vkCmdBindDescriptorSets` | `vkCmdPushDataEXT` |
+| Pipeline creation (3 sites in [vk-pipeline.cpp](../src/vulkan/vk-pipeline.cpp)) | `layout = pipelineLayout` | NULL layout, heap flag, mapping info chained to each stage |
+
+- **Layout objects:** hold the lowering for their mode, e.g. `std::variant<SetLowering, HeapLowering>` or two optional members, plus mode-neutral data.
+- **Binding builder:** templated on a writer policy, so the per-descriptor hot path has no virtual calls:
+
+```cpp
+struct SetWriter  { using SetHandle = VkDescriptorSet; /* allocate, write* (batched), flush */ };
+struct HeapWriter { struct SetHandle { uint32_t resourceBase, samplerBase; uint8_t* resourceCpu; uint8_t* samplerCpu; }; /* allocate from arena, write* = memcpy, flush */ };
+template<class Writer> class BindingDataBuilderT { /* existing traversal from vk-shader-object.cpp */ };
+```
+
+- **`BindingDataImpl`:** keeps the shared parts (resource states, entry-point data) and holds either the sets plus push constant ranges, or a single push data blob.
+- **Recording:** heaps are bound once at command buffer begin.
+- **Push data order:** `vkCmdPushDataEXT` is issued in `setBindings`, which already runs after every pipeline bind. This avoids depending on whether push data survives a pipeline bind (Q4).
+
+### D9. Ray tracing
+
+- The SBT logic is unchanged. Raygen entry-point uniforms live in the shader record (`ShaderRecordBufferKHR`), which the mapping does not affect.
+- Global bindings work through the same mapping and push data as compute.
+- `HEAP_WITH_SHADER_RECORD_INDEX` / `SHADER_RECORD_ADDRESS` could later provide per-hit-group shader objects (the equivalent of local root signatures), which neither backend supports today. Out of scope for this plan.
+
+## 4. Implementation phases
+
+Each phase leaves the tree green with descriptor set mode as the default. Sizes are rough (S/M/L).
+
+### Phase 0 — Verification spike (S)
+
+Small standalone test programs, run on NVIDIA and RADV (plus ANV if available), that answer the open questions before we commit to the design:
+
+- Confirm the `HEAP_WITH_PUSH_INDEX` formula with per-binding entries, array bindings, and combined image samplers split across both heaps.
+- Confirm the uniform stride `S` works for mixed image and buffer slots (Q2).
+- Check whether push data survives `vkCmdBindPipeline` (Q4).
+- Check that host-visible heap memory, with and without device-local, works and how much the choice costs (Q3).
+- Acceleration structures in the heap: descriptor written via address range in a mapped binding, and Slang's step B lowering, which reads a raw `uint64` from the heap (Q5).
+- Slang with `spvDescriptorHeapEXT`: confirm regular parameters still get set/binding decorations alongside the heap built-ins, and confirm the `uint2` handle layout in uniform data.
+
+Exit: answers recorded in this document; design adjusted if needed.
+
+**Status:** done on NVIDIA (results in section 7). Still to run on RADV and ANV with the same spike (`tools/vk-descriptor-heap-spike`).
+
+### Phase 1 — Refactor with no behaviour change (M)
+
+- Split layout lowering out of `ShaderObjectLayoutImpl::_init` / `RootShaderObjectLayoutImpl::_init` into a descriptor set lowering.
+- Turn `BindingDataBuilder` into `BindingDataBuilderT<Writer>` and add `SetWriter`.
+- `SetWriter` batches `VkWriteDescriptorSet`s and makes one `vkUpdateDescriptorSets` call per set instead of one per descriptor. This is a CPU win on every driver.
+- Exit: full test suite passes; `test-benchmark-command` shows equal or better numbers.
+
+### Phase 2 — Device plumbing (M)
+
+- Add `enableDescriptorHeap` to `VulkanDeviceExtendedDesc` and the query for which model is active.
+- Load the new entry points in `vk-api.h`.
+- Feature detection and enabling in [vk-device.cpp](../src/vulkan/vk-device.cpp):
+  - `descriptorHeap`;
+  - prerequisites: buffer device address and maintenance5 or `VK_KHR_extended_flags`;
+  - read the properties.
+- `DescriptorHeapManager` (new `vk-descriptor-heap.{h,cpp}`): heap buffers, reserved ranges, persistent and transient allocators, per-command-buffer arena lifetime tied to `CommandBufferImpl::reset()`.
+- Test runner option `-vk-descriptor-heap`, following the `-d3d12-shader-model` pattern in [tests/main.cpp](../tests/main.cpp) and [tests/testing.cpp](../tests/testing.cpp). If heap mode was requested but not activated, the runner reports it clearly instead of silently testing descriptor sets.
+- Exit: a device can be created in heap mode; nothing binds yet.
+
+### Phase 3 — Descriptor bytes (S)
+
+- Lazy descriptor byte caches on buffers, texture views, samplers and acceleration structures; null descriptors.
+- Unit-level tests that the cache is filled only in heap mode.
+
+### Phase 4 — Compute in heap mode (L)
+
+- Heap lowering in layouts: table layouts, mapping list, push data layout including the overflow fallback.
+- `HeapWriter`, `BindingDataImpl` heap variant, `setBindings` heap branch, heap binding at command buffer begin.
+- Compute pipeline creation with the heap flag and mapping.
+- Constant buffers as heap UBO descriptors (D5, initial form).
+- Synthetic resources in heap mode.
+- Exit: all compute tests pass with `-vk-descriptor-heap`; validation layers clean.
+
+### Phase 5 — Graphics and ray tracing pipelines (M)
+
+- Graphics and ray tracing pipeline creation in heap mode.
+- Exit: draw, render pass and ray tracing tests pass in heap mode.
+
+### Phase 6 — Bindless, step A (M)
+
+- `BindlessHeapRegion` and the mapping of `__slang_resource_heap` via `getBindlessSpaceIndex()` (D7).
+- Exit: `test-bindless*` pass in heap mode.
+
+### Phase 7 — Hardening and documentation (S)
+
+- CI job running the Vulkan tests in heap mode on at least one runner with a supporting driver.
+- Benchmark comparison between the two modes.
+- Update [api.md](api.md) and turn this document into the reference description of the feature.
+
+### Follow-ups (separate decisions)
+
+- **F1:** `PUSH_ADDRESS` for root and entry-point constant buffers (D5).
+- **F2:** bindless step B: direct heap indexing via `spvDescriptorHeapEXT` (D7), gated on the Slang bugs and Q5.
+- **F3:** shader-record mappings for per-hit-group bindings (D9).
+- **F4:** migrate to the KHR extension when it is released, kept to `DescriptorHeapManager`, the device code and the loaded entry points.
+- **F5:** consider sharing the arena and binding traversal code between D3D12 and Vulkan.
+
+## 5. Testing strategy
+
+- Run the whole existing suite in both modes. Heap mode is enabled by the test runner option, so no test needs to be duplicated.
+- Tests that inspect Vulkan internals (pipeline layouts, native handles) check the active mode.
+- Validation layers on in CI for heap mode; GPU-AV runs periodically.
+- Targeted new tests:
+  - push data overflow fallback (many tables plus large push constants);
+  - large arrays of resources;
+  - combined image samplers;
+  - synthetic resources;
+  - heap arena exhaustion and chunk growth across many dispatches;
+  - command buffer reuse after reset.
+- Benchmarks: `test-benchmark-command` in both modes on NVIDIA and RADV.
+
+## 6. Risks and open questions
+
+| # | Question / risk | Plan |
+|---|---|---|
+| Q1 | Driver maturity: NVIDIA forum reports of heap bugs on 610; DXVK reportedly avoids AMD Windows; NVK/Turnip/MoltenVK missing. | Opt-in only; descriptor sets stay default; CI on known-good drivers. |
+| Q2 | No explicit spec ruling that images and buffers may share one stride `S`. Only per-type alignment is stated, and `S` satisfies it. | Works on NVIDIA (section 7). Still to confirm on RADV/ANV; fallback is separate image and buffer tables per set. |
+| Q3 | Heap memory type: host visibility is not spelled out in the spec; performance without ReBAR is unknown. | All three placements work on NVIDIA with no meaningful GPU-side difference (section 7). Use BAR if available, otherwise system memory. |
+| Q4 | Whether push data persists across pipeline binds is not stated. | Persisted on NVIDIA, but not guaranteed by the spec. Always push after pipeline bind (already the case in `setBindings`). |
+| Q5 | Acceleration structures through direct heap indexing. | **Broken on NVIDIA 617.42 in every SPIR-V form tried** (section 7.1), including the descriptor-typed form that SPIRV-Tools v2026.5 requires. Mapped AS descriptors work. Needs a Slang change (shader-slang/slang#10671) and a driver fix. Until then, step B stays disabled (see 7.1). |
+| Q6 | Slang bugs in heap `ConstantBuffer`s (#14541, #13022). | Affect step B only; track upstream. |
+| Q7 | Heap memory footprint (128-byte slots). | Configurable sizes, conservative defaults, arena growth by chunks. |
+| Q8 | Rebinding heaps may be expensive. | Bind once per command buffer; never rebind. |
+| Q9 | KHR version will change some details. | Keep extension-specific code in `DescriptorHeapManager`, the device code and the loaded entry points. |
+
+## 7. Phase 0 results
+
+The spike lives in `tools/vk-descriptor-heap-spike`. It is a standalone raw-Vulkan program, built with `build.sh` and run as `out/spike --shader-dir out`. It runs with the Khronos validation layer on.
+
+### NVIDIA TITAN RTX, driver 617.42, Vulkan 1.4.351, SDK 1.4.363.1 (2026-12-02)
+
+Device properties:
+
+| Property | Value |
+|---|---|
+| Descriptor sizes | sampler 32, image 32, buffer 16 (alignments 32/32/8), so `S = 32` |
+| Per-type sizes | storage image 32, texel buffers 24, UBO 8, SSBO 16, acceleration structure 8 |
+| `maxResourceHeapSize` / `maxSamplerHeapSize` | 32 MB / 128 KB |
+| Reserved ranges (resource / sampler) | 96768 / 512 bytes |
+| Heap alignments (resource / sampler) | 64 / 32 |
+| `maxPushDataSize` | 256 |
+| ReBAR | no (214 MB BAR heap) |
+
+Results (0 validation errors, 0 warnings; identical over repeated runs; the Q5b–d variants are selected with `--as-variant` and run in separate processes):
+
+| Question | Result |
+|---|---|
+| Q1 / D3: `HEAP_WITH_PUSH_INDEX` with one entry per binding | **Pass.** Covers non-zero table bases from push data, a 3-element image array, a 2-element buffer array, a separate sampler in the sampler heap, a combined image sampler split across both heaps (`samplerPushOffset` etc.), a UBO, and a second set with its own table. User push constants at offset 0 and table indices from offset 16 coexist as planned in D4. |
+| Q2: uniform stride `S` for images and buffers | **Pass.** Images and buffers interleaved in one table at `S = 32`. |
+| D4: overflow fallback via `HEAP_WITH_INDIRECT_INDEX` | **Pass.** Same shader, table indices read from a buffer whose address is in push data. |
+| Q3: heap memory placement | **All pass.** Descriptor-heavy kernel (256K threads × 256 non-uniform buffer descriptor fetches), median GPU time: BAR 1.85–1.88 ms, system memory 1.89 ms, device-local via staging copy 1.85 ms. Staging copy followed by a `TRANSFER_WRITE → RESOURCE_HEAP_READ` / `SAMPLER_HEAP_READ` barrier works and validates. |
+| Q4: push data across pipeline binds | Push data **persisted** both after rebinding to a different pipeline and when pushed before the first pipeline bind. Not guaranteed by the spec, so the design keeps pushing after every pipeline bind. |
+| Q5a: AS as a mapped heap descriptor | **Pass.** Descriptor written with `vkWriteResourceDescriptorsEXT` from the TLAS address range; ray query hits. |
+| Q5b: Slang direct-heap AS, Slang 2026.22 form (`uint64` load at `index * 8` + `OpConvertUToAccelerationStructureKHR`, raw TLAS address in the heap) | **Fail.** Ray query consistently misses. On this driver the AS descriptor bytes are identical to the TLAS address, so the heap content is not the problem. SPIRV-Tools v2026.5 rejects this form anyway (a heap load must return a descriptor type; see shader-slang/slang#10671). One exploratory run ended in `VK_ERROR_DEVICE_LOST` (not reproduced). |
+| Q5c: descriptor-typed form (`OpLoad` of `OpTypeAccelerationStructureKHR`, stride `OpConstantSizeOfEXT(AS)` = 8, descriptor from `vkWriteResourceDescriptorsEXT`) | **Fail.** Misses; no device loss. SPIR-V hand-edited from Slang's output by `build.sh`; passes `spirv-val`. |
+| Q5d: descriptor-typed form, unified stride `S` | **Fail.** Misses; no device loss. Same descriptor at a normal slot index. |
+| Q6: Slang `-capability spvDescriptorHeapEXT` | **Pass.** Regular parameters keep `DescriptorSet`/`Binding` decorations and work through our mappings in the same shader. Handles are `uint2` (8 bytes in the uniform block; `.x` = resource or sampler index, `.y` = sampler index for combined). With `-spirv-unified-descriptor-heap-stride`, the stride is `max(sizeof(image), sizeof(buffer))`, matching our `S`, so absolute slot indices work directly as handles. Buffer, texture, separate sampler and combined handles all pass. |
+
+Design consequences:
+
+- D2, D3 and D4 are confirmed as designed on NVIDIA.
+- **Heap placement (Q3):** use BAR when available, otherwise host-visible system memory. Staging is not needed for performance on this hardware.
+- **Push data (Q4):** keep re-pushing after every pipeline bind.
+- **Bindless step B (D7):** blocked for acceleration structures. Every direct-heap AS form fails on this driver, while the same descriptor works through a mapped binding, so this needs both a Slang change (descriptor-typed loads, tracked in shader-slang/slang#10671) and a driver fix. Step A (mapping) is unaffected.
+
+Still open: run the spike on RADV and ANV (Q2 in particular, since their descriptor sizes differ), and on AMD Windows if available.
+
+### 7.1 Known issue: acceleration structures with direct heap indexing
+
+**Summary:** `RaytracingAccelerationStructure.Handle` (`DescriptorHandle<RaytracingAccelerationStructure>`) does not work with direct heap indexing today. Slang currently emits a SPIR-V form that the newest SPIRV-Tools rejects. The valid form also fails on the NVIDIA driver we tested. Acceleration structures bound through normal set/binding parameters work in heap mode.
+
+**Background (Slang):**
+
+- shader-slang/slang#10671: Slang originally loaded `OpTypeAccelerationStructureKHR` directly from the resource heap. The reporter saw `VK_ERROR_DEVICE_LOST` on NVIDIA 595.97.
+- #11209 and #11494 changed this to a `uint64` load at `index * 8` followed by `OpConvertUToAccelerationStructureKHR`. AS heap entries also got a fixed 8-byte stride that ignores `-spirv-unified-descriptor-heap-stride`. Slang 2026.22, which we use, emits this form.
+- SPIRV-Tools v2026.5 added `VUID-StandaloneSpirv-ResourceHeapEXT-13744`: a load through `ResourceHeapEXT` or `SamplerHeapEXT` must return a single descriptor type, so the `uint64` load is invalid. A Slang maintainer noted this on #10671 on 2026-12-02. They said the descriptor-typed form is the valid one and that it had not been tested on newer drivers. The issue is open.
+- `SPV_EXT_descriptor_heap` lists `OpTypeAccelerationStructureKHR` as a valid heap descriptor type.
+
+**What we tested** (NVIDIA TITAN RTX, driver 617.42; variants Q5a–Q5d in the results table above; `--as-variant` in the spike):
+
+| Form | Result |
+|---|---|
+| Set/binding AS, mapped onto a heap descriptor | hit |
+| Slang 2026.22: `uint64` load + convert, raw TLAS address in the heap | miss |
+| `OpLoad` of `OpTypeAccelerationStructureKHR`, stride `OpConstantSizeOfEXT(AS)` | miss |
+| `OpLoad` of `OpTypeAccelerationStructureKHR`, unified stride `S` | miss |
+
+The heap bytes are the same in every case, because on this driver the 8-byte AS descriptor equals the TLAS device address. Buffer, texture, sampler and combined handles in the same shader and heap work. The spec-valid descriptor-typed form failing while the same descriptor works through a mapped binding points to a driver bug.
+
+**Impact on this plan:**
+
+- Phase 1–7 and bindless step A are not affected. Acceleration structures in shader parameters, and AS bindless handles through the mapped `__slang_resource_heap` binding, use mapped descriptors (Q5a).
+- Bindless step B (F2) cannot cover AS handles until two things happen:
+  - Slang emits descriptor-typed AS loads, preferably following `-spirv-unified-descriptor-heap-stride` so AS handles share the slot index space of buffers and images.
+  - Drivers execute that form correctly.
+- **Plan of record:** step B is gated on a test with AS handles passing on the supported drivers. Until then, heap-mode devices use step A for all bindless handles. Enabling step B per program (only for programs without AS handles) is possible but needs a second Slang session configuration, so we will only consider it if step B is needed earlier.
+
+**Follow-up actions:**
+
+- Post the Phase 0 data on shader-slang/slang#10671. Ask for descriptor-typed loads, and for AS entries to follow the unified stride.
+- Report the descriptor-typed failure to the NVIDIA Vulkan driver team, with the spike as the repro.
+- Run `--as-variant desc-sizeof` and `--as-variant desc-unified` on RADV and ANV to see whether the failure is NVIDIA-specific.
+- Re-run all three variants when a new Slang release or driver ships.
+
+## 8. References
+
+- Proposal: https://github.com/KhronosGroup/Vulkan-Docs/blob/main/proposals/VK_EXT_descriptor_heap.adoc
+- Spec chapter: https://docs.vulkan.org/spec/latest/chapters/descriptorheaps.html
+- SPIR-V: https://github.khronos.org/SPIRV-Registry/extensions/EXT/SPV_EXT_descriptor_heap.html
+- Slang user guide, "SPIR-V with spvDescriptorHeapEXT": https://github.com/shader-slang/slang/blob/master/docs/user-guide/03-convenience-features.md
+- NVIDIA blog: https://developer.nvidia.com/blog/streamlining-resource-binding-with-end-to-end-support-for-vulkan-descriptor-heaps/
