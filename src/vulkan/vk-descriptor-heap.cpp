@@ -148,6 +148,7 @@ Result DescriptorHeapManager::create(
     DeviceImpl* device,
     uint32_t requestedResourceSlotCount,
     uint32_t requestedSamplerSlotCount,
+    const VkSamplerCreateInfo& defaultSamplerInfo,
     DescriptorHeapManager** outManager
 )
 {
@@ -159,6 +160,9 @@ Result DescriptorHeapManager::create(
     VkDeviceSize resourceSlotSize = max(props.imageDescriptorSize, props.bufferDescriptorSize);
     VkDeviceSize samplerSlotSize = props.samplerDescriptorSize;
     if (resourceSlotSize == 0 || samplerSlotSize == 0)
+        return SLANG_FAIL;
+    // Cached descriptors (HeapDescriptor) hold one slot.
+    if (resourceSlotSize > HeapDescriptor::kMaxSize || samplerSlotSize > HeapDescriptor::kMaxSize)
         return SLANG_FAIL;
 
     auto clampSlotCount = [](uint32_t requested,
@@ -200,10 +204,154 @@ Result DescriptorHeapManager::create(
     );
 
     RefPtr<DescriptorHeapManager> manager = new DescriptorHeapManager();
+    manager->m_device = device;
     SLANG_RETURN_ON_FAIL(DescriptorHeap::create(device, resourceDesc, manager->m_resourceHeap.writeRef()));
     SLANG_RETURN_ON_FAIL(DescriptorHeap::create(device, samplerDesc, manager->m_samplerHeap.writeRef()));
+    SLANG_RETURN_ON_FAIL(manager->initNullDescriptors(defaultSamplerInfo));
     returnRefPtr(outManager, manager);
     return SLANG_OK;
+}
+
+Result DescriptorHeapManager::writeResourceDescriptor(
+    const VkResourceDescriptorInfoEXT& info,
+    HeapDescriptor& outDescriptor
+)
+{
+    std::memset(outDescriptor.data, 0, sizeof(outDescriptor.data));
+    VkHostAddressRangeEXT destination = {outDescriptor.data, m_resourceHeap->getSlotSize()};
+    VkResult result = m_device->m_api.vkWriteResourceDescriptorsEXT(m_device->m_device, 1, &info, &destination);
+    return result == VK_SUCCESS ? SLANG_OK : SLANG_FAIL;
+}
+
+Result DescriptorHeapManager::writeBufferDescriptor(
+    VkDescriptorType type,
+    VkDeviceAddress address,
+    VkDeviceSize size,
+    HeapDescriptor& outDescriptor
+)
+{
+    VkDeviceAddressRangeEXT range = {address, size};
+    VkResourceDescriptorInfoEXT info = {VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT};
+    info.type = type;
+    info.data.pAddressRange = &range;
+    return writeResourceDescriptor(info, outDescriptor);
+}
+
+Result DescriptorHeapManager::writeTexelBufferDescriptor(
+    VkDescriptorType type,
+    VkFormat format,
+    VkDeviceAddress address,
+    VkDeviceSize size,
+    HeapDescriptor& outDescriptor
+)
+{
+    VkTexelBufferDescriptorInfoEXT texelBuffer = {VK_STRUCTURE_TYPE_TEXEL_BUFFER_DESCRIPTOR_INFO_EXT};
+    texelBuffer.format = format;
+    texelBuffer.addressRange = {address, size};
+    VkResourceDescriptorInfoEXT info = {VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT};
+    info.type = type;
+    info.data.pTexelBuffer = &texelBuffer;
+    return writeResourceDescriptor(info, outDescriptor);
+}
+
+Result DescriptorHeapManager::writeImageDescriptor(
+    VkDescriptorType type,
+    const VkImageViewCreateInfo& viewInfo,
+    VkImageLayout layout,
+    HeapDescriptor& outDescriptor
+)
+{
+    VkImageDescriptorInfoEXT image = {VK_STRUCTURE_TYPE_IMAGE_DESCRIPTOR_INFO_EXT};
+    image.pView = &viewInfo;
+    image.layout = layout;
+    VkResourceDescriptorInfoEXT info = {VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT};
+    info.type = type;
+    info.data.pImage = &image;
+    return writeResourceDescriptor(info, outDescriptor);
+}
+
+Result DescriptorHeapManager::writeAccelerationStructureDescriptor(
+    VkDeviceAddress address,
+    VkDeviceSize size,
+    HeapDescriptor& outDescriptor
+)
+{
+    return writeBufferDescriptor(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, address, size, outDescriptor);
+}
+
+Result DescriptorHeapManager::writeSamplerDescriptor(
+    const VkSamplerCreateInfo& samplerInfo,
+    HeapDescriptor& outDescriptor
+)
+{
+    std::memset(outDescriptor.data, 0, sizeof(outDescriptor.data));
+    VkHostAddressRangeEXT destination = {outDescriptor.data, m_samplerHeap->getSlotSize()};
+    VkResult result = m_device->m_api.vkWriteSamplerDescriptorsEXT(m_device->m_device, 1, &samplerInfo, &destination);
+    return result == VK_SUCCESS ? SLANG_OK : SLANG_FAIL;
+}
+
+Result DescriptorHeapManager::initNullDescriptors(const VkSamplerCreateInfo& defaultSamplerInfo)
+{
+    // Empty sampler slots use the default sampler, as in descriptor set mode.
+    SLANG_RETURN_ON_FAIL(writeSamplerDescriptor(defaultSamplerInfo, m_nullDescriptors[kNullSampler]));
+
+    // Without the nullDescriptor feature there are no null resource descriptors; the zeroed
+    // bytes stand in for them and must not be accessed (descriptor set mode has the same rule).
+    m_hasNullDescriptors = m_device->m_api.m_extendedFeatures.robustness2Features.nullDescriptor;
+    if (!m_hasNullDescriptors)
+        return SLANG_OK;
+
+    // A resource descriptor with a null data pointer is a null descriptor.
+    static const struct
+    {
+        VkDescriptorType type;
+        NullDescriptorIndex index;
+    } kNullTypes[] = {
+        {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kNullSampledImage},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kNullStorageImage},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, kNullUniformTexelBuffer},
+        {VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, kNullStorageTexelBuffer},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kNullUniformBuffer},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kNullStorageBuffer},
+        {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, kNullAccelerationStructure},
+    };
+    const bool hasAccelerationStructures =
+        m_device->m_api.m_extendedFeatures.accelerationStructureFeatures.accelerationStructure;
+    for (const auto& entry : kNullTypes)
+    {
+        if (entry.type == VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR && !hasAccelerationStructures)
+            continue;
+        VkResourceDescriptorInfoEXT info = {VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT};
+        info.type = entry.type;
+        SLANG_RETURN_ON_FAIL(writeResourceDescriptor(info, m_nullDescriptors[entry.index]));
+    }
+    return SLANG_OK;
+}
+
+const HeapDescriptor& DescriptorHeapManager::getNullDescriptor(VkDescriptorType type) const
+{
+    switch (type)
+    {
+    case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+        return m_nullDescriptors[kNullSampledImage];
+    case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+        return m_nullDescriptors[kNullStorageImage];
+    case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+        return m_nullDescriptors[kNullUniformTexelBuffer];
+    case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+        return m_nullDescriptors[kNullStorageTexelBuffer];
+    case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+        return m_nullDescriptors[kNullUniformBuffer];
+    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+        return m_nullDescriptors[kNullStorageBuffer];
+    case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
+        return m_nullDescriptors[kNullAccelerationStructure];
+    case VK_DESCRIPTOR_TYPE_SAMPLER:
+        return m_nullDescriptors[kNullSampler];
+    default:
+        SLANG_RHI_ASSERT_FAILURE("Unsupported descriptor type");
+        return m_nullDescriptors[kNullStorageBuffer];
+    }
 }
 
 } // namespace rhi::vk

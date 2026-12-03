@@ -45,6 +45,25 @@ DeviceAddress AccelerationStructureImpl::getDeviceAddress()
     return getAccelerationStructureDeviceAddress();
 }
 
+const HeapDescriptor* AccelerationStructureImpl::getHeapDescriptor()
+{
+    if (m_hasHeapDescriptor)
+        return &m_heapDescriptor;
+
+    DescriptorHeapManager* heapManager = getDevice<DeviceImpl>()->m_descriptorHeapManager;
+    if (!heapManager)
+        return nullptr;
+
+    if (SLANG_FAILED(heapManager->writeAccelerationStructureDescriptor(
+            getAccelerationStructureDeviceAddress(),
+            m_desc.size,
+            m_heapDescriptor
+        )))
+        return nullptr;
+    m_hasHeapDescriptor = true;
+    return &m_heapDescriptor;
+}
+
 DeviceAddress AccelerationStructureImpl::getAccelerationStructureDeviceAddress()
 {
     if (m_deviceAddress)

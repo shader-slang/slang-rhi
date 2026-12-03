@@ -175,6 +175,44 @@ Result BufferImpl::getDescriptorHandle(
     return SLANG_OK;
 }
 
+const HeapDescriptor* BufferImpl::getHeapDescriptor(VkDescriptorType type, Format format, const BufferRange& range)
+{
+    HeapDescriptorKey key = {type, format, range};
+    auto it = m_heapDescriptors.find(key);
+    if (it != m_heapDescriptors.end())
+        return &it->second;
+
+    DescriptorHeapManager* heapManager = getDevice<DeviceImpl>()->m_descriptorHeapManager;
+    if (!heapManager)
+        return nullptr;
+
+    // Heap descriptors address buffers by device address.
+    DeviceAddress address = getDeviceAddress();
+    if (!address)
+        return nullptr;
+    address += range.offset;
+
+    HeapDescriptor descriptor;
+    Result result;
+    switch (type)
+    {
+    case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+    case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+        result = heapManager->writeTexelBufferDescriptor(type, getVkFormat(format), address, range.size, descriptor);
+        break;
+    case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+        result = heapManager->writeBufferDescriptor(type, address, range.size, descriptor);
+        break;
+    default:
+        SLANG_RHI_ASSERT_FAILURE("Unsupported descriptor type for a buffer");
+        return nullptr;
+    }
+    if (SLANG_FAILED(result))
+        return nullptr;
+    return &m_heapDescriptors.emplace(key, descriptor).first->second;
+}
+
 VkBufferView BufferImpl::getView(Format format, const BufferRange& range)
 {
     ViewKey key = {format, range};

@@ -138,6 +138,19 @@ TextureImpl::View TextureImpl::getView(
     if (view.imageView)
         return view;
 
+    VkImageViewCreateInfo createInfo = getViewCreateInfo(format, aspect, range, isRenderTarget);
+    VkResult result = device->m_api.vkCreateImageView(device->m_api.m_device, &createInfo, nullptr, &view.imageView);
+    SLANG_RHI_ASSERT(result == VK_SUCCESS);
+    return view;
+}
+
+VkImageViewCreateInfo TextureImpl::getViewCreateInfo(
+    Format format,
+    TextureAspect aspect,
+    const SubresourceRange& range,
+    bool isRenderTarget
+) const
+{
     VkImageViewCreateInfo createInfo = {};
     createInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     createInfo.flags = 0;
@@ -190,9 +203,7 @@ TextureImpl::View TextureImpl::getView(
         createInfo.subresourceRange.layerCount = m_desc.size.depth;
     }
 
-    VkResult result = device->m_api.vkCreateImageView(device->m_api.m_device, &createInfo, nullptr, &view.imageView);
-    SLANG_RHI_ASSERT(result == VK_SUCCESS);
-    return view;
+    return createInfo;
 }
 
 TextureViewImpl::TextureViewImpl(TextureImpl* texture, const TextureViewDesc& desc)
@@ -289,6 +300,28 @@ TextureImpl::View TextureViewImpl::getView()
 TextureImpl::View TextureViewImpl::getRenderTargetView()
 {
     return m_texture->getView(m_desc.format, m_desc.aspect, m_desc.subresourceRange, true);
+}
+
+const HeapDescriptor* TextureViewImpl::getHeapDescriptor(VkDescriptorType type)
+{
+    SLANG_RHI_ASSERT(type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE || type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+    const uint32_t index = type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ? 1 : 0;
+    if (m_hasHeapDescriptor[index])
+        return &m_heapDescriptors[index];
+
+    DescriptorHeapManager* heapManager = getDevice<DeviceImpl>()->m_descriptorHeapManager;
+    if (!heapManager)
+        return nullptr;
+
+    // Same view and layouts as descriptor set mode (see DescriptorSetWriter::writeTexture).
+    VkImageViewCreateInfo viewInfo =
+        m_texture->getViewCreateInfo(m_desc.format, m_desc.aspect, m_desc.subresourceRange, false);
+    VkImageLayout layout =
+        type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    if (SLANG_FAILED(heapManager->writeImageDescriptor(type, viewInfo, layout, m_heapDescriptors[index])))
+        return nullptr;
+    m_hasHeapDescriptor[index] = true;
+    return &m_heapDescriptors[index];
 }
 
 Result DeviceImpl::createTexture(const TextureDesc& desc_, const SubresourceData* initData, ITexture** outTexture)

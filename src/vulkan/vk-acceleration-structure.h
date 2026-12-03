@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vk-base.h"
+#include "vk-descriptor-heap.h"
 
 namespace rhi::vk {
 
@@ -23,10 +24,16 @@ public:
 public:
     DeviceAddress getAccelerationStructureDeviceAddress();
 
+    /// Descriptor heap mode: the descriptor bytes for binding this acceleration structure.
+    /// Cached on first use. Returns null if the device does not use descriptor heaps.
+    const HeapDescriptor* getHeapDescriptor();
+
     VkAccelerationStructureKHR m_vkHandle = VK_NULL_HANDLE;
     InternalRefPtr<BufferImpl> m_buffer;
     DeviceAddress m_deviceAddress = 0;
     DescriptorHandle m_descriptorHandle;
+    HeapDescriptor m_heapDescriptor;
+    bool m_hasHeapDescriptor = false;
 };
 
 class MicromapImpl : public Micromap

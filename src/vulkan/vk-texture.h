@@ -2,6 +2,7 @@
 
 #include "vk-base.h"
 #include "vk-memory-allocator.h"
+#include "vk-descriptor-heap.h"
 
 namespace rhi::vk {
 
@@ -29,6 +30,14 @@ public:
     };
 
     View getView(Format format, TextureAspect aspect, const SubresourceRange& range, bool isRenderTarget);
+
+    /// The create info that `getView` uses for the view (also used for descriptor heap descriptors).
+    VkImageViewCreateInfo getViewCreateInfo(
+        Format format,
+        TextureAspect aspect,
+        const SubresourceRange& range,
+        bool isRenderTarget
+    ) const;
 
     VkImage m_image = VK_NULL_HANDLE;
     VkFormat m_vkformat = VK_FORMAT_UNDEFINED;
@@ -96,10 +105,18 @@ public:
     TextureImpl::View getView();
     TextureImpl::View getRenderTargetView();
 
+    /// Descriptor heap mode: the descriptor bytes for binding this view as a sampled image
+    /// (VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) or storage image (VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).
+    /// Cached on first use. Returns null if the device does not use descriptor heaps.
+    const HeapDescriptor* getHeapDescriptor(VkDescriptorType type);
+
     // Immutable borrowed association; TextureView pairs each consumer reference with a texture reference.
     TextureImpl* m_texture;
     /// Descriptor handles (texture read, texture write, combined texture/sampler).
     DescriptorHandle m_descriptorHandle[3];
+    /// Cached descriptor heap descriptors (sampled image, storage image).
+    HeapDescriptor m_heapDescriptors[2];
+    bool m_hasHeapDescriptor[2] = {false, false};
 };
 
 } // namespace rhi::vk

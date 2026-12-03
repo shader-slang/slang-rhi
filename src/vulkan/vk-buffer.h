@@ -2,6 +2,7 @@
 
 #include "vk-base.h"
 #include "vk-memory-allocator.h"
+#include "vk-descriptor-heap.h"
 
 namespace rhi::vk {
 
@@ -102,6 +103,39 @@ public:
     };
 
     std::unordered_map<DescriptorHandleKey, DescriptorHandle, DescriptorHandleKeyHasher> m_descriptorHandles;
+
+    /// Descriptor heap mode: the descriptor bytes for binding a range of this buffer as the given
+    /// descriptor type (uniform/storage buffer, or uniform/storage texel buffer with `format`).
+    /// `range` must be resolved (see Buffer::resolveBufferRange). Cached on first use.
+    /// Returns null if the device does not use descriptor heaps.
+    const HeapDescriptor* getHeapDescriptor(VkDescriptorType type, Format format, const BufferRange& range);
+
+    struct HeapDescriptorKey
+    {
+        VkDescriptorType type;
+        Format format;
+        BufferRange range;
+        bool operator==(const HeapDescriptorKey& other) const
+        {
+            return type == other.type && format == other.format && range == other.range;
+        }
+    };
+
+    struct HeapDescriptorKeyHasher
+    {
+        size_t operator()(const HeapDescriptorKey& key) const
+        {
+            size_t hash = 0;
+            hash_combine(hash, key.type);
+            hash_combine(hash, key.format);
+            hash_combine(hash, key.range.offset);
+            hash_combine(hash, key.range.size);
+            return hash;
+        }
+    };
+
+    /// Cached descriptor heap descriptors. The map is node based, so returned pointers stay valid.
+    std::unordered_map<HeapDescriptorKey, HeapDescriptor, HeapDescriptorKeyHasher> m_heapDescriptors;
 };
 
 } // namespace rhi::vk

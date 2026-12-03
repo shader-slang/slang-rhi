@@ -18,6 +18,11 @@ SamplerImpl::~SamplerImpl()
         device->m_bindlessDescriptorSet->freeHandle(m_descriptorHandle);
     }
 
+    if (m_hasRegisteredBorderColor)
+    {
+        device->m_api.vkUnregisterCustomBorderColorEXT(device->m_device, m_registeredBorderColorIndex);
+    }
+
     device->m_api.vkDestroySampler(device->m_api.m_device, m_sampler, nullptr);
 }
 
@@ -57,10 +62,51 @@ Result SamplerImpl::getDescriptorHandle(DescriptorHandle* outHandle)
     return SLANG_OK;
 }
 
-Result DeviceImpl::createSampler(const SamplerDesc& desc, ISampler** outSampler)
+const HeapDescriptor* SamplerImpl::getHeapDescriptor()
 {
-    VkSamplerCreateInfo samplerInfo = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    if (m_hasHeapDescriptor)
+        return &m_heapDescriptor;
 
+    DeviceImpl* device = getDevice<DeviceImpl>();
+    DescriptorHeapManager* heapManager = device->m_descriptorHeapManager;
+    if (!heapManager)
+        return nullptr;
+
+    SamplerCreateInfo createInfo(device->m_api, m_desc);
+
+    // Sampler heap descriptors refer to custom border colors by a registered index.
+    VkSamplerCustomBorderColorIndexCreateInfoEXT borderColorIndex = {
+        VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_INDEX_CREATE_INFO_EXT
+    };
+    if (createInfo.hasCustomBorderColor)
+    {
+        if (!device->m_api.vkRegisterCustomBorderColorEXT)
+            return nullptr;
+        if (!m_hasRegisteredBorderColor)
+        {
+            if (device->m_api.vkRegisterCustomBorderColorEXT(
+                    device->m_device,
+                    &createInfo.customBorderColor,
+                    VK_FALSE,
+                    &m_registeredBorderColorIndex
+                ) != VK_SUCCESS)
+                return nullptr;
+            m_hasRegisteredBorderColor = true;
+        }
+        borderColorIndex.index = m_registeredBorderColorIndex;
+        borderColorIndex.pNext = createInfo.info.pNext;
+        createInfo.info.pNext = &borderColorIndex;
+    }
+
+    if (SLANG_FAILED(heapManager->writeSamplerDescriptor(createInfo.info, m_heapDescriptor)))
+        return nullptr;
+    m_hasHeapDescriptor = true;
+    return &m_heapDescriptor;
+}
+
+SamplerCreateInfo::SamplerCreateInfo(const VulkanApi& api, const SamplerDesc& desc)
+{
+    VkSamplerCreateInfo& samplerInfo = info;
     samplerInfo.magFilter = translateFilterMode(desc.magFilter);
     samplerInfo.minFilter = translateFilterMode(desc.minFilter);
 
@@ -70,10 +116,6 @@ Result DeviceImpl::createSampler(const SamplerDesc& desc, ISampler** outSampler)
 
     samplerInfo.anisotropyEnable = desc.maxAnisotropy > 1;
     samplerInfo.maxAnisotropy = (float)desc.maxAnisotropy;
-
-    VkSamplerCustomBorderColorCreateInfoEXT customBorderColorInfo = {
-        VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT
-    };
 
     // Determine border color.
     // First, we check for predefined border colors.
@@ -102,15 +144,16 @@ Result DeviceImpl::createSampler(const SamplerDesc& desc, ISampler** outSampler)
         }
         if (!borderColor)
         {
-            if (m_api.m_extendedFeatures.customBorderColorFeatures.customBorderColors)
+            if (api.m_extendedFeatures.customBorderColorFeatures.customBorderColors)
             {
                 samplerInfo.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
-                customBorderColorInfo.customBorderColor.float32[0] = desc.borderColor[0];
-                customBorderColorInfo.customBorderColor.float32[1] = desc.borderColor[1];
-                customBorderColorInfo.customBorderColor.float32[2] = desc.borderColor[2];
-                customBorderColorInfo.customBorderColor.float32[3] = desc.borderColor[3];
-                customBorderColorInfo.pNext = samplerInfo.pNext;
-                samplerInfo.pNext = &customBorderColorInfo;
+                hasCustomBorderColor = true;
+                customBorderColor.customBorderColor.float32[0] = desc.borderColor[0];
+                customBorderColor.customBorderColor.float32[1] = desc.borderColor[1];
+                customBorderColor.customBorderColor.float32[2] = desc.borderColor[2];
+                customBorderColor.customBorderColor.float32[3] = desc.borderColor[3];
+                customBorderColor.pNext = samplerInfo.pNext;
+                samplerInfo.pNext = &customBorderColor;
             }
             else
             {
@@ -126,10 +169,15 @@ Result DeviceImpl::createSampler(const SamplerDesc& desc, ISampler** outSampler)
     samplerInfo.minLod = max(0.0f, desc.minLOD);
     samplerInfo.maxLod = clamp(desc.maxLOD, samplerInfo.minLod, VK_LOD_CLAMP_NONE);
 
-    VkSamplerReductionModeCreateInfo reductionInfo = {VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO};
-    reductionInfo.reductionMode = translateReductionOp(desc.reductionOp);
-    reductionInfo.pNext = samplerInfo.pNext;
-    samplerInfo.pNext = &reductionInfo;
+    reduction.reductionMode = translateReductionOp(desc.reductionOp);
+    reduction.pNext = samplerInfo.pNext;
+    samplerInfo.pNext = &reduction;
+}
+
+Result DeviceImpl::createSampler(const SamplerDesc& desc, ISampler** outSampler)
+{
+    SamplerCreateInfo createInfo(m_api, desc);
+    const VkSamplerCreateInfo& samplerInfo = createInfo.info;
 
     VkSampler sampler;
     SLANG_VK_RETURN_ON_FAIL_REPORT(m_api.vkCreateSampler(m_device, &samplerInfo, nullptr, &sampler), this);

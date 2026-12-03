@@ -16,6 +16,16 @@ namespace rhi::vk {
 // that is reserved for the implementation. Slot indices are absolute (counted from the start of
 // the heap), so the same index works for mapped descriptor tables and for direct heap indexing.
 
+/// The bytes of one descriptor, as written to a heap slot (design decision D6).
+/// Resources cache these so that binding is a copy into the heap.
+struct HeapDescriptor
+{
+    /// Upper bound of all descriptor sizes in the specification (buffer descriptors, 128 bytes).
+    /// DescriptorHeapManager checks that the device's slot sizes fit.
+    static constexpr uint32_t kMaxSize = 128;
+    uint8_t data[kMaxSize];
+};
+
 /// A range of consecutive slots in a descriptor heap.
 struct DescriptorHeapRange
 {
@@ -130,19 +140,81 @@ public:
 
     /// `requestedResourceSlotCount` and `requestedSamplerSlotCount` of 0 select the defaults.
     /// Both are clamped to the device limits.
+    /// `defaultSamplerInfo` describes the sampler used for empty sampler slots.
     static Result create(
         DeviceImpl* device,
         uint32_t requestedResourceSlotCount,
         uint32_t requestedSamplerSlotCount,
+        const VkSamplerCreateInfo& defaultSamplerInfo,
         DescriptorHeapManager** outManager
     );
 
     DescriptorHeap* getResourceHeap() const { return m_resourceHeap; }
     DescriptorHeap* getSamplerHeap() const { return m_samplerHeap; }
 
+    // Descriptor writing (vkWriteResourceDescriptorsEXT / vkWriteSamplerDescriptorsEXT).
+    // Resource descriptors are written with the resource heap's slot size, sampler descriptors
+    // with the sampler heap's slot size.
+
+    /// Uniform or storage buffer.
+    Result writeBufferDescriptor(
+        VkDescriptorType type,
+        VkDeviceAddress address,
+        VkDeviceSize size,
+        HeapDescriptor& outDescriptor
+    );
+    /// Uniform or storage texel buffer.
+    Result writeTexelBufferDescriptor(
+        VkDescriptorType type,
+        VkFormat format,
+        VkDeviceAddress address,
+        VkDeviceSize size,
+        HeapDescriptor& outDescriptor
+    );
+    /// Sampled or storage image.
+    Result writeImageDescriptor(
+        VkDescriptorType type,
+        const VkImageViewCreateInfo& viewInfo,
+        VkImageLayout layout,
+        HeapDescriptor& outDescriptor
+    );
+    Result writeAccelerationStructureDescriptor(
+        VkDeviceAddress address,
+        VkDeviceSize size,
+        HeapDescriptor& outDescriptor
+    );
+    Result writeSamplerDescriptor(const VkSamplerCreateInfo& samplerInfo, HeapDescriptor& outDescriptor);
+
+    /// Descriptor for an empty slot of the given type. With the robustness2 nullDescriptor
+    /// feature this is a null descriptor; otherwise the bytes are zero and must not be accessed.
+    /// For samplers, it is the device's default sampler (as in descriptor set mode).
+    const HeapDescriptor& getNullDescriptor(VkDescriptorType type) const;
+
+    /// True if null descriptors are real null descriptors (robustness2 nullDescriptor).
+    bool hasNullDescriptors() const { return m_hasNullDescriptors; }
+
 private:
+    Result initNullDescriptors(const VkSamplerCreateInfo& defaultSamplerInfo);
+    Result writeResourceDescriptor(const VkResourceDescriptorInfoEXT& info, HeapDescriptor& outDescriptor);
+
+    DeviceImpl* m_device = nullptr;
     RefPtr<DescriptorHeap> m_resourceHeap;
     RefPtr<DescriptorHeap> m_samplerHeap;
+    bool m_hasNullDescriptors = false;
+
+    enum NullDescriptorIndex
+    {
+        kNullSampledImage,
+        kNullStorageImage,
+        kNullUniformTexelBuffer,
+        kNullStorageTexelBuffer,
+        kNullUniformBuffer,
+        kNullStorageBuffer,
+        kNullAccelerationStructure,
+        kNullSampler,
+        kNullDescriptorCount,
+    };
+    HeapDescriptor m_nullDescriptors[kNullDescriptorCount] = {};
 };
 
 } // namespace rhi::vk

@@ -329,6 +329,8 @@ protected:
     x(vkCmdBindSamplerHeapEXT) \
     x(vkCmdBindResourceHeapEXT) \
     x(vkCmdPushDataEXT) \
+    x(vkRegisterCustomBorderColorEXT) \
+    x(vkUnregisterCustomBorderColorEXT) \
     /* */
 
 #define VK_API_ALL_GLOBAL_PROCS(x) \

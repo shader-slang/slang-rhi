@@ -1,6 +1,6 @@
 # Vulkan descriptor heap support — design and implementation plan
 
-Status: **in progress.** Phases 0–2 are done: a device can enable descriptor heaps, but binding still uses descriptor sets (Phase 4). See section 0.
+Status: **in progress.** Phases 0–3 are done: a device can enable descriptor heaps and resources cache their descriptor bytes, but binding still uses descriptor sets (Phase 4). See section 0.
 
 This document plans opt-in support for `VK_EXT_descriptor_heap` in the Vulkan backend. The existing descriptor set path remains the default and is kept fully functional.
 
@@ -10,7 +10,7 @@ This section is the starting point for picking the work up again. The rest of th
 
 ### Where the work is
 
-- **Branch:** `vulkan-descriptor-heap-plan`, six commits on top of `main` (`7cc9a616`). Not pushed, no pull request.
+- **Branch:** `vulkan-descriptor-heap-plan`, on top of `main` (`7cc9a616`). Not pushed, no pull request.
 
 | Commit | Content |
 |---|---|
@@ -20,10 +20,12 @@ This section is the starting point for picking the work up again. The rest of th
 | `a3b68ca5` | D3D12: 1024-descriptor arena chunks and a clean failure on heap exhaustion (the new benchmark crashed D3D12 runs). |
 | `2f93d6cb` | `ShaderCursor`: cached type information for repeated element and field access. |
 | `33a9260b` | Structured buffer sub-objects created on demand; `getObject()` on an empty slot no longer crashes (also in the debug layer). |
+| `53c29fc7` | This "current state" section. |
+| `07f83afa` | Phase 2: opt-in device setup, `DescriptorHeap`, `DescriptorHeapArena`, `-vk-descriptor-heap` test option. |
 
 - **The commits split into two kinds:**
-  - `e8a5c359` and `424bcfe1` belong to the heap work.
-  - The other four are backend-independent CPU and memory fixes found while measuring Phase 1 (section 4, Phase 1, "Consequences for the plan"). They do not depend on the heap work and could go into `main` as separate pull requests.
+  - `e8a5c359`, `424bcfe1`, `53c29fc7` and the phase commits after it belong to the heap work.
+  - `62a0017b`, `a3b68ca5`, `2f93d6cb` and `33a9260b` are backend-independent CPU and memory fixes found while measuring Phase 1 (section 4, Phase 1, "Consequences for the plan"). They do not depend on the heap work and could go into `main` as separate pull requests.
 
 ### Phase status
 
@@ -31,9 +33,10 @@ This section is the starting point for picking the work up again. The rest of th
 |---|---|
 | 0 — Verification spike | Done on NVIDIA (section 7). Not yet run on RADV, ANV or AMD Windows. |
 | 1 — Refactor, no behaviour change | Done. Builder not yet templated on a writer (deferred to Phase 4). |
-| 2 — Device plumbing | Done (see the Phase 2 status in section 4). Not committed yet. |
-| 3 — Descriptor bytes | Not started. **Next step.** |
-| 4–7 | Not started. |
+| 2 — Device plumbing | Done (see the Phase 2 status in section 4). |
+| 3 — Descriptor bytes | Done (see the Phase 3 status in section 4). |
+| 4 — Compute in heap mode | Not started. **Next step.** |
+| 5–7 | Not started. |
 
 ### Measured so far (NVIDIA TITAN RTX, driver 617.42)
 
@@ -45,7 +48,7 @@ This section is the starting point for picking the work up again. The rest of th
 
 Not started, roughly in priority order:
 
-1. **Phase 3 — descriptor bytes** (section 4), then Phase 4 (compute in heap mode).
+1. **Phase 4 — compute in heap mode** (section 4).
 2. **Run the spike on other drivers:** RADV and ANV (Q2: shared slot stride with their descriptor sizes; Q5c/d: acceleration structures), and AMD Windows if available. Also re-run the Phase 1 benchmarks there.
 3. **Acceleration structures with direct heap indexing are blocked** (section 7.1):
    - A comment with the Phase 0 data for shader-slang/slang#10671 was drafted but **not posted**.
@@ -365,6 +368,19 @@ The final writer makes binding about 5% faster than the unchanged code. That is 
 
 - Lazy descriptor byte caches on buffers, texture views, samplers and acceleration structures; null descriptors.
 - Unit-level tests that the cache is filled only in heap mode.
+
+**Status:** done.
+
+- **Cached bytes:** `HeapDescriptor` holds one descriptor (128 bytes, the specification's upper bound; device slot sizes are checked against it). `DescriptorHeapManager` writes all descriptors.
+- **Per resource**, each cached on first use and only in heap mode:
+  - `BufferImpl::getHeapDescriptor(type, format, range)`: keyed by type, format and range; addresses the buffer by device address.
+  - `TextureViewImpl::getHeapDescriptor(type)`: sampled image (`SHADER_READ_ONLY_OPTIMAL`) or storage image (`GENERAL`), from the same `VkImageViewCreateInfo` as the view (`TextureImpl::getViewCreateInfo`, split out of `getView`).
+  - `SamplerImpl::getHeapDescriptor()`: from the same `VkSamplerCreateInfo` as the sampler (`SamplerCreateInfo`, split out of `createSampler`). Custom border colors are registered with `vkRegisterCustomBorderColorEXT` and unregistered when the sampler is destroyed.
+  - `AccelerationStructureImpl::getHeapDescriptor()`: from the device address and size.
+- **Null descriptors:** written once when the heaps are created. Sampler slots use the default sampler; resource slots use real null descriptors if robustness2 `nullDescriptor` is enabled, otherwise zero bytes that must not be accessed.
+- **Tests:** `vulkan-descriptor-heap-descriptor-cache` checks that nothing is cached without heaps, that each descriptor is cached and byte-identical to a direct driver write, custom border color registration, and the null descriptors. The heap tests' devices now use the test debug callback with validation in Debug builds, so validation errors fail them.
+- **Results:** full suite on all devices and the Vulkan suite with `-vk-descriptor-heap` pass in Release; the Vulkan suite passes in Debug (validation layer) with and without `-vk-descriptor-heap`.
+
 
 ### Phase 4 — Compute in heap mode (L)
 
