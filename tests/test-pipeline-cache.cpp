@@ -498,6 +498,8 @@ struct PipelineCacheTestRayTracing : PipelineCacheTest
         if (!device->hasFeature(Feature::RayTracing))
             SKIP("Ray tracing is not supported on this device type.");
         SKIP_IF_ARM64_WARP(device);
+        if (options().vkDescriptorHeap)
+            SKIP("Ray tracing pipelines that bind through descriptor heaps bypass the pipeline cache.");
         runRayTracingPipeline("rayGenA", 1, 1, RayTracingPipelineFlags::None, {1, 2, 3, 4});
         runRayTracingPipeline("rayGenB", 10, 1, RayTracingPipelineFlags::None, {10, 12, 14, 16});
         runRayTracingPipeline("rayGenA", 100, 2, RayTracingPipelineFlags::None, {100, 101, 102, 103});

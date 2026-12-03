@@ -67,7 +67,7 @@ static Result getRayTracingPipelineFallbackKey(
 
     SHA1 sha1;
     static constexpr char kKeyTag[] = "slang-rhi-vulkan-ray-tracing-pipeline";
-    static constexpr uint32_t kKeyVersion = 1;
+    static constexpr uint32_t kKeyVersion = 2;
     sha1.update(kKeyTag, sizeof(kKeyTag));
     sha1.update(kKeyVersion);
 
@@ -134,6 +134,26 @@ static Result getRayTracingPipelineFallbackKey(
     sha1.update(desc.maxRayPayloadSize);
     sha1.update(desc.maxAttributeSizeInBytes);
     sha1.update(desc.flags);
+
+    // Programs that bind through descriptor heaps have their descriptor mappings, including the
+    // heap offsets of the bindless regions, compiled into the pipeline.
+    RootShaderObjectLayoutImpl* rootLayout = program->m_rootShaderObjectLayout;
+    const uint8_t useDescriptorHeap = rootLayout->usesDescriptorHeap() ? 1 : 0;
+    sha1.update(useDescriptorHeap);
+    if (useDescriptorHeap)
+    {
+        const VkShaderDescriptorSetAndBindingMappingInfoEXT mappingInfo = rootLayout->getHeapMappingInfo();
+        sha1.update(mappingInfo.mappingCount);
+        for (uint32_t i = 0; i < mappingInfo.mappingCount; ++i)
+        {
+            // Mappings have no extension structures or embedded samplers, and are zero-initialized,
+            // so their bytes identify them.
+            const VkDescriptorSetAndBindingMappingEXT& mapping = mappingInfo.pMappings[i];
+            if (mapping.pNext)
+                return SLANG_E_NOT_AVAILABLE;
+            sha1.update(&mapping, sizeof(mapping));
+        }
+    }
 
     outDigest = sha1.getDigest();
     return SLANG_OK;
@@ -993,11 +1013,18 @@ Result DeviceImpl::createRayTracingPipeline2(const RayTracingPipelineDesc& desc,
     ShaderProgramImpl* program = checked_cast<ShaderProgramImpl*>(desc.program);
     SLANG_RHI_ASSERT(!program->m_modules.empty());
 
+    RootShaderObjectLayoutImpl* rootLayout = program->m_rootShaderObjectLayout;
+    const bool useDescriptorHeap = rootLayout->usesDescriptorHeap();
+
     VkRayTracingPipelineCreateInfoKHR createInfo = {VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR};
     createInfo.flags = translateRayTracingPipelineFlags(desc.flags);
 
+    // The descriptor heap flag only exists in the 64-bit flags, so it is merged into the flags
+    // structure used for the ray tracing flags rather than added by DescriptorHeapPipelineInfo.
     VkPipelineCreateFlags2CreateInfoKHR createFlags2Info = {VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR};
     createFlags2Info.flags = translateRayTracingPipelineFlags2(desc.flags);
+    if (useDescriptorHeap)
+        createFlags2Info.flags |= VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT;
     if (createFlags2Info.flags != createInfo.flags)
     {
         createInfo.flags = 0; // Unused
@@ -1014,8 +1041,19 @@ Result DeviceImpl::createRayTracingPipeline2(const RayTracingPipelineDesc& desc,
         createInfo.pNext = &clusterCreateInfo;
     }
 
-    createInfo.stageCount = (uint32_t)program->m_stageCreateInfos.size();
-    createInfo.pStages = program->m_stageCreateInfos.data();
+    short_vector<VkPipelineShaderStageCreateInfo> stages(
+        program->m_stageCreateInfos.begin(),
+        program->m_stageCreateInfos.end()
+    );
+    DescriptorHeapPipelineInfo heapInfo;
+    if (useDescriptorHeap)
+    {
+        heapInfo.mappingInfo = rootLayout->getHeapMappingInfo();
+        for (auto& stage : stages)
+            heapInfo.applyToStage(stage);
+    }
+    createInfo.stageCount = (uint32_t)stages.size();
+    createInfo.pStages = stages.data();
 
     // Build a map from entry point name to entry point index
     // (which matches stageCreateInfos index) for all entry points.
@@ -1090,7 +1128,7 @@ Result DeviceImpl::createRayTracingPipeline2(const RayTracingPipelineDesc& desc,
 
     createInfo.pDynamicState = nullptr;
 
-    createInfo.layout = program->m_rootShaderObjectLayout->m_pipelineLayout;
+    createInfo.layout = useDescriptorHeap ? VK_NULL_HANDLE : rootLayout->m_pipelineLayout;
     createInfo.basePipelineHandle = VK_NULL_HANDLE;
     createInfo.basePipelineIndex = 0;
 
@@ -1098,32 +1136,45 @@ Result DeviceImpl::createRayTracingPipeline2(const RayTracingPipelineDesc& desc,
     ComPtr<ISlangBlob> cacheKey;
     bool cached = false;
     size_t cacheSize = 0;
-    SLANG_RETURN_ON_FAIL(
-        createPipelineWithCache<VkRayTracingPipelineCreateInfoKHR>(
-            this,
-            &createInfo,
-            [](DeviceImpl* device, VkRayTracingPipelineCreateInfoKHR* createInfo2, VkPipeline* pipeline) -> VkResult
-            {
-                return device->m_api.vkCreateRayTracingPipelinesKHR(
-                    device->m_device,
-                    VK_NULL_HANDLE,
-                    VK_NULL_HANDLE,
-                    1,
-                    createInfo2,
-                    nullptr,
-                    pipeline
-                );
-            },
-            &vkPipeline,
-            cached,
-            cacheSize,
-            cacheKey,
-            [program, &desc](SHA1::Digest& outDigest)
-            {
-                return getRayTracingPipelineFallbackKey(program, desc, outDigest);
-            }
-        )
-    );
+    auto createPipeline =
+        [](DeviceImpl* device, VkRayTracingPipelineCreateInfoKHR* createInfo2, VkPipeline* pipeline) -> VkResult
+    {
+        return device->m_api.vkCreateRayTracingPipelinesKHR(
+            device->m_device,
+            VK_NULL_HANDLE,
+            VK_NULL_HANDLE,
+            1,
+            createInfo2,
+            nullptr,
+            pipeline
+        );
+    };
+    if (useDescriptorHeap)
+    {
+        // Ray tracing pipelines that bind through descriptor heaps bypass the persistent pipeline
+        // cache: creating them from pipeline binaries fails with VK_ERROR_INITIALIZATION_FAILED on
+        // NVIDIA 617.42 (without a validation error), while compute and render pipelines work.
+        // See the open items in docs/vulkan-descriptor-heap.md.
+        SLANG_VK_RETURN_ON_FAIL_REPORT(createPipeline(this, &createInfo, &vkPipeline), this);
+    }
+    else
+    {
+        SLANG_RETURN_ON_FAIL(
+            createPipelineWithCache<VkRayTracingPipelineCreateInfoKHR>(
+                this,
+                &createInfo,
+                createPipeline,
+                &vkPipeline,
+                cached,
+                cacheSize,
+                cacheKey,
+                [program, &desc](SHA1::Digest& outDigest)
+                {
+                    return getRayTracingPipelineFallbackKey(program, desc, outDigest);
+                }
+            )
+        );
+    }
 
     _labelObject((uint64_t)vkPipeline, VK_OBJECT_TYPE_PIPELINE, desc.label);
 

@@ -1,6 +1,6 @@
 # Vulkan descriptor heap support — design and implementation plan
 
-Status: **in progress.** Phases 0–4 and the graphics part of Phase 5 are done: on a device with descriptor heaps enabled, compute and render programs bind through the heaps (including bindless handles); ray tracing programs still bind through descriptor sets. See section 0.
+Status: **in progress.** Phases 0–5 are done: on a device with descriptor heaps enabled, programs of all pipeline types bind through the heaps (including bindless handles). Next is removing the per-program choice that let the pipeline types move one at a time. See section 0.
 
 This document plans opt-in support for `VK_EXT_descriptor_heap` in the Vulkan backend. The existing descriptor set path remains the default and is kept fully functional.
 
@@ -40,7 +40,7 @@ This section is the starting point for picking the work up again. The rest of th
 | 2 — Device plumbing | Done (see the Phase 2 status in section 4). |
 | 3 — Descriptor bytes | Done (see the Phase 3 status in section 4). |
 | 4 — Compute in heap mode | Done, including the mapping part of bindless step A (see the Phase 4 status in section 4). |
-| 5 — Graphics and ray tracing | Graphics done. Ray tracing not started. **Next step.** |
+| 5 — Graphics and ray tracing | Done. Ray tracing pipelines in heap mode bypass the pipeline cache (driver issue, see open items). |
 | 6 — Bindless, step A | Mostly done in Phase 4: heap regions and mappings. Left: stop writing the descriptor set copy once all pipelines bind through heaps. |
 | 7 | Not started. |
 
@@ -55,18 +55,20 @@ This section is the starting point for picking the work up again. The rest of th
 
 Not started, roughly in priority order:
 
-1. **Phase 5 — ray tracing pipelines in heap mode** (section 4). Then:
-   - Make the binding model device-wide again (D1): remove the per-program choice (`RootShaderObjectLayoutImpl::shouldUseDescriptorHeap`) and the recorder's rebinding of the heaps after descriptor set binds (`m_descriptorHeapsBound`). Both only exist so that pipeline types could move to heaps one at a time.
+1. **Make the binding model device-wide again (D1). Next step.**
+   - Remove the per-program choice (`RootShaderObjectLayoutImpl::shouldUseDescriptorHeap`) and the recorder's rebinding of the heaps after descriptor set binds (`m_descriptorHeapsBound`). Both only existed so that pipeline types could move to heaps one at a time.
    - Stop writing the bindless descriptors to the descriptor set in heap mode, and do not create it (rest of Phase 6).
-2. **Heap-mode binding of descriptor-heavy programs is about 5% slower** than descriptor sets (see the measurements). A likely cause is the per-descriptor lookup of the cached bytes in `BufferImpl::getHeapDescriptor` (a map keyed by type, format and range), where the descriptor set writer only stores the buffer handle. Not profiled yet.
-3. **Run the spike on other drivers:** RADV and ANV (Q2: shared slot stride with their descriptor sizes; Q5c/d: acceleration structures), and AMD Windows if available. Also re-run the Phase 1 benchmarks there.
-4. **Acceleration structures with direct heap indexing are blocked** (section 7.1):
+   - Do not create descriptor set layouts in heap mode.
+2. **Ray tracing pipeline binaries fail in heap mode.** Creating a heap-mode ray tracing pipeline from pipeline binaries (the persistent pipeline cache) returns `VK_ERROR_INITIALIZATION_FAILED` on NVIDIA 617.42, without a validation error. The same flags at load and capture time do not help. Descriptor set mode and heap-mode compute and render pipelines work. Heap-mode ray tracing pipelines therefore bypass the cache, and `pipeline-cache-ray-tracing*` skip with `-vk-descriptor-heap`. Not reported to NVIDIA yet; needs a standalone repro (the spike could be extended).
+3. **Heap-mode binding of descriptor-heavy programs is about 5% slower** than descriptor sets (see the measurements). A likely cause is the per-descriptor lookup of the cached bytes in `BufferImpl::getHeapDescriptor` (a map keyed by type, format and range), where the descriptor set writer only stores the buffer handle. Not profiled yet.
+4. **Run the spike on other drivers:** RADV and ANV (Q2: shared slot stride with their descriptor sizes; Q5c/d: acceleration structures), and AMD Windows if available. Also re-run the Phase 1 benchmarks there.
+5. **Acceleration structures with direct heap indexing are blocked** (section 7.1):
    - A comment with the Phase 0 data for shader-slang/slang#10671 was drafted but **not posted**.
    - The NVIDIA driver failure of the descriptor-typed form is **not reported yet**.
-5. **Matrix rows through `ShaderCursor`** (`cursor["m"][i]`) all get the same uniform offset, because Slang reports a uniform element stride of 0 for matrices. Writing `m[1]` through a cursor overwrites row 0. Pre-existing, not fixed.
-6. **`ShaderObject::finalize()` never sets `m_finalized`**, so `isFinalized()` is always false. Pre-existing, not fixed.
-7. **Per-submit descriptor limit (D3D12 and Vulkan heap mode):** finished command buffers release their descriptors only at the next submit or `waitOnHost`, so command buffers recorded in between share the 1M heap (about 15K binds of 66 descriptors). Retiring finished command buffers when the heap runs out would lift it; needs a thread-safety review of queue retirement.
-8. **D3D12 vs Vulkan layout difference:** D3D12 layouts have no sub-object ranges for global structured buffers. So `getObject()` returns null there and polymorphic structured buffers via `getObject()` cannot work on D3D12.
+6. **Matrix rows through `ShaderCursor`** (`cursor["m"][i]`) all get the same uniform offset, because Slang reports a uniform element stride of 0 for matrices. Writing `m[1]` through a cursor overwrites row 0. Pre-existing, not fixed.
+7. **`ShaderObject::finalize()` never sets `m_finalized`**, so `isFinalized()` is always false. Pre-existing, not fixed.
+8. **Per-submit descriptor limit (D3D12 and Vulkan heap mode):** finished command buffers release their descriptors only at the next submit or `waitOnHost`, so command buffers recorded in between share the 1M heap (about 15K binds of 66 descriptors). Retiring finished command buffers when the heap runs out would lift it; needs a thread-safety review of queue retirement.
+9. **D3D12 vs Vulkan layout difference:** D3D12 layouts have no sub-object ranges for global structured buffers. So `getObject()` returns null there and polymorphic structured buffers via `getObject()` cannot work on D3D12.
 
 ### How to reproduce the measurements
 
@@ -429,12 +431,14 @@ The final writer makes binding about 5% faster than the unchanged code. That is 
 - Graphics and ray tracing pipeline creation in heap mode.
 - Exit: draw, render pass and ray tracing tests pass in heap mode.
 
-**Status:** graphics done; ray tracing not started.
+**Status:** done.
 
 - Render programs bind through heaps like compute programs: `shouldUseDescriptorHeap()` now excludes only programs with ray tracing stages.
 - Render pipelines in heap mode get the heap flag, no layout and the mapping info on every stage. `DescriptorHeapPipelineInfo` in `vk-pipeline.cpp` sets this up for compute and render pipelines.
 - `vulkan-descriptor-heap-mixed-binding-models` became `vulkan-descriptor-heap-compute-and-render`: a dispatch, a draw and a dispatch reading the draw's result, all through heaps, in one command buffer.
-- **Results:** full suite on all devices and the Vulkan suite with `-vk-descriptor-heap` pass in Release; the Vulkan suite passes in Debug (validation layer) with and without `-vk-descriptor-heap`. No render test needed changes.
+- Ray tracing programs bind through heaps too, so all programs with entry points do. Ray tracing pipelines merge the heap flag into the 64-bit flags structure they may already use for the ray tracing flags, and chain the mapping info to every stage. The shader binding table is unchanged (D9): raygen entry point uniforms stay in the shader record.
+- The application-side fallback key for the ray tracing pipeline cache (used when `vkGetPipelineKeyKHR` returns an all-zero key) now also hashes whether the program uses heaps and its mappings, which include the heap offsets of the bindless regions (key version 2). It is not used in heap mode for now: heap-mode ray tracing pipelines bypass the cache, because creating them from pipeline binaries fails on NVIDIA 617.42 (see open items).
+- **Results:** full suite on all devices and the Vulkan suite with `-vk-descriptor-heap` pass in Release; the Vulkan suite passes in Debug (validation layer) with and without `-vk-descriptor-heap`. No render or ray tracing test needed changes apart from skipping `pipeline-cache-ray-tracing*` in heap mode.
 
 ### Phase 6 — Bindless, step A (M)
 

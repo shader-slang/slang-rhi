@@ -847,18 +847,10 @@ bool RootShaderObjectLayoutImpl::shouldUseDescriptorHeap() const
     if (!m_device->m_descriptorHeapManager)
         return false;
 
-    // Compute and graphics programs bind through heaps. Ray tracing pipelines are not created
-    // in heap mode yet (Phase 5 of docs/vulkan-descriptor-heap.md).
+    // Programs of all pipeline types bind through heaps. Programs without entry points are
+    // never bound to a pipeline.
     if (m_entryPoints.empty())
         return false;
-    constexpr VkShaderStageFlags kRayTracingStages =
-        VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR | VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR |
-        VK_SHADER_STAGE_MISS_BIT_KHR | VK_SHADER_STAGE_INTERSECTION_BIT_KHR | VK_SHADER_STAGE_CALLABLE_BIT_KHR;
-    for (const auto& entryPoint : m_entryPoints)
-    {
-        if (entryPoint.layout->getShaderStageFlag() & kRayTracingStages)
-            return false;
-    }
 
     return true;
 }
