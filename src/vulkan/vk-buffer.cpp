@@ -3,7 +3,9 @@
 #include "vk-resource-heap.h"
 #include "vk-utils.h"
 
-#if !SLANG_WINDOWS_FAMILY
+#if SLANG_WINDOWS_FAMILY
+#include <windows.h>
+#else
 #include <unistd.h>
 #endif
 

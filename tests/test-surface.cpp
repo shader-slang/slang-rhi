@@ -12,9 +12,12 @@
 #include <GLFW/glfw3native.h>
 #include <slang-rhi/glfw.h>
 
-// X11 defines None as a macro after slang-rhi.h has already removed it.
+// X11 defines None and Always as macros, which clash with slang-rhi enum values.
 #ifdef None
 #undef None
+#endif
+#ifdef Always
+#undef Always
 #endif
 
 #if SLANG_RHI_ENABLE_VULKAN

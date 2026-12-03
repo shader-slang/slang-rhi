@@ -2,7 +2,6 @@
 #include "cpu-device.h"
 
 #include <thread>
-#include <chrono>
 
 namespace rhi::cpu {
 
@@ -63,14 +62,19 @@ Result DeviceImpl::waitForFences(
 
     // Wait for all fences to be signaled.
     size_t waitCount = waitFences.size();
-    auto startTime = std::chrono::high_resolution_clock::now();
-    auto endTime = startTime + std::chrono::nanoseconds(timeout);
-    auto currentTime = startTime;
+    uint64_t startTime = getMonotonicTimeNs();
+    uint64_t endTime = timeout > UINT64_MAX - startTime ? UINT64_MAX : startTime + timeout;
+    uint64_t currentTime = startTime;
     while (currentTime <= endTime || timeout == kTimeoutInfinite)
     {
-        for (uint32_t i = 0; i < fenceCount && waitFences[i]; ++i)
+        for (uint32_t i = 0; i < fenceCount; ++i)
         {
             FenceImpl* fence = waitFences[i];
+            if (!fence)
+            {
+                // Already signaled.
+                continue;
+            }
             uint64_t value;
             SLANG_RETURN_ON_FAIL(fence->getCurrentValue(&value));
             if (value >= fenceValues[i])
@@ -87,7 +91,7 @@ Result DeviceImpl::waitForFences(
         }
 
         std::this_thread::yield();
-        currentTime = std::chrono::high_resolution_clock::now();
+        currentTime = getMonotonicTimeNs();
     }
 
     return SLANG_E_TIME_OUT;

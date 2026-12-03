@@ -2,6 +2,9 @@
 
 #include "assert.h"
 
+#include <chrono>
+#include <thread>
+
 #if SLANG_WINDOWS_FAMILY
 #include <windows.h>
 #elif SLANG_LINUX_FAMILY || SLANG_APPLE_FAMILY
@@ -197,6 +200,19 @@ uint64_t ticksToNanoseconds(uint64_t ticks, uint64_t frequency)
     const uint64_t wholeNanoseconds = seconds * kNanosecondsPerSecond;
     const uint64_t fractionalNanoseconds = (remainder * kNanosecondsPerSecond + frequency / 2) / frequency;
     return wholeNanoseconds + fractionalNanoseconds;
+}
+
+uint64_t getMonotonicTimeNs()
+{
+    return uint64_t(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count()
+    );
+}
+
+void sleepMilliseconds(uint32_t milliseconds)
+{
+    std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
 }
 
 } // namespace rhi
