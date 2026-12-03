@@ -906,6 +906,8 @@ Result RootShaderObjectLayoutImpl::createRootSignatureFromSlang(
             );
             rootLayout->m_totalCounts.resource += 1;
             rootLayout->m_hasImplicitDescriptorRangeForNVAPI = true;
+            rootLayout->m_nvapiNullDescriptor =
+                device->getNullDescriptor(slang::BindingType::MutableRawBuffer, SLANG_STRUCTURED_BUFFER);
         }
     }
 #endif

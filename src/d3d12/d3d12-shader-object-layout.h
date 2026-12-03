@@ -249,6 +249,8 @@ public:
     //   the resource implicitly by adding an extra descriptor range to the root descriptor set
     //   and then assigns a null-descriptor when binding it.
     bool m_hasImplicitDescriptorRangeForNVAPI = false;
+    // Null UAV descriptor bound to the implicit NVAPI descriptor range.
+    D3D12_CPU_DESCRIPTOR_HANDLE m_nvapiNullDescriptor = {};
 #endif
 
     std::vector<EntryPointInfo> m_entryPoints;

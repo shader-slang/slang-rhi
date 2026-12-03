@@ -154,13 +154,10 @@ Result BindingDataBuilder::bindAsRoot(
         // since we added the NVAPI UAV range last during root signature creation.
         uint32_t nvapiDescriptorIndex = descriptorSet.resources.count - 1;
 
-        D3D12_CPU_DESCRIPTOR_HANDLE nullUavDescriptor =
-            m_device->getNullDescriptor(slang::BindingType::MutableRawBuffer, SLANG_STRUCTURED_BUFFER);
-
         m_device->m_device->CopyDescriptorsSimple(
             1,
             descriptorSet.resources.getCpuHandle(nvapiDescriptorIndex),
-            nullUavDescriptor,
+            specializedLayout->m_nvapiNullDescriptor,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
         );
     }
