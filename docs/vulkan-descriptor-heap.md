@@ -1,6 +1,6 @@
 # Vulkan descriptor heap support — design and implementation plan
 
-Status: **in progress.** Phases 0–5 are done: on a device with descriptor heaps enabled, programs of all pipeline types bind through the heaps (including bindless handles). Next is removing the per-program choice that let the pipeline types move one at a time. See section 0.
+Status: **in progress.** Phases 0–6 are done: a device with descriptor heaps enabled binds all programs through the heaps, including bindless handles. Phase 7 (CI, benchmarks, documentation) is left. See section 0.
 
 This document plans opt-in support for `VK_EXT_descriptor_heap` in the Vulkan backend. The existing descriptor set path remains the default and is kept fully functional.
 
@@ -41,8 +41,8 @@ This section is the starting point for picking the work up again. The rest of th
 | 3 — Descriptor bytes | Done (see the Phase 3 status in section 4). |
 | 4 — Compute in heap mode | Done, including the mapping part of bindless step A (see the Phase 4 status in section 4). |
 | 5 — Graphics and ray tracing | Done. Ray tracing pipelines in heap mode bypass the pipeline cache (driver issue, see open items). |
-| 6 — Bindless, step A | Mostly done in Phase 4: heap regions and mappings. Left: stop writing the descriptor set copy once all pipelines bind through heaps. |
-| 7 | Not started. |
+| 6 — Bindless, step A | Done (heap regions and mappings in Phase 4, descriptor set removed in heap mode afterwards). |
+| 7 — Hardening and documentation | Not started. **Next step.** |
 
 ### Measured so far (NVIDIA TITAN RTX, driver 617.42)
 
@@ -55,10 +55,7 @@ This section is the starting point for picking the work up again. The rest of th
 
 Not started, roughly in priority order:
 
-1. **Make the binding model device-wide again (D1). Next step.**
-   - Remove the per-program choice (`RootShaderObjectLayoutImpl::shouldUseDescriptorHeap`) and the recorder's rebinding of the heaps after descriptor set binds (`m_descriptorHeapsBound`). Both only existed so that pipeline types could move to heaps one at a time.
-   - Stop writing the bindless descriptors to the descriptor set in heap mode, and do not create it (rest of Phase 6).
-   - Do not create descriptor set layouts in heap mode.
+1. **Phase 7 — hardening and documentation** (section 4): CI job in heap mode, benchmark comparison, `api.md`, a public query of the binding model.
 2. **Ray tracing pipeline binaries fail in heap mode.** Creating a heap-mode ray tracing pipeline from pipeline binaries (the persistent pipeline cache) returns `VK_ERROR_INITIALIZATION_FAILED` on NVIDIA 617.42, without a validation error. The same flags at load and capture time do not help. Descriptor set mode and heap-mode compute and render pipelines work. Heap-mode ray tracing pipelines therefore bypass the cache, and `pipeline-cache-ray-tracing*` skip with `-vk-descriptor-heap`. Not reported to NVIDIA yet; needs a standalone repro (the spike could be extended).
 3. **Heap-mode binding of descriptor-heavy programs is about 5% slower** than descriptor sets (see the measurements). A likely cause is the per-descriptor lookup of the cached bytes in `BufferImpl::getHeapDescriptor` (a map keyed by type, format and range), where the descriptor set writer only stores the buffer handle. Not profiled yet.
 4. **Run the spike on other drivers:** RADV and ANV (Q2: shared slot stride with their descriptor sizes; Q5c/d: acceleration structures), and AMD Windows if available. Also re-run the Phase 1 benchmarks there.
@@ -405,7 +402,7 @@ The final writer makes binding about 5% faster than the unchanged code. That is 
 
 **Status:** done, with these changes from the plan:
 
-- **The binding model is chosen per program, not per device.** Binding data is built when a command is encoded, but pipelines can be compiled later (deferred compilation), so the model must be known from the program alone. `RootShaderObjectLayoutImpl::shouldUseDescriptorHeap()` picks heaps for programs whose entry points are all compute, on devices with heaps; render and ray tracing programs keep descriptor sets until Phase 5.
+- **The binding model was chosen per program, not per device** (until Phase 6, see its status). Binding data is built when a command is encoded, but pipelines can be compiled later (deferred compilation), so the model must be known from the program alone. `RootShaderObjectLayoutImpl::shouldUseDescriptorHeap()` picks heaps for programs whose entry points are all compute, on devices with heaps; render and ray tracing programs keep descriptor sets until Phase 5.
 - **Both models in one command buffer.** Binding heaps invalidates bound descriptor sets and vice versa, and push data and push constants invalidate each other (proposal, section 3.3). The recorder binds the heaps on the first heap-mode bind and again after any descriptor set or push constant bind (`CommandRecorder::m_descriptorHeapsBound`). Changing bind points already rebinds all state. `vulkan-descriptor-heap-mixed-binding-models` covers compute, draw, compute in one command buffer; without the rebind it fails with `VUID-vkCmdDispatch-None-11308`.
 - **Bindless (mapping part of step A) moved here from Phase 6.** Slang reserves the bindless set (`getBindlessSpaceIndex()`) in every program, also in programs without descriptor handles, so bindless programs cannot be told apart at layout time and kept on descriptor sets.
   - `BindlessDescriptorSet` keeps allocating the handles. On heap devices it also allocates persistent heap regions, one per binding of the bindless set, and writes each descriptor both to the descriptor set and to the region at the handle's index (programs that still use descriptor sets need the set).
@@ -444,6 +441,13 @@ The final writer makes binding about 5% faster than the unchanged code. That is 
 
 - `BindlessHeapRegion` and the mapping of `__slang_resource_heap` via `getBindlessSpaceIndex()` (D7).
 - Exit: `test-bindless*` pass in heap mode.
+
+**Status:** done. The heap regions and mappings were added in Phase 4 (see its status). Once all pipeline types bound through heaps, the binding model became device-wide again, as designed in D1:
+
+- Root layouts on heap devices always use the heap lowering; the per-program choice is gone. Object layouts create either descriptor set layouts or heap table layouts, not both. The descriptor set limit (`kMaxDescriptorSets`) is no longer checked for root layouts in heap mode.
+- The recorder binds the heaps once at command buffer begin, and again after an `ExecuteCallback` command, since the callback may change descriptor state. The rebinding after descriptor set binds is gone.
+- In heap mode, `BindlessDescriptorSet` creates no descriptor pool, layout or set and writes the descriptors only to the heap regions.
+- **Results:** full suite on all devices and the Vulkan suite with `-vk-descriptor-heap` pass in Release; the Vulkan suite passes in Debug (validation layer) with and without `-vk-descriptor-heap`.
 
 ### Phase 7 — Hardening and documentation (S)
 

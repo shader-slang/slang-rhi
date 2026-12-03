@@ -56,6 +56,17 @@ Result BindlessDescriptorSet::initialize()
     m_firstTextureHandle = m_desc.bufferCount;
     m_firstAccelerationStructureHandle = m_desc.bufferCount + m_desc.textureCount;
 
+    m_bufferAllocator.capacity = m_desc.bufferCount;
+    m_textureAllocator.capacity = m_desc.textureCount;
+    m_samplerAllocator.capacity = m_desc.samplerCount;
+    m_combinedTextureSamplerAllocator.capacity = m_desc.combinedTextureSamplerCount;
+    m_accelerationStructureAllocator.capacity = m_desc.accelerationStructureCount;
+
+    // Devices that bind through descriptor heaps keep the bindless descriptors in heap regions
+    // instead of a descriptor set.
+    if (m_device->m_descriptorHeapManager)
+        return initHeapRegions();
+
     // Create descriptor pool
     {
         VkDescriptorPoolCreateInfo createInfo = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -159,21 +170,12 @@ Result BindlessDescriptorSet::initialize()
         );
     }
 
-    m_bufferAllocator.capacity = m_desc.bufferCount;
-    m_textureAllocator.capacity = m_desc.textureCount;
-    m_samplerAllocator.capacity = m_desc.samplerCount;
-    m_combinedTextureSamplerAllocator.capacity = m_desc.combinedTextureSamplerCount;
-    m_accelerationStructureAllocator.capacity = m_desc.accelerationStructureCount;
-
-    return initHeapRegions();
+    return SLANG_OK;
 }
 
 Result BindlessDescriptorSet::initHeapRegions()
 {
     DescriptorHeapManager* heapManager = m_device->m_descriptorHeapManager;
-    if (!heapManager)
-        return SLANG_OK;
-
     DescriptorHeap* resourceHeap = heapManager->getResourceHeap();
     DescriptorHeap* samplerHeap = heapManager->getSamplerHeap();
     auto allocate = [&](DescriptorHeap* heap, uint32_t count, DescriptorHeap::Allocation& outAllocation)
@@ -332,13 +334,15 @@ Result BindlessDescriptorSet::allocBufferHandle(
     {
         write.descriptorType = access == DescriptorHandleAccess::Read ? VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER
                                                                       : VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
-        bufferView = bufferImpl->getView(format, range);
+        if (m_descriptorSet)
+            bufferView = bufferImpl->getView(format, range);
         write.pTexelBufferView = &bufferView;
     }
 
     const auto& api = m_device->m_api;
-    api.vkUpdateDescriptorSets(api.m_device, 1, &write, 0, nullptr);
-    if (hasHeapRegions())
+    if (m_descriptorSet)
+        api.vkUpdateDescriptorSets(api.m_device, 1, &write, 0, nullptr);
+    else
         writeHeapResource(m_heapResources, slot, bufferImpl->getHeapDescriptor(write.descriptorType, format, range));
 
     outHandle->value = slot;
@@ -384,8 +388,9 @@ Result BindlessDescriptorSet::allocTextureHandle(
     write.pImageInfo = &imageInfo;
 
     const auto& api = m_device->m_api;
-    api.vkUpdateDescriptorSets(api.m_device, 1, &write, 0, nullptr);
-    if (hasHeapRegions())
+    if (m_descriptorSet)
+        api.vkUpdateDescriptorSets(api.m_device, 1, &write, 0, nullptr);
+    else
         writeHeapResource(
             m_heapResources,
             m_firstTextureHandle + slot,
@@ -417,8 +422,9 @@ Result BindlessDescriptorSet::allocSamplerHandle(ISampler* sampler, DescriptorHa
     write.pImageInfo = &imageInfo;
 
     const auto& api = m_device->m_api;
-    api.vkUpdateDescriptorSets(api.m_device, 1, &write, 0, nullptr);
-    if (hasHeapRegions())
+    if (m_descriptorSet)
+        api.vkUpdateDescriptorSets(api.m_device, 1, &write, 0, nullptr);
+    else
         writeHeapSampler(m_heapSamplers, slot, samplerImpl->getHeapDescriptor());
 
     outHandle->type = DescriptorHandleType::Sampler;
@@ -453,8 +459,9 @@ Result BindlessDescriptorSet::allocCombinedTextureSamplerHandle(
     write.pImageInfo = &imageInfo;
 
     const auto& api = m_device->m_api;
-    api.vkUpdateDescriptorSets(api.m_device, 1, &write, 0, nullptr);
-    if (hasHeapRegions())
+    if (m_descriptorSet)
+        api.vkUpdateDescriptorSets(api.m_device, 1, &write, 0, nullptr);
+    else
     {
         writeHeapResource(
             m_heapCombinedResources,
@@ -495,8 +502,9 @@ Result BindlessDescriptorSet::allocAccelerationStructureHandle(
     write.pNext = &writeAS;
 
     const auto& api = m_device->m_api;
-    api.vkUpdateDescriptorSets(api.m_device, 1, &write, 0, nullptr);
-    if (hasHeapRegions())
+    if (m_descriptorSet)
+        api.vkUpdateDescriptorSets(api.m_device, 1, &write, 0, nullptr);
+    else
         writeHeapResource(m_heapResources, m_firstAccelerationStructureHandle + slot, asImpl->getHeapDescriptor());
 
     outHandle->type = DescriptorHandleType::AccelerationStructure;

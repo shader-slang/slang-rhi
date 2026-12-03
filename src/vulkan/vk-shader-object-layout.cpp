@@ -643,14 +643,14 @@ Result ShaderObjectLayoutImpl::_init(const Builder* builder)
     m_containerType = builder->m_containerType;
 
     // Everything above is independent of how descriptors are bound. What follows
-    // lowers the descriptor sets for binding through descriptor sets and, on devices
-    // with descriptor heaps, through heaps. Both are needed there, because programs
-    // that cannot use heaps yet (see RootShaderObjectLayoutImpl::shouldUseDescriptorHeap)
-    // still bind through descriptor sets.
-    SLANG_RETURN_ON_FAIL(createDescriptorSetLayouts());
+    // lowers the descriptor sets for the device's binding model: descriptor heap
+    // tables on devices with descriptor heaps, descriptor set layouts otherwise.
     if (device->m_descriptorHeapManager)
+    {
         createHeapTableLayouts();
-    return SLANG_OK;
+        return SLANG_OK;
+    }
+    return createDescriptorSetLayouts();
 }
 
 void ShaderObjectLayoutImpl::createHeapTableLayouts()
@@ -836,23 +836,11 @@ Result RootShaderObjectLayoutImpl::_init(Builder* builder)
     //
     SLANG_RETURN_ON_FAIL(addAllDescriptorSets());
 
-    m_useDescriptorHeap = shouldUseDescriptorHeap();
+    // The binding model is chosen per device (see docs/vulkan-descriptor-heap.md, D1).
+    m_useDescriptorHeap = m_device->m_descriptorHeapManager != nullptr;
     if (m_useDescriptorHeap)
         return createHeapLowering();
     return createPipelineLayout();
-}
-
-bool RootShaderObjectLayoutImpl::shouldUseDescriptorHeap() const
-{
-    if (!m_device->m_descriptorHeapManager)
-        return false;
-
-    // Programs of all pipeline types bind through heaps. Programs without entry points are
-    // never bound to a pipeline.
-    if (m_entryPoints.empty())
-        return false;
-
-    return true;
 }
 
 Result RootShaderObjectLayoutImpl::createPipelineLayout()
@@ -1040,7 +1028,7 @@ Result RootShaderObjectLayoutImpl::createHeapLowering()
     // bindless set after all other sets; it gets no bindless mapping, since mappings must not
     // overlap.
     SlangInt bindlessSet = m_programLayout->getBindlessSpaceIndex();
-    if (bindlessSet >= 0 && m_device->m_bindlessDescriptorSet && m_device->m_bindlessDescriptorSet->hasHeapRegions())
+    if (bindlessSet >= 0 && m_device->m_bindlessDescriptorSet)
     {
         bool setInUse = size_t(bindlessSet) < m_descriptorSets.size() && m_descriptorSets[bindlessSet];
         if (!setInUse)
@@ -1172,7 +1160,8 @@ Result RootShaderObjectLayoutImpl::addChildPushConstantRangesRec(ShaderObjectLay
 
 Result RootShaderObjectLayoutImpl::Builder::build(RootShaderObjectLayoutImpl** outLayout)
 {
-    if (m_program->getSpecializationParamCount() == 0)
+    // Descriptor heaps have no limit on the number of sets (each set is a pair of tables).
+    if (m_program->getSpecializationParamCount() == 0 && !m_device->m_descriptorHeapManager)
     {
         size_t totalDescriptorSetCount = m_syntheticResources
                                              ? m_explicitDescriptorSets.size()

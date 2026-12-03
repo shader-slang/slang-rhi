@@ -177,6 +177,7 @@ public:
     {
         std::vector<VkDescriptorSetLayoutBinding> vkBindings;
         int32_t space = -1;
+        /// Only on devices that bind through descriptor sets.
         VkDescriptorSetLayout descriptorSetLayout = VK_NULL_HANDLE;
 
         // Descriptor heap lowering of this set (only on devices with descriptor heaps, see
@@ -533,8 +534,8 @@ public:
     }
 
 
-    /// True if this program binds through descriptor heaps (see docs/vulkan-descriptor-heap.md).
-    /// Otherwise it binds through descriptor sets and `m_pipelineLayout`.
+    /// True if the device binds through descriptor heaps (see docs/vulkan-descriptor-heap.md).
+    /// Otherwise programs bind through descriptor sets and `m_pipelineLayout`.
     bool usesDescriptorHeap() const { return m_useDescriptorHeap; }
 
     /// Mapping info to chain into each shader stage of a pipeline created with
@@ -551,9 +552,6 @@ public:
 
 protected:
     Result _init(Builder* builder);
-
-    /// Decide whether this program binds through descriptor heaps.
-    bool shouldUseDescriptorHeap() const;
 
     /// Collect the descriptor set layouts of this object and its sub-objects and
     /// create the `VkPipelineLayout`.

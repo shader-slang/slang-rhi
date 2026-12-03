@@ -60,11 +60,6 @@ public:
 
     BindingDataImpl* m_bindingData = nullptr;
 
-    /// True while the device's descriptor heaps are bound. Binding descriptor sets (or push
-    /// constants) invalidates bound heaps and vice versa, so programs that bind through
-    /// descriptor sets reset this and the next program that uses heaps binds them again.
-    bool m_descriptorHeapsBound = false;
-
     uint64_t m_rayGenTableAddr = 0;
     VkStridedDeviceAddressRegionKHR m_raygenSBT;
     VkStridedDeviceAddressRegionKHR m_missSBT;
@@ -130,6 +125,9 @@ public:
 
     void setBindings(BindingDataImpl* bindingData, VkPipelineBindPoint bindPoint);
 
+    /// Bind the device's descriptor heaps, if it uses them.
+    void bindDescriptorHeaps();
+
     void requireBindingStates(BindingDataImpl* bindingData);
     void requireBufferState(BufferImpl* buffer, ResourceState state);
     void requireTextureState(TextureImpl* texture, SubresourceRange subresourceRange, ResourceState state);
@@ -158,6 +156,8 @@ Result CommandRecorder::record(CommandBufferImpl* commandBuffer)
     VkCommandBufferBeginInfo beginInfo = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     SLANG_VK_RETURN_ON_FAIL_REPORT(m_api.vkBeginCommandBuffer(m_cmdBuffer, &beginInfo), m_device);
+
+    bindDescriptorHeaps();
 
     CommandList& commandList = commandBuffer->m_commandList;
 
@@ -1735,22 +1735,26 @@ void CommandRecorder::cmdExecuteCallback(const commands::ExecuteCallback& cmd)
     m_computeStateValid = false;
     m_rayTracingStateValid = false;
     m_bindingData = nullptr;
-    m_descriptorHeapsBound = false;
+
+    // The callback may have bound other descriptor heaps or descriptor sets.
+    bindDescriptorHeaps();
+}
+
+void CommandRecorder::bindDescriptorHeaps()
+{
+    // The heaps are bound once per command buffer and kept bound, since rebinding may be
+    // expensive (Q8 in docs/vulkan-descriptor-heap.md).
+    if (DescriptorHeapManager* heapManager = m_device->m_descriptorHeapManager)
+    {
+        m_api.vkCmdBindResourceHeapEXT(m_cmdBuffer, &heapManager->getResourceHeap()->getBindInfo());
+        m_api.vkCmdBindSamplerHeapEXT(m_cmdBuffer, &heapManager->getSamplerHeap()->getBindInfo());
+    }
 }
 
 void CommandRecorder::setBindings(BindingDataImpl* bindingData, VkPipelineBindPoint bindPoint)
 {
     if (bindingData->useDescriptorHeap)
     {
-        // Bind the heaps once and keep them bound (rebinding may be expensive, see Q8 in
-        // docs/vulkan-descriptor-heap.md) unless descriptor sets were bound in between.
-        if (!m_descriptorHeapsBound)
-        {
-            DescriptorHeapManager* heapManager = m_device->m_descriptorHeapManager;
-            m_api.vkCmdBindResourceHeapEXT(m_cmdBuffer, &heapManager->getResourceHeap()->getBindInfo());
-            m_api.vkCmdBindSamplerHeapEXT(m_cmdBuffer, &heapManager->getSamplerHeap()->getBindInfo());
-            m_descriptorHeapsBound = true;
-        }
         // Push data is pushed after every pipeline bind, since the specification does not
         // say whether it survives one (Q4).
         if (bindingData->pushDataSize)
@@ -1763,9 +1767,6 @@ void CommandRecorder::setBindings(BindingDataImpl* bindingData, VkPipelineBindPo
         }
         return;
     }
-
-    if (bindingData->pushConstantCount || bindingData->descriptorSetCount)
-        m_descriptorHeapsBound = false;
 
     // Set push constants.
     for (uint32_t i = 0; i < bindingData->pushConstantCount; ++i)
@@ -2374,7 +2375,7 @@ Result CommandEncoderImpl::getBindingData(RootShaderObject* rootObject, BindingD
     SLANG_RETURN_ON_FAIL(rootObject->getSpecializedLayout(specializedLayout));
     RootShaderObjectLayoutImpl* rootLayout = checked_cast<RootShaderObjectLayoutImpl*>(specializedLayout);
 
-    // The binding model is chosen per program (see RootShaderObjectLayoutImpl::shouldUseDescriptorHeap).
+    // The binding model is chosen per device (see docs/vulkan-descriptor-heap.md, D1).
     auto bind = [&](auto& builder)
     {
         builder.m_device = getDevice<DeviceImpl>();

@@ -28,9 +28,6 @@ public:
     Result allocAccelerationStructureHandle(IAccelerationStructure* accelerationStructure, DescriptorHandle* outHandle);
     Result freeHandle(const DescriptorHandle& handle);
 
-    /// True if the bindless descriptors are also kept in the descriptor heaps.
-    bool hasHeapRegions() const { return m_heapResources.isValid() || m_heapSamplers.isValid(); }
-
     /// Append the mappings of the bindless descriptor set `set` onto the heap regions, for
     /// programs that bind through descriptor heaps (see docs/vulkan-descriptor-heap.md, D7).
     void addHeapMappings(uint32_t set, std::vector<VkDescriptorSetAndBindingMappingEXT>& outMappings) const;
@@ -85,11 +82,9 @@ public:
     SlotAllocator m_combinedTextureSamplerAllocator;
     SlotAllocator m_accelerationStructureAllocator;
 
-    // Descriptor heap regions (only on devices with descriptor heaps). Each binding of the
-    // bindless set has a persistent region, indexed like the binding's array, so a handle
-    // addresses the same descriptor with descriptor sets and with heaps (D7, step A).
-    // Descriptors are written to both the descriptor set and the regions, because programs
-    // that cannot bind through heaps yet still use the descriptor set.
+    // Descriptor heap regions (only on devices with descriptor heaps, which have no descriptor
+    // set). Each binding of the bindless set has a persistent region, indexed like the binding's
+    // array, so handles have the same values with descriptor sets and with heaps (D7, step A).
     DescriptorHeap::Allocation m_heapResources;         // binding 2, resource heap
     DescriptorHeap::Allocation m_heapCombinedResources; // binding 1 (images), resource heap
     DescriptorHeap::Allocation m_heapCombinedSamplers;  // binding 1 (samplers), sampler heap
