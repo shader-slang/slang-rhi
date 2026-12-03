@@ -4,6 +4,12 @@
 
 namespace rhi {
 
+/// Sub-object ranges with these binding types hold the element objects of a structured buffer.
+static bool isStructuredBufferBindingType(slang::BindingType bindingType)
+{
+    return bindingType == slang::BindingType::RawBuffer || bindingType == slang::BindingType::MutableRawBuffer;
+}
+
 // ----------------------------------------------------------------------------
 // Block allocators
 // ----------------------------------------------------------------------------
@@ -137,8 +143,41 @@ Result ShaderObject::getObject(const ShaderOffset& offset, IShaderObject** outOb
     if (offset.bindingRangeIndex >= m_layout->getBindingRangeCount())
         return SLANG_E_INVALID_ARG;
     const auto& bindingRange = m_layout->getBindingRange(offset.bindingRangeIndex);
+    uint32_t objectIndex = bindingRange.subObjectIndex + offset.bindingArrayIndex;
+    if (objectIndex >= m_objects.size())
+        return SLANG_E_INVALID_ARG;
 
-    returnComPtrCopy(outObject, m_objects[bindingRange.subObjectIndex + offset.bindingArrayIndex]);
+    // Sub-objects for structured buffer ranges are only created when requested (see `init`).
+    if (!m_objects[objectIndex] && isStructuredBufferBindingType(bindingRange.bindingType))
+    {
+        for (uint32_t subObjectRangeIndex = 0; subObjectRangeIndex < m_layout->getSubObjectRangeCount();
+             ++subObjectRangeIndex)
+        {
+            if (m_layout->getSubObjectRange(subObjectRangeIndex).bindingRangeIndex != offset.bindingRangeIndex)
+                continue;
+            ShaderObjectLayout* subObjectLayout = m_layout->getSubObjectRangeLayout(subObjectRangeIndex);
+            if (!subObjectLayout)
+                break;
+            RefPtr<ShaderObject> subObject;
+            SLANG_RETURN_ON_FAIL(
+                ShaderObject::create(m_device, subObjectLayout, subObject.writeRef(), m_shaderProgram, m_slangOwner)
+            );
+            if (m_finalized)
+                SLANG_RETURN_ON_FAIL(subObject->finalize());
+            m_objects[objectIndex] = subObject;
+            break;
+        }
+    }
+
+    // The slot can be empty, e.g. an existential field that has not been set, or a structured
+    // buffer for which the layout has no sub-object range.
+    if (!m_objects[objectIndex])
+    {
+        *outObject = nullptr;
+        return SLANG_OK;
+    }
+
+    returnComPtrCopy(outObject, m_objects[objectIndex]);
     return SLANG_OK;
 }
 
@@ -552,12 +591,21 @@ Result ShaderObject::init(ShaderObjectLayout* layout, ShaderProgram* program, sl
         //
         if (!subObjectLayout)
             continue;
+
+        const auto& bindingRange = layout->getBindingRange(subObjectRange.bindingRangeIndex);
+
+        // Sub-objects of structured buffer ranges are only needed when the application
+        // builds the buffer contents through `getObject()`, which creates them on demand.
+        // Binding never uses them, and creating one per element on every root object
+        // (i.e. on every `bindPipeline`) is expensive.
+        //
+        if (isStructuredBufferBindingType(bindingRange.bindingType))
+            continue;
+
         //
         // Otherwise, we will allocate a sub-object to fill
         // in each entry in this range, based on the layout
         // information we already have.
-
-        const auto& bindingRange = layout->getBindingRange(subObjectRange.bindingRangeIndex);
         for (uint32_t i = 0; i < bindingRange.count; ++i)
         {
             RefPtr<ShaderObject> subObject;
@@ -601,7 +649,10 @@ Result ShaderObject::collectSpecializationArgs(ExtendedShaderObjectTypeList& arg
             uint32_t objectIndex = bindingRange.subObjectIndex + subObjectIndexInRange;
             auto subObject = m_objects[objectIndex];
 
-            if (!subObject)
+            // Structured buffer sub-objects are created on demand, so a missing one can still
+            // have user-provided specialization arguments.
+            bool isStructuredBuffer = isStructuredBufferBindingType(bindingRange.bindingType);
+            if (!subObject && !isStructuredBuffer)
                 continue;
 
             if (objectIndex < m_userProvidedSpecializationArgs.size() && m_userProvidedSpecializationArgs[objectIndex])
@@ -609,6 +660,11 @@ Result ShaderObject::collectSpecializationArgs(ExtendedShaderObjectTypeList& arg
                 args.addRange(*m_userProvidedSpecializationArgs[objectIndex]);
                 continue;
             }
+
+            // An uncreated structured buffer sub-object contributes no type arguments,
+            // the same as an empty one.
+            if (!subObject)
+                continue;
 
             switch (bindingRange.bindingType)
             {
