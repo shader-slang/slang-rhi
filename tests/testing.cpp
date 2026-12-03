@@ -251,6 +251,11 @@ private:
 
 static DebugCallback sDebugCallback;
 
+IDebugCallback* getTestingDebugCallback()
+{
+    return &sDebugCallback;
+}
+
 void diagnoseIfNeeded(slang::IBlob* diagnosticsBlob)
 {
     if (diagnosticsBlob != nullptr)
