@@ -559,11 +559,8 @@ Result ShaderObject::init(ShaderObjectLayout* layout, ShaderProgram* program, sl
         uniformSize = layout->getUniformBufferSize();
     }
 
-    if (uniformSize)
-    {
-        m_data.resize(uniformSize);
-        ::memset(m_data.data(), 0, uniformSize);
-    }
+    // Note: resize() zero-initializes the data.
+    m_data.resize(uniformSize);
 
     m_slots.resize(layout->getSlotCount());
 
