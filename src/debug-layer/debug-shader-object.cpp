@@ -108,6 +108,13 @@ Result DebugShaderObject::getObject(const ShaderOffset& offset, IShaderObject** 
     ComPtr<IShaderObject> innerObject;
     SLANG_RETURN_ON_FAIL(baseObject->getObject(offset, innerObject.writeRef()));
 
+    // Pass an empty slot through instead of wrapping a null object.
+    if (!innerObject)
+    {
+        *outObject = nullptr;
+        return SLANG_OK;
+    }
+
     RefPtr<DebugShaderObject> debugShaderObject;
     auto it = m_objects.find(ShaderOffsetKey{offset});
     if (it != m_objects.end())
