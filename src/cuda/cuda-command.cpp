@@ -1444,7 +1444,7 @@ Result CommandEncoderImpl::init()
 /// Track resources for CUDA backend, skipping device-local buffers.
 /// Device-local buffers rely on CUDA stream FIFO ordering for safe reuse.
 /// We still track textures, upload/readback buffers, and other resources.
-static void trackResourcesForCUDA(ShaderObject* shaderObject, std::set<InternalRefPtr<RefObject>>& resources)
+static void trackResourcesForCUDA(ShaderObject* shaderObject, TrackedObjectSet& resources)
 {
     // Track slot resources, but skip device-local buffers
     for (const auto& slot : shaderObject->m_slots)
@@ -1462,12 +1462,12 @@ static void trackResourcesForCUDA(ShaderObject* shaderObject, std::set<InternalR
                     continue; // Skip tracking - CUDA stream ordering provides safety
                 }
             }
-            resources.insert(slot.resource);
+            trackObject(resources, slot.resource);
         }
         if (slot.resource2)
         {
             // resource2 is typically a sampler or counter buffer, always track
-            resources.insert(slot.resource2);
+            trackObject(resources, slot.resource2);
         }
     }
 
@@ -1481,7 +1481,7 @@ static void trackResourcesForCUDA(ShaderObject* shaderObject, std::set<InternalR
     }
 }
 
-static void trackResourcesForCUDARoot(RootShaderObject* rootObject, std::set<InternalRefPtr<RefObject>>& resources)
+static void trackResourcesForCUDARoot(RootShaderObject* rootObject, TrackedObjectSet& resources)
 {
     trackResourcesForCUDA(rootObject, resources);
     for (const auto& entryPoint : rootObject->m_entryPoints)

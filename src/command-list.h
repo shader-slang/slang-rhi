@@ -433,7 +433,7 @@ public:
 
     CommandList(
         ArenaAllocator& allocator,
-        std::set<InternalRefPtr<RefObject>>& trackedObjects,
+        TrackedObjectSet& trackedObjects,
         std::vector<ExecuteCallbackObjectRetainer>& trackedExecuteCallbackObjects
     );
 
@@ -498,13 +498,7 @@ public:
         return *reinterpret_cast<const T*>(command->data);
     }
 
-    void retainResource(RefObject* resource)
-    {
-        if (resource)
-        {
-            m_trackedObjects.insert(resource);
-        }
-    }
+    void retainResource(RefObject* resource) { trackObject(m_trackedObjects, resource); }
 
     template<typename To, typename From>
     void retainResource(From* resource)
@@ -527,7 +521,7 @@ public:
 
 private:
     ArenaAllocator& m_allocator;
-    std::set<InternalRefPtr<RefObject>>& m_trackedObjects;
+    TrackedObjectSet& m_trackedObjects;
     std::vector<ExecuteCallbackObjectRetainer>& m_trackedExecuteCallbackObjects;
     CommandSlot* m_commandSlots = nullptr;
     CommandSlot* m_lastCommandSlot = nullptr;

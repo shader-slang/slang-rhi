@@ -5,7 +5,7 @@ namespace rhi {
 
 CommandList::CommandList(
     ArenaAllocator& allocator,
-    std::set<InternalRefPtr<RefObject>>& trackedObjects,
+    TrackedObjectSet& trackedObjects,
     std::vector<ExecuteCallbackObjectRetainer>& trackedExecuteCallbackObjects
 )
     : m_allocator(allocator)

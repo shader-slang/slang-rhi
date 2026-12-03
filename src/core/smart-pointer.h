@@ -5,6 +5,8 @@
 #include "assert.h"
 
 #include <atomic>
+#include <functional>
+#include <set>
 #include <type_traits>
 
 #define SLANG_RHI_ENABLE_REF_OBJECT_TRACKING 0
@@ -416,5 +418,26 @@ using RefPtr = RefPtrBase<T, ExternalOwnership>;
 
 template<typename T>
 using InternalRefPtr = RefPtrBase<T, InternalOwnership>;
+
+/// Orders tracked objects by address. Transparent, so lookups by raw pointer do not need to
+/// create (and release) a temporary reference.
+struct TrackedObjectLess
+{
+    using is_transparent = void;
+    bool operator()(const RefObject* a, const RefObject* b) const { return std::less<const RefObject*>()(a, b); }
+};
+
+/// Set of objects kept alive by a command buffer.
+using TrackedObjectSet = std::set<InternalRefPtr<RefObject>, TrackedObjectLess>;
+
+/// Add `object` to `set` (if non-null). Only takes a reference if the object is not tracked yet.
+inline void trackObject(TrackedObjectSet& set, RefObject* object)
+{
+    if (!object)
+        return;
+    auto it = set.lower_bound(object);
+    if (it == set.end() || it->get() != object)
+        set.emplace_hint(it, object);
+}
 
 } // namespace rhi
