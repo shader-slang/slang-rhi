@@ -1,6 +1,6 @@
 # Vulkan descriptor heap support — design and implementation plan
 
-Status: **in progress.** Phases 0–6 are done: a device with descriptor heaps enabled binds all programs through the heaps, including bindless handles. Phase 7 (CI, benchmarks, documentation) is left. See section 0.
+Status: **implemented (experimental, opt-in).** Phases 0–7 are done: a device with descriptor heaps enabled binds all programs through the heaps, including bindless handles, and reports `Feature::DescriptorHeap`. User documentation is in [api.md](api.md#vulkan-descriptor-heaps). Open items are listed in section 0.
 
 This document plans opt-in support for `VK_EXT_descriptor_heap` in the Vulkan backend. The existing descriptor set path remains the default and is kept fully functional.
 
@@ -26,6 +26,10 @@ This section is the starting point for picking the work up again. The rest of th
 | Vulkan: cache descriptor heap descriptors on resources (heap plan Phase 3) | Descriptor bytes cached on buffers, texture views, samplers and acceleration structures. |
 | Update the descriptor heap plan's current state after the branch rename | This section, commits listed by subject. |
 | Vulkan: bind compute programs through descriptor heaps (heap plan Phase 4) | Heap lowering of layouts, `DescriptorHeapWriter`, push data, heap pipelines for compute, bindless heap regions, new tests. |
+| Vulkan: bind render programs through descriptor heaps (heap plan Phase 5) | Heap render pipelines, `vulkan-descriptor-heap-compute-and-render`. |
+| Vulkan: bind ray tracing programs through descriptor heaps (heap plan Phase 5) | Heap ray tracing pipelines; they bypass the pipeline cache. |
+| Vulkan: make the descriptor heap binding model device-wide (heap plan Phase 6) | Per-program choice removed; no descriptor sets or set layouts in heap mode. |
+| Vulkan: add Feature::DescriptorHeap, heap-mode CI step and docs (heap plan Phase 7) | `Feature::DescriptorHeap`, CI step, benchmarks, `api.md`. |
 
 - **The commits split into two kinds:**
   - The plan, the Phase 1–4 commits and the updates of this section belong to the heap work.
@@ -42,7 +46,7 @@ This section is the starting point for picking the work up again. The rest of th
 | 4 — Compute in heap mode | Done, including the mapping part of bindless step A (see the Phase 4 status in section 4). |
 | 5 — Graphics and ray tracing | Done. Ray tracing pipelines in heap mode bypass the pipeline cache (driver issue, see open items). |
 | 6 — Bindless, step A | Done (heap regions and mappings in Phase 4, descriptor set removed in heap mode afterwards). |
-| 7 — Hardening and documentation | Not started. **Next step.** |
+| 7 — Hardening and documentation | Done: `Feature::DescriptorHeap`, CI step, benchmarks, `api.md` (see the Phase 7 status in section 4). |
 
 ### Measured so far (NVIDIA TITAN RTX, driver 617.42)
 
@@ -50,14 +54,15 @@ This section is the starting point for picking the work up again. The rest of th
 - **The shared-code fixes were the larger CPU wins.** `benchmark-command-descriptors` (10 submits of 1,000 dispatches, 65 descriptors each) went from about 275 ms to about 106 ms on Vulkan. Each step was measured with alternating runs against the commit before it; runs on different days are not directly comparable.
 - **The resource-state change cut about 600 MB of peak committed memory** on the 20,000-bind benchmarks.
 - **Heap mode vs descriptor sets (Phase 4, compute):** `benchmark-command` 48 vs 51 ms (−6%), `benchmark-command-descriptors` 115 vs 109 ms (+5%); medians of 7 alternating runs, Release.
+- **Heap mode vs descriptor sets (Phase 7, device-wide heap mode):** `benchmark-command` 52 vs 56 ms (−7%), `benchmark-command-descriptors` 121 vs 117 ms (+3%); medians of 9 alternating runs, Release, same executable with and without `-vk-descriptor-heap`.
 
 ### Open items
 
 Not started, roughly in priority order:
 
-1. **Phase 7 — hardening and documentation** (section 4): CI job in heap mode, benchmark comparison, `api.md`, a public query of the binding model.
+1. **Check the CI step on the runners.** The new heap-mode step fails if a runner's NVIDIA driver does not support `VK_EXT_descriptor_heap`; the runners' driver versions are not known yet.
 2. **Ray tracing pipeline binaries fail in heap mode.** Creating a heap-mode ray tracing pipeline from pipeline binaries (the persistent pipeline cache) returns `VK_ERROR_INITIALIZATION_FAILED` on NVIDIA 617.42, without a validation error. The same flags at load and capture time do not help. Descriptor set mode and heap-mode compute and render pipelines work. Heap-mode ray tracing pipelines therefore bypass the cache, and `pipeline-cache-ray-tracing*` skip with `-vk-descriptor-heap`. Not reported to NVIDIA yet; needs a standalone repro (the spike could be extended).
-3. **Heap-mode binding of descriptor-heavy programs is about 5% slower** than descriptor sets (see the measurements). A likely cause is the per-descriptor lookup of the cached bytes in `BufferImpl::getHeapDescriptor` (a map keyed by type, format and range), where the descriptor set writer only stores the buffer handle. Not profiled yet.
+3. **Heap-mode binding of descriptor-heavy programs is 3–5% slower** than descriptor sets (see the measurements). A likely cause is the per-descriptor lookup of the cached bytes in `BufferImpl::getHeapDescriptor` (a map keyed by type, format and range), where the descriptor set writer only stores the buffer handle. Not profiled yet.
 4. **Run the spike on other drivers:** RADV and ANV (Q2: shared slot stride with their descriptor sizes; Q5c/d: acceleration structures), and AMD Windows if available. Also re-run the Phase 1 benchmarks there.
 5. **Acceleration structures with direct heap indexing are blocked** (section 7.1):
    - A comment with the Phase 0 data for shader-slang/slang#10671 was drafted but **not posted**.
@@ -156,7 +161,7 @@ struct VulkanDeviceExtendedDesc
 ```
 
 - If the extension is requested but unsupported, the device falls back to descriptor sets and logs a warning.
-- The model in use is queryable (exact API decided in Phase 2; for example a field in device info or native handles) so applications and tests can check it.
+- The model in use is queryable so applications and tests can check it: devices that bind through heaps report `Feature::DescriptorHeap` (added in Phase 7).
 - `DeviceImpl` stores `m_bindingModel` and creates only that model's infrastructure:
   - descriptor set mode: `DescriptorSetAllocator`s and the bindless `VkDescriptorSet`;
   - heap mode: a `DescriptorHeapManager`.
@@ -454,6 +459,13 @@ The final writer makes binding about 5% faster than the unchanged code. That is 
 - CI job running the Vulkan tests in heap mode on at least one runner with a supporting driver.
 - Benchmark comparison between the two modes.
 - Update [api.md](api.md) and turn this document into the reference description of the feature.
+
+**Status:** done, with these changes from the plan:
+
+- **Query:** devices that bind through descriptor heaps report `Feature::DescriptorHeap` (`"descriptor-heap"`). D3D12 does not report it, although it always binds through heaps: the feature tells which binding model a Vulkan device chose, not a capability other backends share. The test runner and the heap tests use it instead of `vk::DeviceImpl::m_descriptorHeapEnabled`, and `pipeline-cache-ray-tracing*` skip when the device reports it (instead of checking the command line option).
+- **CI:** a step on the self-hosted NVIDIA runners (Windows and Linux, Debug and Release) runs the Vulkan tests with `-vk-descriptor-heap`. To save time it excludes tests that bind no shader parameters (copies, clears, uploads, queries, fences, memory heaps, shader cache, device lifetime, texture creation and layout, texture views, sharing, surfaces, benchmarks): 221 of 411 Vulkan tests, 35 s instead of 93 s in Release on a TITAN RTX (44 s in Debug with the validation layer). The exclusion list is in [ci.yml](../.github/workflows/ci.yml); new binding tests are included by default. The lavapipe and GitHub-hosted runners do not run it.
+- **Benchmarks:** see "Measured so far" in section 0. Heap mode is faster for the 4-descriptor benchmark and slightly slower for the 65-descriptor benchmark (open item).
+- **Documentation:** [api.md](api.md#vulkan-descriptor-heaps) describes the option, the query, the heap sizes and the limitations for users. This document stays the design and implementation record instead of being rewritten as a reference.
 
 ### Follow-ups (separate decisions)
 

@@ -1976,6 +1976,8 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     addFeature(Feature::TimestampQuery);
     addFeature(Feature::ResourceHeaps);
     addFeature(Feature::ResourceAliasing);
+    if (m_descriptorHeapEnabled)
+        addFeature(Feature::DescriptorHeap);
     for (auto feature : availableFeatures)
     {
         addFeature(feature);

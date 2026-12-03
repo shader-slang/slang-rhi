@@ -151,6 +151,16 @@ jobs:
         run: ./slang-rhi-tests -tc="ray-tracing*.cuda" -check-devices -require-devices=cuda -optix-version=80100
         working-directory: build/${{matrix.config}}
 
+      # Vulkan tests that bind shader parameters, run with VK_EXT_descriptor_heap (fails if the
+      # driver does not support it). Tests that do not bind (copies, clears, uploads, queries,
+      # memory heaps, shader cache, device lifetime, texture creation) are excluded to save time.
+      - name: Unit Tests (Vulkan descriptor heap)
+        if: contains(matrix.flags, 'unit-test') && contains(matrix.required_devices, 'vulkan') && runner.environment == 'self-hosted'
+        run: >-
+          ./slang-rhi-tests -tc="*.vulkan" -check-devices -require-devices=vulkan -vk-descriptor-heap
+          -tce="cmd-copy*,cmd-clear*,cmd-upload*,cmd-query*,shader-cache*,device-lifetime*,resource-heap*,heap-*,staging-heap*,fence-*,texture-create*,texture-layout*,texture-allocation*,texture-view*,buffer-shared*,texture-shared*,transient-buffer*,acceleration-structure-creation*,surface-*,benchmark-*"
+        working-directory: build/${{matrix.config}}
+
       - name: Coverage Report
         id: coverage
         if: contains(matrix.flags, 'coverage')

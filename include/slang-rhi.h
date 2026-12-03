@@ -198,7 +198,8 @@ enum class DeviceType
     x(ArgumentBufferTier2,                      "argument-buffer-tier-2"                        ) \
     x(ResidencySet,                             "residency-set"                                 ) \
     /* CUDA specific features */                                                                  \
-    x(AtomicBfloat16,                           "atomic-bfloat16"                               )
+    x(AtomicBfloat16,                           "atomic-bfloat16"                               ) \
+    x(DescriptorHeap,                           "descriptor-heap"                               )
 // clang-format on
 
 #define SLANG_RHI_FEATURE_X(e, _) e,
@@ -4595,9 +4596,10 @@ struct VulkanDeviceExtendedDesc
     uint32_t deviceExtensionCount = 0;
     const char* const* deviceExtensions = nullptr;
 
-    /// Use VK_EXT_descriptor_heap for resource binding (experimental, work in progress).
+    /// Use VK_EXT_descriptor_heap for resource binding (experimental).
     /// If the extension is not supported, the device falls back to descriptor sets and logs a
-    /// warning. Not supported with existing device handles (DeviceDesc::existingDeviceHandles).
+    /// warning. The device reports Feature::DescriptorHeap if it binds through descriptor heaps.
+    /// Not supported with existing device handles (DeviceDesc::existingDeviceHandles).
     bool enableDescriptorHeap = false;
     /// Number of descriptor slots in the resource descriptor heap (0 selects a default of 1M,
     /// like the D3D12 shader-visible heap). Clamped to the device limit. The heap holds the

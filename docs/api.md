@@ -352,3 +352,33 @@ callable). `maxDirectCallableDepthFromTraversal` separately budgets direct calls
 intersection/any-hit and defaults to zero. These limits are independent of
 `maxRecursion`, which controls nested ray tracing. Other backends ignore this extension.
 The pipeline copies these options, including when compilation is deferred.
+
+## Vulkan descriptor heaps
+
+Vulkan devices can bind shader parameters through `VK_EXT_descriptor_heap` instead of
+descriptor sets. This is experimental and off by default. Enable it with
+`VulkanDeviceExtendedDesc::enableDescriptorHeap` chained to `DeviceDesc::next`. If the
+extension is not supported, the device falls back to descriptor sets and logs a warning.
+A device that binds through descriptor heaps reports `Feature::DescriptorHeap`
+(`"descriptor-heap"`); other devices, including D3D12, do not report it.
+
+The binding model applies to the whole device and needs no changes to programs, shader
+objects or pipelines. The device allocates one resource heap and one sampler heap:
+
+- `descriptorHeapResourceSlotCount` (default 1M slots, like the D3D12 shader-visible heap)
+  holds the bindless descriptors and the descriptor tables of all command buffers in
+  flight. Descriptors of finished command buffers are released at the next submit or
+  `waitOnHost`.
+- `descriptorHeapSamplerSlotCount` sets the sampler heap size.
+- Both are clamped to the device limits.
+
+Limitations:
+
+- Not supported with existing device handles (`DeviceDesc::existingDeviceHandles`).
+- Ray tracing pipelines bypass the pipeline cache (`DeviceDesc::persistentPipelineCache`),
+  because creating them from pipeline binaries fails on current NVIDIA drivers.
+- Command buffers bind the heaps when recording starts. A native callback
+  (`ICommandEncoder::executeCallback`) that binds descriptor sets or other heaps
+  invalidates them; the heaps are bound again after the callback returns.
+
+See [vulkan-descriptor-heap.md](vulkan-descriptor-heap.md) for the design.

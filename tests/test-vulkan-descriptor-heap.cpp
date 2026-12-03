@@ -61,7 +61,7 @@ GPU_TEST_CASE("vulkan-descriptor-heap-device", Vulkan | DontCreateDevice)
     // Without the option, the device does not use descriptor heaps.
     {
         ComPtr<IDevice> plainDevice = createVulkanDevice(ctx, false);
-        CHECK(!getVulkanDevice(plainDevice)->m_descriptorHeapEnabled);
+        CHECK(!plainDevice->hasFeature(Feature::DescriptorHeap));
         CHECK(getVulkanDevice(plainDevice)->m_descriptorHeapManager == nullptr);
     }
 
@@ -74,7 +74,7 @@ GPU_TEST_CASE("vulkan-descriptor-heap-device", Vulkan | DontCreateDevice)
     const uint32_t kDeviceSamplerSlots = 2048;
     ComPtr<IDevice> heapDevice = createVulkanDevice(ctx, true, kDeviceResourceSlots, kDeviceSamplerSlots);
     vk::DeviceImpl* vkDevice = getVulkanDevice(heapDevice);
-    if (!vkDevice->m_descriptorHeapEnabled)
+    if (!heapDevice->hasFeature(Feature::DescriptorHeap))
         SKIP("VK_EXT_descriptor_heap is not available");
 
     REQUIRE(vkDevice->m_descriptorHeapManager != nullptr);
@@ -205,7 +205,7 @@ GPU_TEST_CASE("vulkan-descriptor-heap-default-sizes", Vulkan | DontCreateDevice)
 {
     ComPtr<IDevice> heapDevice = createVulkanDevice(ctx, true);
     vk::DeviceImpl* vkDevice = getVulkanDevice(heapDevice);
-    if (!vkDevice->m_descriptorHeapEnabled)
+    if (!heapDevice->hasFeature(Feature::DescriptorHeap))
         SKIP("VK_EXT_descriptor_heap is not available");
 
     const auto& props = vkDevice->m_api.m_descriptorHeapProperties;
@@ -295,7 +295,7 @@ GPU_TEST_CASE("vulkan-descriptor-heap-descriptor-cache", Vulkan | DontCreateDevi
 
     ComPtr<IDevice> heapDevice = createVulkanDevice(ctx, true);
     vk::DeviceImpl* vkDevice = getVulkanDevice(heapDevice);
-    if (!vkDevice->m_descriptorHeapEnabled)
+    if (!heapDevice->hasFeature(Feature::DescriptorHeap))
         SKIP("VK_EXT_descriptor_heap is not available");
     vk::DescriptorHeapManager* heapManager = vkDevice->m_descriptorHeapManager;
     const uint32_t resourceSlotSize = heapManager->getResourceHeap()->getSlotSize();
@@ -523,7 +523,7 @@ static std::vector<uint32_t> readUintBuffer(IDevice* heapDevice, IBuffer* buffer
 GPU_TEST_CASE("vulkan-descriptor-heap-binding", Vulkan | DontCreateDevice)
 {
     ComPtr<IDevice> heapDevice = createVulkanDevice(ctx, true);
-    if (!getVulkanDevice(heapDevice)->m_descriptorHeapEnabled)
+    if (!heapDevice->hasFeature(Feature::DescriptorHeap))
         SKIP("VK_EXT_descriptor_heap is not available");
 
     const char* source = R"(
@@ -633,7 +633,7 @@ GPU_TEST_CASE("vulkan-descriptor-heap-push-data-overflow", Vulkan | DontCreateDe
 {
     ComPtr<IDevice> heapDevice = createVulkanDevice(ctx, true);
     vk::DeviceImpl* vkDevice = getVulkanDevice(heapDevice);
-    if (!vkDevice->m_descriptorHeapEnabled)
+    if (!heapDevice->hasFeature(Feature::DescriptorHeap))
         SKIP("VK_EXT_descriptor_heap is not available");
 
     // Five tables (the global set and four parameter blocks) need 20 bytes of table indices;
@@ -715,7 +715,7 @@ GPU_TEST_CASE("vulkan-descriptor-heap-push-data-overflow", Vulkan | DontCreateDe
 GPU_TEST_CASE("vulkan-descriptor-heap-compute-and-render", Vulkan | DontCreateDevice)
 {
     ComPtr<IDevice> heapDevice = createVulkanDevice(ctx, true);
-    if (!getVulkanDevice(heapDevice)->m_descriptorHeapEnabled)
+    if (!heapDevice->hasFeature(Feature::DescriptorHeap))
         SKIP("VK_EXT_descriptor_heap is not available");
 
     const char* computeSource = R"(
