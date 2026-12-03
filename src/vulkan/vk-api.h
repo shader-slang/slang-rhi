@@ -91,6 +91,7 @@ protected:
     x(vkGetPhysicalDeviceCooperativeVectorPropertiesNV) \
     x(vkGetPhysicalDeviceCalibrateableTimeDomainsKHR) \
     x(vkGetPhysicalDeviceCalibrateableTimeDomainsEXT) \
+    x(vkGetPhysicalDeviceDescriptorSizeEXT) \
     /* */
 
 #define VK_API_INSTANCE_PROCS(x) \
@@ -323,6 +324,11 @@ protected:
     x(vkCmdSetCheckpointNV) \
     x(vkGetCalibratedTimestampsKHR) \
     x(vkGetCalibratedTimestampsEXT) \
+    x(vkWriteSamplerDescriptorsEXT) \
+    x(vkWriteResourceDescriptorsEXT) \
+    x(vkCmdBindSamplerHeapEXT) \
+    x(vkCmdBindResourceHeapEXT) \
+    x(vkCmdPushDataEXT) \
     /* */
 
 #define VK_API_ALL_GLOBAL_PROCS(x) \
@@ -592,6 +598,16 @@ struct VulkanExtendedFeatures
     VkPhysicalDeviceShaderConstantDataFeaturesKHR shaderConstantDataFeatures = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CONSTANT_DATA_FEATURES_KHR
     };
+
+    // Descriptor heap features (VK_EXT_descriptor_heap). Only enabled when requested through
+    // VulkanDeviceExtendedDesc::enableDescriptorHeap.
+    VkPhysicalDeviceDescriptorHeapFeaturesEXT descriptorHeapFeatures = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_FEATURES_EXT
+    };
+    // Maintenance 5 features. Required by descriptor heaps (pipeline create flags 2).
+    VkPhysicalDeviceMaintenance5FeaturesKHR maintenance5Features = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR
+    };
 };
 
 struct VulkanApi
@@ -638,6 +654,10 @@ struct VulkanApi
 
     VkPhysicalDeviceProperties m_deviceProperties;
     VkPhysicalDeviceRayTracingPipelinePropertiesKHR m_rayTracingPipelineProperties;
+    /// Only valid if the device enabled descriptor heaps (DeviceImpl::m_descriptorHeapManager).
+    VkPhysicalDeviceDescriptorHeapPropertiesEXT m_descriptorHeapProperties = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT
+    };
     VkPhysicalDeviceAccelerationStructurePropertiesKHR m_accelerationStructureProperties = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR
     };

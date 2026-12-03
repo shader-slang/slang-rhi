@@ -1,6 +1,10 @@
 #include "testing.h"
 #include "shader-cache.h"
 #include "core/platform.h"
+#include "device.h"
+#if SLANG_RHI_ENABLE_VULKAN
+#include "vulkan/vk-device.h"
+#endif
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -788,6 +792,17 @@ ComPtr<IDevice> createTestingDevice(
         deviceDesc.next = &extDesc;
     }
 
+    // Descriptor heaps are not supported with existing device handles.
+    const bool useVkDescriptorHeap =
+        deviceType == DeviceType::Vulkan && options().vkDescriptorHeap && !deviceDesc.existingDeviceHandles.handles[2];
+    VulkanDeviceExtendedDesc vkExtDesc = {};
+    if (useVkDescriptorHeap)
+    {
+        vkExtDesc.enableDescriptorHeap = true;
+        vkExtDesc.next = deviceDesc.next;
+        deviceDesc.next = &vkExtDesc;
+    }
+
 #if SLANG_RHI_DEBUG
     // We do not set the DebugLayerOptions here since this is done
     // higher up in the call-tree before creating devices.
@@ -796,6 +811,16 @@ ComPtr<IDevice> createTestingDevice(
 #endif
 
     REQUIRE_CALL(getRHI()->createDevice(deviceDesc, device.writeRef()));
+
+#if SLANG_RHI_ENABLE_VULKAN
+    // With -vk-descriptor-heap, do not silently test descriptor sets if heaps are not available.
+    if (useVkDescriptorHeap)
+    {
+        auto vkDevice = checked_cast<vk::DeviceImpl*>(getUnderlyingDevice(device));
+        if (!vkDevice->m_descriptorHeapEnabled)
+            FAIL("-vk-descriptor-heap was given, but descriptor heaps are not available on this device");
+    }
+#endif
 
     if (requireSpecificD3D12ShaderModel)
     {

@@ -32,6 +32,8 @@ struct Options
     std::array<int, kDeviceTypeCount + 1> deviceAdapterIndex;
     uint32_t d3d12ShaderModel = 0;
     bool d3d12DisableNVAPI = false;
+    /// Create Vulkan devices with VulkanDeviceExtendedDesc::enableDescriptorHeap.
+    bool vkDescriptorHeap = false;
     int optixVersion = 0;
 
     Options()

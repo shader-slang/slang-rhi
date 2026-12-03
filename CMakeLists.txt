@@ -921,6 +921,7 @@ if(SLANG_RHI_ENABLE_VULKAN)
         src/vulkan/vk-buffer.cpp
         src/vulkan/vk-command.cpp
         src/vulkan/vk-descriptor-allocator.cpp
+        src/vulkan/vk-descriptor-heap.cpp
         src/vulkan/vk-descriptor-set-writer.cpp
         src/vulkan/vk-device-queue.cpp
         src/vulkan/vk-device.cpp
@@ -1182,6 +1183,7 @@ if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
         tests/test-texture-view.cpp
         tests/test-timer.cpp
         tests/test-uint16-structured-buffer.cpp
+        tests/test-vulkan-descriptor-heap.cpp
         tests/test-wgpu-pipeline-creation.cpp
         tests/memory-report.cpp
         tests/testing.cpp

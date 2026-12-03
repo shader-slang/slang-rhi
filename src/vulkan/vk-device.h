@@ -2,6 +2,7 @@
 
 #include "vk-base.h"
 #include "vk-bindless-descriptor-set.h"
+#include "vk-descriptor-heap.h"
 #include "vk-memory-allocator.h"
 
 #include <string>
@@ -294,6 +295,13 @@ public:
 
     DescriptorSetAllocator descriptorSetAllocator;
     RefPtr<BindlessDescriptorSet> m_bindlessDescriptorSet;
+
+    /// True if VK_EXT_descriptor_heap was requested (VulkanDeviceExtendedDesc::enableDescriptorHeap)
+    /// and enabled on the device.
+    bool m_descriptorHeapEnabled = false;
+    /// Descriptor heaps (only if m_descriptorHeapEnabled).
+    /// Note: binding does not use them yet, see docs/vulkan-descriptor-heap.md (Phase 4).
+    RefPtr<DescriptorHeapManager> m_descriptorHeapManager;
 
     VkSampler m_defaultSampler;
 

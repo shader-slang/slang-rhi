@@ -4594,6 +4594,19 @@ struct VulkanDeviceExtendedDesc
     const char* const* instanceExtensions = nullptr;
     uint32_t deviceExtensionCount = 0;
     const char* const* deviceExtensions = nullptr;
+
+    /// Use VK_EXT_descriptor_heap for resource binding (experimental, work in progress).
+    /// If the extension is not supported, the device falls back to descriptor sets and logs a
+    /// warning. Not supported with existing device handles (DeviceDesc::existingDeviceHandles).
+    /// Note: the device currently enables the extension and sets up its descriptor heaps, but
+    /// resources are still bound through descriptor sets.
+    bool enableDescriptorHeap = false;
+    /// Number of descriptor slots in the resource descriptor heap (0 selects a default).
+    /// Clamped to the device limit.
+    uint32_t descriptorHeapResourceSlotCount = 0;
+    /// Number of descriptor slots in the sampler descriptor heap (0 selects a default).
+    /// Clamped to the device limit.
+    uint32_t descriptorHeapSamplerSlotCount = 0;
 };
 
 } // namespace rhi

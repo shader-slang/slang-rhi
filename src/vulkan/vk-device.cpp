@@ -177,6 +177,8 @@ DeviceImpl::~DeviceImpl()
     }
     m_deviceQueue.destroy();
     m_bindlessDescriptorSet.setNull();
+    // After the queue shutdown released the command buffers and their heap arenas.
+    m_descriptorHeapManager.setNull();
 
     descriptorSetAllocator.close();
 
@@ -723,6 +725,16 @@ Result DeviceImpl::initVulkanDevice(
         EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.shaderAbortFeatures);
         EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.faultFeatures);
         EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.shaderConstantDataFeatures);
+        if (extensionNames.count(VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME))
+        {
+            EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.descriptorHeapFeatures);
+        }
+        // On Vulkan 1.4 devices, maintenance5 is read from vulkan14Features instead (see below).
+        if (extensionNames.count(VK_KHR_MAINTENANCE_5_EXTENSION_NAME) &&
+            VK_MAKE_VERSION(majorVersion, minorVersion, 0) < VK_API_VERSION_1_4)
+        {
+            EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.maintenance5Features);
+        }
 
         if (VK_MAKE_VERSION(majorVersion, minorVersion, 0) >= VK_API_VERSION_1_2)
         {
@@ -740,6 +752,11 @@ Result DeviceImpl::initVulkanDevice(
         }
 
         m_api.vkGetPhysicalDeviceFeatures2(m_api.m_physicalDevice, &deviceFeatures2);
+
+        if (VK_MAKE_VERSION(majorVersion, minorVersion, 0) >= VK_API_VERSION_1_4)
+        {
+            extendedFeatures.maintenance5Features.maintenance5 = extendedFeatures.vulkan14Features.maintenance5;
+        }
 
         if (deviceFeatures2.features.shaderResourceMinLod)
         {
@@ -1381,6 +1398,57 @@ Result DeviceImpl::initVulkanDevice(
         );
 
 #undef SIMPLE_EXTENSION_FEATURE
+
+        // Descriptor heaps are opt-in (VulkanDeviceExtendedDesc::enableDescriptorHeap).
+        // They need maintenance5 (pipeline create flags 2) and buffer device addresses.
+        if (extendedDesc && extendedDesc->enableDescriptorHeap)
+        {
+            const char* unavailableReason = nullptr;
+            if (desc.existingDeviceHandles.handles[2])
+                unavailableReason = "not supported with existing device handles";
+            else if (!extensionNames.count(VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME) ||
+                     !extendedFeatures.descriptorHeapFeatures.descriptorHeap)
+                unavailableReason = "VK_EXT_descriptor_heap is not supported";
+            else if (!extendedFeatures.vulkan12Features.bufferDeviceAddress)
+                unavailableReason = "bufferDeviceAddress is not supported";
+            else if (!extensionNames.count(VK_KHR_MAINTENANCE_5_EXTENSION_NAME) ||
+                     !extendedFeatures.maintenance5Features.maintenance5)
+                unavailableReason = "VK_KHR_maintenance5 is not supported";
+
+            if (unavailableReason)
+            {
+                printWarning(
+                    "Descriptor heaps were requested but are not available (%s). Using descriptor sets.\n",
+                    unavailableReason
+                );
+            }
+            else
+            {
+                // The maintenance5 extension may already be enabled (pipeline binaries).
+                if (std::find_if(
+                        deviceExtensions.begin(),
+                        deviceExtensions.end(),
+                        [](const char* name)
+                        {
+                            return std::strcmp(name, VK_KHR_MAINTENANCE_5_EXTENSION_NAME) == 0;
+                        }
+                    ) == deviceExtensions.end())
+                {
+                    deviceExtensions.push_back(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
+                }
+                extendedFeatures.maintenance5Features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR};
+                extendedFeatures.maintenance5Features.maintenance5 = VK_TRUE;
+                addFeatureExtension(true, extendedFeatures.maintenance5Features);
+
+                extendedFeatures.descriptorHeapFeatures.descriptorHeapCaptureReplay = VK_FALSE;
+                addFeatureExtension(
+                    true,
+                    extendedFeatures.descriptorHeapFeatures,
+                    VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME
+                );
+                m_descriptorHeapEnabled = true;
+            }
+        }
 
         SLANG_RETURN_ON_FAIL(queryCalibratedTimestampSupport(m_api, extensionNames, m_calibratedTimestampSupport));
         if (m_calibratedTimestampSupport.available && !desc.existingDeviceHandles.handles[2])
@@ -2068,6 +2136,33 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
         samplerInfo.minLod = 0.0f;
         samplerInfo.maxLod = 0.0f;
         SLANG_VK_RETURN_ON_FAIL_REPORT(m_api.vkCreateSampler(m_device, &samplerInfo, nullptr, &m_defaultSampler), this);
+    }
+
+    // Create descriptor heaps if VK_EXT_descriptor_heap was enabled.
+    if (m_descriptorHeapEnabled)
+    {
+        VkPhysicalDeviceProperties2 heapProps = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        heapProps.pNext = &m_api.m_descriptorHeapProperties;
+        m_api.m_descriptorHeapProperties.pNext = nullptr;
+        m_api.vkGetPhysicalDeviceProperties2(m_api.m_physicalDevice, &heapProps);
+
+        SLANG_RETURN_ON_FAIL(
+            DescriptorHeapManager::create(
+                this,
+                extendedDesc ? extendedDesc->descriptorHeapResourceSlotCount : 0,
+                extendedDesc ? extendedDesc->descriptorHeapSamplerSlotCount : 0,
+                m_descriptorHeapManager.writeRef()
+            )
+        );
+        DescriptorHeap* resourceHeap = m_descriptorHeapManager->getResourceHeap();
+        DescriptorHeap* samplerHeap = m_descriptorHeapManager->getSamplerHeap();
+        printInfo(
+            "Descriptor heaps enabled: %u resource slots of %u bytes, %u sampler slots of %u bytes.\n",
+            resourceHeap->getSlotCount(),
+            resourceHeap->getSlotSize(),
+            samplerHeap->getSlotCount(),
+            samplerHeap->getSlotSize()
+        );
     }
 
     // Create bindless descriptor set if needed.

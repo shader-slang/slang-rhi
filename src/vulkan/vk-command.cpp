@@ -2415,6 +2415,11 @@ Result CommandBufferImpl::init()
     m_constantBufferArena.initialize(&m_queue->m_constantBufferHeap);
     m_descriptorSetAllocator.init(&device->m_api);
     m_descriptorSetWriter.init(device);
+    if (DescriptorHeapManager* heapManager = device->m_descriptorHeapManager)
+    {
+        m_resourceHeapArena.init(heapManager->getResourceHeap(), DescriptorHeapManager::kResourceArenaChunkSize);
+        m_samplerHeapArena.init(heapManager->getSamplerHeap(), DescriptorHeapManager::kSamplerArenaChunkSize);
+    }
 
     VkCommandPoolCreateInfo createInfo = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     createInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
@@ -2443,6 +2448,8 @@ Result CommandBufferImpl::reset()
     SLANG_VK_RETURN_ON_FAIL_REPORT(device->m_api.vkResetCommandPool(device->m_device, m_commandPool, 0), device);
     m_constantBufferArena.reset();
     m_descriptorSetAllocator.reset();
+    m_resourceHeapArena.reset();
+    m_samplerHeapArena.reset();
     m_bindingCache.reset();
     return CommandBuffer::reset();
 }

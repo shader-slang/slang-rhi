@@ -173,6 +173,11 @@ int main(int argc, const char** argv)
             options.d3d12DisableNVAPI = true;
         }
 
+        if (doctest::detail::parseFlag(argc, argv, "vk-descriptor-heap"))
+        {
+            options.vkDescriptorHeap = true;
+        }
+
         doctest::detail::parseIntOption(
             argc,
             argv,

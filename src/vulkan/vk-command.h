@@ -3,6 +3,7 @@
 #include "vk-base.h"
 #include "vk-shader-object.h"
 #include "vk-descriptor-set-writer.h"
+#include "vk-descriptor-heap.h"
 #include "../transient-buffer-heap.h"
 
 #include "core/ring-queue.h"
@@ -114,6 +115,9 @@ public:
     TransientBufferArena m_constantBufferArena;
     DescriptorSetAllocator m_descriptorSetAllocator;
     DescriptorSetWriter m_descriptorSetWriter;
+    /// Arenas for descriptor tables in the descriptor heaps (only if the device uses descriptor heaps).
+    DescriptorHeapArena m_resourceHeapArena;
+    DescriptorHeapArena m_samplerHeapArena;
     BindingCache m_bindingCache;
     uint64_t m_submissionID = 0;
 

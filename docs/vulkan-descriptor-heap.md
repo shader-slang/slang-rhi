@@ -1,6 +1,6 @@
 # Vulkan descriptor heap support — design and implementation plan
 
-Status: **in progress.** Phases 0 and 1 are done; heap mode itself (Phase 2 onwards) is not started. See section 0.
+Status: **in progress.** Phases 0–2 are done: a device can enable descriptor heaps, but binding still uses descriptor sets (Phase 4). See section 0.
 
 This document plans opt-in support for `VK_EXT_descriptor_heap` in the Vulkan backend. The existing descriptor set path remains the default and is kept fully functional.
 
@@ -31,8 +31,9 @@ This section is the starting point for picking the work up again. The rest of th
 |---|---|
 | 0 — Verification spike | Done on NVIDIA (section 7). Not yet run on RADV, ANV or AMD Windows. |
 | 1 — Refactor, no behaviour change | Done. Builder not yet templated on a writer (deferred to Phase 4). |
-| 2 — Device plumbing | Not started. **Next step.** |
-| 3–7 | Not started. |
+| 2 — Device plumbing | Done (see the Phase 2 status in section 4). Not committed yet. |
+| 3 — Descriptor bytes | Not started. **Next step.** |
+| 4–7 | Not started. |
 
 ### Measured so far (NVIDIA TITAN RTX, driver 617.42)
 
@@ -44,7 +45,7 @@ This section is the starting point for picking the work up again. The rest of th
 
 Not started, roughly in priority order:
 
-1. **Phase 2 — device plumbing** (section 4).
+1. **Phase 3 — descriptor bytes** (section 4), then Phase 4 (compute in heap mode).
 2. **Run the spike on other drivers:** RADV and ANV (Q2: shared slot stride with their descriptor sizes; Q5c/d: acceleration structures), and AMD Windows if available. Also re-run the Phase 1 benchmarks there.
 3. **Acceleration structures with direct heap indexing are blocked** (section 7.1):
    - A comment with the Phase 0 data for shader-slang/slang#10671 was drafted but **not posted**.
@@ -341,6 +342,24 @@ The final writer makes binding about 5% faster than the unchanged code. That is 
 - `DescriptorHeapManager` (new `vk-descriptor-heap.{h,cpp}`): heap buffers, reserved ranges, persistent and transient allocators, per-command-buffer arena lifetime tied to `CommandBufferImpl::reset()`.
 - Test runner option `-vk-descriptor-heap`, following the `-d3d12-shader-model` pattern in [tests/main.cpp](../tests/main.cpp) and [tests/testing.cpp](../tests/testing.cpp). If heap mode was requested but not activated, the runner reports it clearly instead of silently testing descriptor sets.
 - Exit: a device can be created in heap mode; nothing binds yet.
+
+**Status:** done, with these changes from the plan:
+
+- **API:** `VulkanDeviceExtendedDesc` has `enableDescriptorHeap`, `descriptorHeapResourceSlotCount` and `descriptorHeapSamplerSlotCount` (0 = defaults of 256K resource and 4K sampler slots, clamped to the device limits).
+  - If heaps are not available, the device logs a warning and uses descriptor sets.
+  - Existing device handles are not supported.
+- **No public query yet:** the query for the active binding model is deferred to Phase 4, when heap mode changes binding. Internally, `DeviceImpl::m_descriptorHeapEnabled` and `m_descriptorHeapManager` tell.
+- **Enabling:** `VK_EXT_descriptor_heap` is enabled together with `VK_KHR_maintenance5` and its `maintenance5` feature (needed for pipeline create flags 2 in Phase 4). `VK_KHR_extended_flags` is not used. Buffer device addresses are already enabled through the Vulkan 1.2 features. On Vulkan 1.4 devices, maintenance5 support is read from `VkPhysicalDeviceVulkan14Features`. `descriptorHeapCaptureReplay` is not enabled.
+- **Heaps** (`vk-descriptor-heap.{h,cpp}`):
+  - `DescriptorHeap` is a host-visible (`MemoryType::Upload`), persistently mapped buffer with `DESCRIPTOR_HEAP | SHADER_DEVICE_ADDRESS` usage: application slots first, then the reserved range.
+  - Slot size: `max(imageDescriptorSize, bufferDescriptorSize)` for resources (32 bytes on NVIDIA), `samplerDescriptorSize` for samplers.
+  - One thread-safe `OffsetAllocator` per heap serves both persistent ranges (future bindless region) and arena chunks, instead of separate persistent and transient regions; this mirrors D3D12's `GPUDescriptorHeap`.
+  - `OffsetAllocator` rounds requests up to its size classes, so heap sizes that are not a size class cannot be allocated in one piece; the arena chunk sizes (1024 resource and 64 sampler slots) are exact.
+- **Arenas:** `DescriptorHeapArena` is the per-command-buffer linear allocator, like D3D12's `GPUDescriptorArena`, including the clean failure on exhaustion. Each `CommandBufferImpl` has a resource and a sampler arena, reset in `CommandBufferImpl::reset()`; nothing allocates from them until Phase 4.
+- **Test runner:** `-vk-descriptor-heap` enables heaps on all Vulkan test devices (except those created from existing handles) and fails device creation if heaps are not available.
+- **Tests:** `vulkan-descriptor-heap-device` covers heap layout, allocation, exhaustion, the arena, and one `vkWriteResourceDescriptorsEXT` call. `vulkan-descriptor-heap-default-sizes` covers the default sizes (on NVIDIA: 262144 × 32-byte resource slots, 4079 × 32-byte sampler slots).
+- **Results:** full suite on all devices, and the Vulkan suite with `-vk-descriptor-heap`, pass in Release; the Vulkan suite passes in Debug (validation layer) with and without `-vk-descriptor-heap`.
+- **Also fixed:** `src/core/offset-allocator.h` had no `#pragma once`; it is now included twice in one translation unit.
 
 ### Phase 3 — Descriptor bytes (S)
 
