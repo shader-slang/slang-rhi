@@ -14,6 +14,8 @@ namespace rhi::vk {
 class DescriptorSetWriter
 {
 public:
+    using SetHandle = VkDescriptorSet;
+
     void init(DeviceImpl* device) { m_device = device; }
 
     void writeBuffer(

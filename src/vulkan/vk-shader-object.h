@@ -6,20 +6,39 @@
 
 #include "core/short_vector.h"
 
+#include <type_traits>
 #include <vector>
 
 namespace rhi::vk {
 
-struct BindingDataBuilder
+/// Builds the binding data for one bind of a root shader object.
+///
+/// The traversal of the shader object is shared between the two binding models; `Writer`
+/// writes the descriptors: `DescriptorSetWriter` into descriptor sets, `DescriptorHeapWriter`
+/// into descriptor heap tables (see docs/vulkan-descriptor-heap.md, D8).
+template<typename Writer>
+struct BindingDataBuilderT
 {
+    using SetHandle = typename Writer::SetHandle;
+    static constexpr bool kUseDescriptorHeap = std::is_same_v<Writer, DescriptorHeapWriter>;
+
     DeviceImpl* m_device;
     ArenaAllocator* m_allocator;
     BindingCache* m_bindingCache;
     BindingDataImpl* m_bindingData;
     TransientBufferArena* m_constantBufferArena;
-    DescriptorSetAllocator* m_descriptorSetAllocator;
-    DescriptorSetWriter* m_descriptorSetWriter;
+    /// Only used with descriptor sets.
+    DescriptorSetAllocator* m_descriptorSetAllocator = nullptr;
+    Writer* m_writer;
     bool m_useExplicitDescriptorSets = false;
+
+    /// The sets (descriptor sets or heap tables) of this bind, indexed by set number.
+    SetHandle* m_sets = nullptr;
+    uint32_t m_setCount = 0;
+
+    /// Heap mode: the root layout and the table index array of this bind.
+    RootShaderObjectLayoutImpl* m_rootLayout = nullptr;
+    uint32_t* m_tableIndices = nullptr;
 
     // TODO remove
     std::span<const VkPushConstantRange> m_pushConstantRanges;
@@ -87,7 +106,13 @@ struct BindingDataBuilder
         const BindingOffset& inOffset,
         ShaderObjectLayoutImpl* specializedLayout
     );
+
+    /// Heap mode: assemble the push data from the push constants and the table indices.
+    Result writePushData();
 };
+
+using DescriptorSetBindingDataBuilder = BindingDataBuilderT<DescriptorSetWriter>;
+using DescriptorHeapBindingDataBuilder = BindingDataBuilderT<DescriptorHeapWriter>;
 
 struct BindingDataImpl : BindingData
 {
@@ -131,6 +156,13 @@ public:
     VkPushConstantRange* pushConstantRanges;
     void** pushConstantData;
     uint32_t pushConstantCount;
+
+    /// True if the program binds through descriptor heaps. Then `descriptorSetCount` and
+    /// `pushConstantCount` are 0 and everything is in `pushData`: the push constants followed
+    /// by the descriptor table indices (or their address), see docs/vulkan-descriptor-heap.md, D4.
+    bool useDescriptorHeap;
+    void* pushData;
+    uint32_t pushDataSize;
 
     /// Entry point data (for ray tracing SBT).
     EntryPointData* entryPointData;

@@ -178,6 +178,29 @@ public:
         std::vector<VkDescriptorSetLayoutBinding> vkBindings;
         int32_t space = -1;
         VkDescriptorSetLayout descriptorSetLayout = VK_NULL_HANDLE;
+
+        // Descriptor heap lowering of this set (only on devices with descriptor heaps, see
+        // docs/vulkan-descriptor-heap.md, D3). The set becomes a resource table and a sampler
+        // table; each binding occupies consecutive slots in them, in binding order.
+
+        static constexpr uint32_t kNoHeapSlot = ~0u;
+        struct HeapBinding
+        {
+            /// First slot of the binding in the resource table (kNoHeapSlot if none).
+            uint32_t resourceSlot = kNoHeapSlot;
+            /// First slot of the binding in the sampler table (kNoHeapSlot if none).
+            uint32_t samplerSlot = kNoHeapSlot;
+        };
+        /// Indexed by binding number.
+        std::vector<HeapBinding> heapBindings;
+        uint32_t heapResourceSlotCount = 0;
+        uint32_t heapSamplerSlotCount = 0;
+
+        const HeapBinding& getHeapBinding(uint32_t binding) const
+        {
+            SLANG_RHI_ASSERT(binding < heapBindings.size());
+            return heapBindings[binding];
+        }
     };
 
     uint32_t m_slotCount = 0;
@@ -375,6 +398,9 @@ protected:
 
     /// Create the `VkDescriptorSetLayout` for each of this object's own descriptor sets.
     Result createDescriptorSetLayouts();
+
+    /// Compute the descriptor heap table layout of each of this object's own descriptor sets.
+    void createHeapTableLayouts();
 };
 
 class EntryPointLayout : public ShaderObjectLayoutImpl
@@ -463,9 +489,9 @@ public:
         slang::IComponentType* m_program;
         slang::ProgramLayout* m_programLayout;
         SyntheticResourceBindingState* m_syntheticResources = nullptr;
-        // Borrowed child layouts at their absolute set numbers. Null entries
+        // Borrowed child sets at their absolute set numbers. Null entries
         // are filled by root-owned reflected, synthetic, or empty sets.
-        std::vector<VkDescriptorSetLayout> m_descriptorSetLayouts;
+        std::vector<const DescriptorSetInfo*> m_explicitDescriptorSets;
         uint64_t m_globalSpace = 0;
         std::vector<SyntheticBindingLocation> m_syntheticLocations;
         std::vector<EntryPointInfo> m_entryPoints;
@@ -507,12 +533,35 @@ public:
     }
 
 
+    /// True if this program binds through descriptor heaps (see docs/vulkan-descriptor-heap.md).
+    /// Otherwise it binds through descriptor sets and `m_pipelineLayout`.
+    bool usesDescriptorHeap() const { return m_useDescriptorHeap; }
+
+    /// Mapping info to chain into each shader stage of a pipeline created with
+    /// VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT. Only valid if `usesDescriptorHeap()`.
+    VkShaderDescriptorSetAndBindingMappingInfoEXT getHeapMappingInfo() const
+    {
+        VkShaderDescriptorSetAndBindingMappingInfoEXT info = {
+            VK_STRUCTURE_TYPE_SHADER_DESCRIPTOR_SET_AND_BINDING_MAPPING_INFO_EXT
+        };
+        info.mappingCount = uint32_t(m_heapMappings.size());
+        info.pMappings = m_heapMappings.data();
+        return info;
+    }
+
 protected:
     Result _init(Builder* builder);
+
+    /// Decide whether this program binds through descriptor heaps.
+    bool shouldUseDescriptorHeap() const;
 
     /// Collect the descriptor set layouts of this object and its sub-objects and
     /// create the `VkPipelineLayout`.
     Result createPipelineLayout();
+
+    /// Create the push data layout and the descriptor mappings for binding through
+    /// descriptor heaps.
+    Result createHeapLowering();
 
     /// Add all the descriptor sets implied by this root object and sub-objects
     Result addAllDescriptorSets();
@@ -539,10 +588,38 @@ public:
     // Nonzero for synthetic-resource programs that use explicit set numbers.
     uint32_t m_explicitDescriptorSetCount = 0;
     uint64_t m_globalSpace = 0;
+    /// All descriptor sets of the program, indexed by set number (the SPIR-V `DescriptorSet`).
+    /// Synthetic-resource programs can have null entries for sets owned by nobody.
+    std::vector<const DescriptorSetInfo*> m_descriptorSets;
     VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
     static_vector<VkDescriptorSetLayout, kMaxDescriptorSets> m_vkDescriptorSetLayouts;
     std::vector<VkPushConstantRange> m_allPushConstantRanges;
     uint32_t m_totalPushConstantSize = 0;
+
+    // Descriptor heap lowering (only if m_useDescriptorHeap), see docs/vulkan-descriptor-heap.md
+    // (D3, D4). Each set's tables have a base slot index, written per bind into an array of
+    // table indices. That array follows the push constants in push data, or, if it does not
+    // fit, is stored in a transient buffer whose address is in push data.
+
+    static constexpr uint32_t kNoTableIndex = ~0u;
+    struct HeapTableIndices
+    {
+        /// Position of the set's resource table base in the table index array.
+        uint32_t resource = kNoTableIndex;
+        /// Position of the set's sampler table base in the table index array.
+        uint32_t sampler = kNoTableIndex;
+    };
+
+    bool m_useDescriptorHeap = false;
+    /// Indexed by set number.
+    std::vector<HeapTableIndices> m_heapTableIndices;
+    uint32_t m_heapTableIndexCount = 0;
+    /// Push data offset of the table index array, or of its address if `m_heapTableIndicesIndirect`.
+    uint32_t m_heapTableIndexOffset = 0;
+    bool m_heapTableIndicesIndirect = false;
+    /// Total push data size in bytes (push constants and table indices or their address).
+    uint32_t m_pushDataSize = 0;
+    std::vector<VkDescriptorSetAndBindingMappingEXT> m_heapMappings;
 
     DeviceImpl* m_device = nullptr;
 };

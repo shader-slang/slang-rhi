@@ -60,6 +60,11 @@ public:
 
     BindingDataImpl* m_bindingData = nullptr;
 
+    /// True while the device's descriptor heaps are bound. Binding descriptor sets (or push
+    /// constants) invalidates bound heaps and vice versa, so programs that bind through
+    /// descriptor sets reset this and the next program that uses heaps binds them again.
+    bool m_descriptorHeapsBound = false;
+
     uint64_t m_rayGenTableAddr = 0;
     VkStridedDeviceAddressRegionKHR m_raygenSBT;
     VkStridedDeviceAddressRegionKHR m_missSBT;
@@ -1730,10 +1735,38 @@ void CommandRecorder::cmdExecuteCallback(const commands::ExecuteCallback& cmd)
     m_computeStateValid = false;
     m_rayTracingStateValid = false;
     m_bindingData = nullptr;
+    m_descriptorHeapsBound = false;
 }
 
 void CommandRecorder::setBindings(BindingDataImpl* bindingData, VkPipelineBindPoint bindPoint)
 {
+    if (bindingData->useDescriptorHeap)
+    {
+        // Bind the heaps once and keep them bound (rebinding may be expensive, see Q8 in
+        // docs/vulkan-descriptor-heap.md) unless descriptor sets were bound in between.
+        if (!m_descriptorHeapsBound)
+        {
+            DescriptorHeapManager* heapManager = m_device->m_descriptorHeapManager;
+            m_api.vkCmdBindResourceHeapEXT(m_cmdBuffer, &heapManager->getResourceHeap()->getBindInfo());
+            m_api.vkCmdBindSamplerHeapEXT(m_cmdBuffer, &heapManager->getSamplerHeap()->getBindInfo());
+            m_descriptorHeapsBound = true;
+        }
+        // Push data is pushed after every pipeline bind, since the specification does not
+        // say whether it survives one (Q4).
+        if (bindingData->pushDataSize)
+        {
+            VkPushDataInfoEXT pushDataInfo = {VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT};
+            pushDataInfo.offset = 0;
+            pushDataInfo.data.address = bindingData->pushData;
+            pushDataInfo.data.size = bindingData->pushDataSize;
+            m_api.vkCmdPushDataEXT(m_cmdBuffer, &pushDataInfo);
+        }
+        return;
+    }
+
+    if (bindingData->pushConstantCount || bindingData->descriptorSetCount)
+        m_descriptorHeapsBound = false;
+
     // Set push constants.
     for (uint32_t i = 0; i < bindingData->pushConstantCount; ++i)
     {
@@ -2337,20 +2370,29 @@ Result CommandEncoderImpl::init()
 Result CommandEncoderImpl::getBindingData(RootShaderObject* rootObject, BindingData*& outBindingData)
 {
     rootObject->trackResources(m_commandBuffer->m_trackedObjects);
-    BindingDataBuilder builder;
-    builder.m_device = getDevice<DeviceImpl>();
-    builder.m_allocator = &m_commandBuffer->m_allocator;
-    builder.m_bindingCache = &m_commandBuffer->m_bindingCache;
-    builder.m_constantBufferArena = &m_commandBuffer->m_constantBufferArena;
-    builder.m_descriptorSetAllocator = &m_commandBuffer->m_descriptorSetAllocator;
-    builder.m_descriptorSetWriter = &m_commandBuffer->m_descriptorSetWriter;
     ShaderObjectLayout* specializedLayout = nullptr;
     SLANG_RETURN_ON_FAIL(rootObject->getSpecializedLayout(specializedLayout));
-    return builder.bindAsRoot(
-        rootObject,
-        checked_cast<RootShaderObjectLayoutImpl*>(specializedLayout),
-        (BindingDataImpl*&)outBindingData
-    );
+    RootShaderObjectLayoutImpl* rootLayout = checked_cast<RootShaderObjectLayoutImpl*>(specializedLayout);
+
+    // The binding model is chosen per program (see RootShaderObjectLayoutImpl::shouldUseDescriptorHeap).
+    auto bind = [&](auto& builder)
+    {
+        builder.m_device = getDevice<DeviceImpl>();
+        builder.m_allocator = &m_commandBuffer->m_allocator;
+        builder.m_bindingCache = &m_commandBuffer->m_bindingCache;
+        builder.m_constantBufferArena = &m_commandBuffer->m_constantBufferArena;
+        return builder.bindAsRoot(rootObject, rootLayout, (BindingDataImpl*&)outBindingData);
+    };
+    if (rootLayout->usesDescriptorHeap())
+    {
+        DescriptorHeapBindingDataBuilder builder;
+        builder.m_writer = &m_commandBuffer->m_descriptorHeapWriter;
+        return bind(builder);
+    }
+    DescriptorSetBindingDataBuilder builder;
+    builder.m_descriptorSetAllocator = &m_commandBuffer->m_descriptorSetAllocator;
+    builder.m_writer = &m_commandBuffer->m_descriptorSetWriter;
+    return bind(builder);
 }
 
 Result CommandEncoderImpl::finish(const CommandBufferDesc& desc, ICommandBuffer** outCommandBuffer)
@@ -2419,6 +2461,7 @@ Result CommandBufferImpl::init()
     {
         m_resourceHeapArena.init(heapManager->getResourceHeap(), DescriptorHeapManager::kResourceArenaChunkSize);
         m_samplerHeapArena.init(heapManager->getSamplerHeap(), DescriptorHeapManager::kSamplerArenaChunkSize);
+        m_descriptorHeapWriter.init(device, &m_resourceHeapArena, &m_samplerHeapArena);
     }
 
     VkCommandPoolCreateInfo createInfo = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};

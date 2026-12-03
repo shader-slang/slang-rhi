@@ -1,6 +1,6 @@
 # Vulkan descriptor heap support — design and implementation plan
 
-Status: **in progress.** Phases 0–3 are done: a device can enable descriptor heaps and resources cache their descriptor bytes, but binding still uses descriptor sets (Phase 4). See section 0.
+Status: **in progress.** Phases 0–4 are done: on a device with descriptor heaps enabled, compute programs bind through the heaps (including bindless handles); render and ray tracing programs still bind through descriptor sets (Phase 5). See section 0.
 
 This document plans opt-in support for `VK_EXT_descriptor_heap` in the Vulkan backend. The existing descriptor set path remains the default and is kept fully functional.
 
@@ -24,9 +24,11 @@ This section is the starting point for picking the work up again. The rest of th
 | Record the current state of the descriptor heap work in the plan | This "current state" section. |
 | Vulkan: opt-in descriptor heap device setup (heap plan Phase 2) | Opt-in device setup, `DescriptorHeap`, `DescriptorHeapArena`, `-vk-descriptor-heap` test option. |
 | Vulkan: cache descriptor heap descriptors on resources (heap plan Phase 3) | Descriptor bytes cached on buffers, texture views, samplers and acceleration structures. |
+| Update the descriptor heap plan's current state after the branch rename | This section, commits listed by subject. |
+| Vulkan: bind compute programs through descriptor heaps (heap plan Phase 4) | Heap lowering of layouts, `DescriptorHeapWriter`, push data, heap pipelines for compute, bindless heap regions, new tests. |
 
 - **The commits split into two kinds:**
-  - The plan, the Phase 1–3 commits and this section belong to the heap work.
+  - The plan, the Phase 1–4 commits and the updates of this section belong to the heap work.
   - The resource-state, D3D12 descriptor exhaustion, `ShaderCursor` and structured buffer sub-object commits are backend-independent CPU and memory fixes found while measuring Phase 1 (section 4, Phase 1, "Consequences for the plan"). They do not depend on the heap work and could go into `main` as separate pull requests.
 
 ### Phase status
@@ -34,31 +36,35 @@ This section is the starting point for picking the work up again. The rest of th
 | Phase | Status |
 |---|---|
 | 0 — Verification spike | Done on NVIDIA (section 7). Not yet run on RADV, ANV or AMD Windows. |
-| 1 — Refactor, no behaviour change | Done. Builder not yet templated on a writer (deferred to Phase 4). |
+| 1 — Refactor, no behaviour change | Done. The builder was templated on the writer in Phase 4. |
 | 2 — Device plumbing | Done (see the Phase 2 status in section 4). |
 | 3 — Descriptor bytes | Done (see the Phase 3 status in section 4). |
-| 4 — Compute in heap mode | Not started. **Next step.** |
-| 5–7 | Not started. |
+| 4 — Compute in heap mode | Done, including the mapping part of bindless step A (see the Phase 4 status in section 4). |
+| 5 — Graphics and ray tracing | Not started. **Next step.** |
+| 6 — Bindless, step A | Mostly done in Phase 4: heap regions and mappings. Left: stop writing the descriptor set copy once all pipelines bind through heaps. |
+| 7 | Not started. |
 
 ### Measured so far (NVIDIA TITAN RTX, driver 617.42)
 
 - **Heap mode will not save much CPU on this driver.** The descriptor work it replaces is under 10% of a descriptor-heavy dispatch; its value is the simpler binding model, D3D12 alignment and direct heap indexing.
 - **The shared-code fixes were the larger CPU wins.** `benchmark-command-descriptors` (10 submits of 1,000 dispatches, 65 descriptors each) went from about 275 ms to about 106 ms on Vulkan. Each step was measured with alternating runs against the commit before it; runs on different days are not directly comparable.
 - **The resource-state change cut about 600 MB of peak committed memory** on the 20,000-bind benchmarks.
+- **Heap mode vs descriptor sets (Phase 4, compute):** `benchmark-command` 48 vs 51 ms (−6%), `benchmark-command-descriptors` 115 vs 109 ms (+5%); medians of 7 alternating runs, Release.
 
 ### Open items
 
 Not started, roughly in priority order:
 
-1. **Phase 4 — compute in heap mode** (section 4).
-2. **Run the spike on other drivers:** RADV and ANV (Q2: shared slot stride with their descriptor sizes; Q5c/d: acceleration structures), and AMD Windows if available. Also re-run the Phase 1 benchmarks there.
-3. **Acceleration structures with direct heap indexing are blocked** (section 7.1):
+1. **Phase 5 — graphics and ray tracing pipelines in heap mode** (section 4). Then programs of all kinds bind through heaps and the recorder no longer switches between the models.
+2. **Heap-mode binding of descriptor-heavy programs is about 5% slower** than descriptor sets (see the measurements). A likely cause is the per-descriptor lookup of the cached bytes in `BufferImpl::getHeapDescriptor` (a map keyed by type, format and range), where the descriptor set writer only stores the buffer handle. Not profiled yet.
+3. **Run the spike on other drivers:** RADV and ANV (Q2: shared slot stride with their descriptor sizes; Q5c/d: acceleration structures), and AMD Windows if available. Also re-run the Phase 1 benchmarks there.
+4. **Acceleration structures with direct heap indexing are blocked** (section 7.1):
    - A comment with the Phase 0 data for shader-slang/slang#10671 was drafted but **not posted**.
    - The NVIDIA driver failure of the descriptor-typed form is **not reported yet**.
-4. **Matrix rows through `ShaderCursor`** (`cursor["m"][i]`) all get the same uniform offset, because Slang reports a uniform element stride of 0 for matrices. Writing `m[1]` through a cursor overwrites row 0. Pre-existing, not fixed.
-5. **`ShaderObject::finalize()` never sets `m_finalized`**, so `isFinalized()` is always false. Pre-existing, not fixed.
-6. **D3D12 per-submit descriptor limit:** finished command buffers release their shader-visible descriptors only at the next submit or `waitOnHost`, so command buffers recorded in between share the 1M heap (about 15K binds of 66 descriptors). Retiring finished command buffers when the heap runs out would lift it; needs a thread-safety review of queue retirement.
-7. **D3D12 vs Vulkan layout difference:** D3D12 layouts have no sub-object ranges for global structured buffers. So `getObject()` returns null there and polymorphic structured buffers via `getObject()` cannot work on D3D12.
+5. **Matrix rows through `ShaderCursor`** (`cursor["m"][i]`) all get the same uniform offset, because Slang reports a uniform element stride of 0 for matrices. Writing `m[1]` through a cursor overwrites row 0. Pre-existing, not fixed.
+6. **`ShaderObject::finalize()` never sets `m_finalized`**, so `isFinalized()` is always false. Pre-existing, not fixed.
+7. **Per-submit descriptor limit (D3D12 and Vulkan heap mode):** finished command buffers release their descriptors only at the next submit or `waitOnHost`, so command buffers recorded in between share the 1M heap (about 15K binds of 66 descriptors). Retiring finished command buffers when the heap runs out would lift it; needs a thread-safety review of queue retirement.
+8. **D3D12 vs Vulkan layout difference:** D3D12 layouts have no sub-object ranges for global structured buffers. So `getObject()` returns null there and polymorphic structured buffers via `getObject()` cannot work on D3D12.
 
 ### How to reproduce the measurements
 
@@ -169,7 +175,7 @@ struct VulkanDeviceExtendedDesc
 - **Memory:** heap memory is host-visible so descriptor bytes can be `memcpy`'d directly.
   - Prefer device-local + host-visible (ReBAR); otherwise use host-visible system memory.
   - Staging through copies is not planned (see open question Q3).
-- **Sizes:** configurable through `VulkanDeviceExtendedDesc`, with conservative defaults (on the order of 256K resource slots and 4K samplers). Defaults are clamped to `maxResourceHeapSize` / `maxSamplerHeapSize`. These limits can be small: NVIDIA reports 32 MB / 128 KB, which is 1M resource slots at `S = 32` and 4K samplers, minus the reserved ranges.
+- **Sizes:** configurable through `VulkanDeviceExtendedDesc`, with defaults of 1M resource slots (like D3D12; 256K until Phase 4, which was too small for the command buffers in flight in `benchmark-command-descriptors`) and 4K samplers. Defaults are clamped to `maxResourceHeapSize` / `maxSamplerHeapSize`. These limits can be small: NVIDIA reports 32 MB / 128 KB, which is 1M resource slots at `S = 32` and 4K samplers, minus the reserved ranges.
 
 ### D3. Shader mapping: one entry per (set, binding), push-indexed tables
 
@@ -392,6 +398,29 @@ The final writer makes binding about 5% faster than the unchanged code. That is 
 - Constant buffers as heap UBO descriptors (D5, initial form).
 - Synthetic resources in heap mode.
 - Exit: all compute tests pass with `-vk-descriptor-heap`; validation layers clean.
+
+**Status:** done, with these changes from the plan:
+
+- **The binding model is chosen per program, not per device.** Binding data is built when a command is encoded, but pipelines can be compiled later (deferred compilation), so the model must be known from the program alone. `RootShaderObjectLayoutImpl::shouldUseDescriptorHeap()` picks heaps for programs whose entry points are all compute, on devices with heaps; render and ray tracing programs keep descriptor sets until Phase 5.
+- **Both models in one command buffer.** Binding heaps invalidates bound descriptor sets and vice versa, and push data and push constants invalidate each other (proposal, section 3.3). The recorder binds the heaps on the first heap-mode bind and again after any descriptor set or push constant bind (`CommandRecorder::m_descriptorHeapsBound`). Changing bind points already rebinds all state. `vulkan-descriptor-heap-mixed-binding-models` covers compute, draw, compute in one command buffer; without the rebind it fails with `VUID-vkCmdDispatch-None-11308`.
+- **Bindless (mapping part of step A) moved here from Phase 6.** Slang reserves the bindless set (`getBindlessSpaceIndex()`) in every program, also in programs without descriptor handles, so bindless programs cannot be told apart at layout time and kept on descriptor sets.
+  - `BindlessDescriptorSet` keeps allocating the handles. On heap devices it also allocates persistent heap regions, one per binding of the bindless set, and writes each descriptor both to the descriptor set and to the region at the handle's index (programs that still use descriptor sets need the set).
+  - Heap-mode programs map the reserved set's three bindings onto the regions with `HEAP_WITH_CONSTANT_OFFSET`.
+  - The reservation can name a set that shader parameters use (synthetic-resource programs with entry point parameter blocks). Those programs get no bindless mapping, since mappings must not overlap; they cannot use bindless handles with descriptor sets either.
+  - There is no separate `BindlessHeapRegion` class.
+- **Layouts.** Each `DescriptorSetInfo` gets its table layout (slot offsets per binding) on heap devices, for every layout, because object layouts are shared between programs of both models. The root layout collects the `DescriptorSetInfo` of every set number (`m_descriptorSets`, both models; the synthetic-resource builder now records set infos instead of `VkDescriptorSetLayout`s) and, in heap mode, builds the table index positions, the push data layout and the mappings instead of a pipeline layout.
+- **Binding.** `BindingDataBuilderT<Writer>` with `DescriptorSetWriter` or the new `DescriptorHeapWriter` (`vk-descriptor-heap-writer.{h,cpp}`); the model-specific parts are `if constexpr` branches (set allocation, bindless set, final flush and push data). The heap writer copies the bytes cached on resources into the tables; uniform buffer descriptors for transient constant data are written with one `vkWriteResourceDescriptorsEXT` call per bind.
+- **Push data** as in D4: push constants at their offsets, table indices from the next 8-byte boundary. If they do not fit, the indices go into the transient constant buffer and push data holds its address (`HEAP_WITH_INDIRECT_INDEX`).
+- **Pipelines:** compute pipelines in heap mode use `VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT`, no layout and the mapping info chained to the stage.
+- **Default resource heap size** raised from 256K to 1M slots (see D2). `benchmark-command-descriptors` keeps up to about four command buffers of 66K slots in flight and exhausted the smaller heap in Release builds.
+- **No public query of the binding model yet:** it is now per program; deferred to Phase 7 with the documentation.
+- **Tests:**
+  - `vulkan-descriptor-heap-binding`: every kind of binding of a compute program (parameter block with texture, sampler and buffer array, combined image sampler, uniform data of a parameter block and of the global scope, entry point push constants), several binds per command buffer and several command buffers.
+  - `vulkan-descriptor-heap-push-data-overflow`: push constants that leave room only for the indirect address.
+  - `vulkan-descriptor-heap-mixed-binding-models`: see above.
+  - `vulkan-descriptor-heap-device` now checks the allocator and the arena on a separate heap, because the device's heaps hold the bindless regions.
+  - `synthetic-resource-bindings-independent-sets` checks set placement through `m_descriptorSets`, which both models have.
+- **Results:** full suite on all devices and the Vulkan suite with `-vk-descriptor-heap` pass in Release; the Vulkan suite passes in Debug (validation layer) with and without `-vk-descriptor-heap`.
 
 ### Phase 5 — Graphics and ray tracing pipelines (M)
 

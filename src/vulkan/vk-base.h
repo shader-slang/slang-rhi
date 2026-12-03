@@ -38,6 +38,8 @@ class ResourceHeapImpl;
 struct BindingDataImpl;
 struct BindingCache;
 class DescriptorSetWriter;
+class DescriptorHeapWriter;
 class DescriptorHeapManager;
+class DescriptorHeapArena;
 
 } // namespace rhi::vk

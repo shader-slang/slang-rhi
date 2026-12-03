@@ -388,8 +388,9 @@ GPU_TEST_CASE_EX("synthetic-resource-bindings-independent-sets", Vulkan, DebugLa
             uint64_t firstSet = layouts[2]->m_globalSpace + subObject.offset.space;
             for (const auto& set : subObject.layout->getOwnDescriptorSets())
             {
-                REQUIRE_LT(firstSet + set.space, layouts[2]->m_vkDescriptorSetLayouts.size());
-                CHECK_EQ(layouts[2]->m_vkDescriptorSetLayouts[firstSet + set.space], set.descriptorSetLayout);
+                // Set placement is the same with descriptor sets and descriptor heaps.
+                REQUIRE_LT(firstSet + set.space, layouts[2]->m_descriptorSets.size());
+                CHECK_EQ(layouts[2]->m_descriptorSets[firstSet + set.space], &set);
             }
         }
     }

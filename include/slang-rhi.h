@@ -4598,11 +4598,12 @@ struct VulkanDeviceExtendedDesc
     /// Use VK_EXT_descriptor_heap for resource binding (experimental, work in progress).
     /// If the extension is not supported, the device falls back to descriptor sets and logs a
     /// warning. Not supported with existing device handles (DeviceDesc::existingDeviceHandles).
-    /// Note: the device currently enables the extension and sets up its descriptor heaps, but
-    /// resources are still bound through descriptor sets.
+    /// Note: currently only compute programs bind through the descriptor heaps; render and ray
+    /// tracing programs still bind through descriptor sets.
     bool enableDescriptorHeap = false;
-    /// Number of descriptor slots in the resource descriptor heap (0 selects a default).
-    /// Clamped to the device limit.
+    /// Number of descriptor slots in the resource descriptor heap (0 selects a default of 1M,
+    /// like the D3D12 shader-visible heap). Clamped to the device limit. The heap holds the
+    /// bindless descriptors and the descriptor tables of all command buffers in flight.
     uint32_t descriptorHeapResourceSlotCount = 0;
     /// Number of descriptor slots in the sampler descriptor heap (0 selects a default).
     /// Clamped to the device limit.

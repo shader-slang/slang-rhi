@@ -1,6 +1,7 @@
 #include "vk-shader-object-layout.h"
 #include "vk-device.h"
 #include "vk-bindless-descriptor-set.h"
+#include "vk-descriptor-heap.h"
 #include "shader.h"
 #include "synthetic-resource-bindings.h"
 #include "vk-utils.h"
@@ -642,8 +643,47 @@ Result ShaderObjectLayoutImpl::_init(const Builder* builder)
     m_containerType = builder->m_containerType;
 
     // Everything above is independent of how descriptors are bound. What follows
-    // creates the Vulkan objects for binding through descriptor sets.
-    return createDescriptorSetLayouts();
+    // lowers the descriptor sets for binding through descriptor sets and, on devices
+    // with descriptor heaps, through heaps. Both are needed there, because programs
+    // that cannot use heaps yet (see RootShaderObjectLayoutImpl::shouldUseDescriptorHeap)
+    // still bind through descriptor sets.
+    SLANG_RETURN_ON_FAIL(createDescriptorSetLayouts());
+    if (device->m_descriptorHeapManager)
+        createHeapTableLayouts();
+    return SLANG_OK;
+}
+
+void ShaderObjectLayoutImpl::createHeapTableLayouts()
+{
+    for (auto& set : m_descriptorSetInfos)
+    {
+        uint32_t maxBinding = 0;
+        for (const auto& binding : set.vkBindings)
+            maxBinding = max(maxBinding, binding.binding);
+        set.heapBindings.assign(set.vkBindings.empty() ? 0 : maxBinding + 1, {});
+        set.heapResourceSlotCount = 0;
+        set.heapSamplerSlotCount = 0;
+
+        // Slots follow binding order; an array binding takes `descriptorCount` slots.
+        // Samplers live in the sampler heap; combined image samplers take a slot in both.
+        for (const auto& binding : set.vkBindings)
+        {
+            DescriptorSetInfo::HeapBinding& heapBinding = set.heapBindings[binding.binding];
+            const bool hasSampler = binding.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER ||
+                                    binding.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            const bool hasResource = binding.descriptorType != VK_DESCRIPTOR_TYPE_SAMPLER;
+            if (hasResource)
+            {
+                heapBinding.resourceSlot = set.heapResourceSlotCount;
+                set.heapResourceSlotCount += binding.descriptorCount;
+            }
+            if (hasSampler)
+            {
+                heapBinding.samplerSlot = set.heapSamplerSlotCount;
+                set.heapSamplerSlotCount += binding.descriptorCount;
+            }
+        }
+    }
 }
 
 Result ShaderObjectLayoutImpl::createDescriptorSetLayouts()
@@ -762,9 +802,8 @@ Result RootShaderObjectLayoutImpl::_init(Builder* builder)
     SLANG_RETURN_ON_FAIL(Super::_init(builder));
 
     m_globalSpace = builder->m_globalSpace;
-    m_explicitDescriptorSetCount = uint32_t(builder->m_descriptorSetLayouts.size());
-    for (auto layout : builder->m_descriptorSetLayouts)
-        m_vkDescriptorSetLayouts.push_back(layout);
+    m_explicitDescriptorSetCount = uint32_t(builder->m_explicitDescriptorSets.size());
+    m_descriptorSets = builder->m_explicitDescriptorSets;
     m_program = builder->m_program;
     m_programLayout = builder->m_programLayout;
     m_entryPoints = _Move(builder->m_entryPoints);
@@ -792,15 +831,43 @@ Result RootShaderObjectLayoutImpl::_init(Builder* builder)
     //
     SLANG_RETURN_ON_FAIL(addAllPushConstantRanges());
 
+    // We use a recursive walk to collect all the descriptor sets that are
+    // required for the global scope, sub-objects, and entry points.
+    //
+    SLANG_RETURN_ON_FAIL(addAllDescriptorSets());
+
+    m_useDescriptorHeap = shouldUseDescriptorHeap();
+    if (m_useDescriptorHeap)
+        return createHeapLowering();
     return createPipelineLayout();
+}
+
+bool RootShaderObjectLayoutImpl::shouldUseDescriptorHeap() const
+{
+    if (!m_device->m_descriptorHeapManager)
+        return false;
+
+    // Phase 4 of docs/vulkan-descriptor-heap.md: only compute programs bind through heaps so
+    // far. Graphics and ray tracing pipelines are not created in heap mode yet (Phase 5).
+    if (m_entryPoints.empty())
+        return false;
+    for (const auto& entryPoint : m_entryPoints)
+    {
+        if (entryPoint.layout->getShaderStageFlag() != VK_SHADER_STAGE_COMPUTE_BIT)
+            return false;
+    }
+
+    return true;
 }
 
 Result RootShaderObjectLayoutImpl::createPipelineLayout()
 {
-    // We use a recursive walk to collect all the `VkDescriptorSetLayout`s
-    // that are required for the global scope, sub-objects, and entry points.
-    //
-    SLANG_RETURN_ON_FAIL(addAllDescriptorSets());
+    for (const DescriptorSetInfo* set : m_descriptorSets)
+    {
+        if (m_vkDescriptorSetLayouts.size() >= kMaxDescriptorSets)
+            return SLANG_E_INVALID_ARG;
+        m_vkDescriptorSetLayouts.push_back(set ? set->descriptorSetLayout : VK_NULL_HANDLE);
+    }
 
     // Add bindless descriptor set layout if needed.
     // We currently assume that the bindless descriptor set is always the last,
@@ -841,6 +908,153 @@ Result RootShaderObjectLayoutImpl::createPipelineLayout()
     return SLANG_OK;
 }
 
+Result RootShaderObjectLayoutImpl::createHeapLowering()
+{
+    const VkPhysicalDeviceDescriptorHeapPropertiesEXT& props = m_device->m_api.m_descriptorHeapProperties;
+    DescriptorHeapManager* heapManager = m_device->m_descriptorHeapManager;
+    const uint32_t resourceSlotSize = heapManager->getResourceHeap()->getSlotSize();
+    const uint32_t samplerSlotSize = heapManager->getSamplerHeap()->getSlotSize();
+    const uint32_t maxPushDataSize = uint32_t(min<VkDeviceSize>(props.maxPushDataSize, ~0u));
+
+    // Assign each non-empty table a position in the table index array.
+    m_heapTableIndices.assign(m_descriptorSets.size(), {});
+    m_heapTableIndexCount = 0;
+    for (size_t set = 0; set < m_descriptorSets.size(); ++set)
+    {
+        const DescriptorSetInfo* info = m_descriptorSets[set];
+        if (!info)
+            continue;
+        if (info->heapResourceSlotCount)
+            m_heapTableIndices[set].resource = m_heapTableIndexCount++;
+        if (info->heapSamplerSlotCount)
+            m_heapTableIndices[set].sampler = m_heapTableIndexCount++;
+    }
+
+    // Push data layout (D4): the push constants keep their offsets, because Slang fixes them in
+    // the SPIR-V push constant block. The table indices follow, 8-byte aligned. If they do not
+    // fit, they move to a transient buffer and push data holds its address instead.
+    if (m_totalPushConstantSize > maxPushDataSize)
+    {
+        m_device->printError(
+            "Total push constant size (%u) exceeds the maximum push data size (%u).",
+            m_totalPushConstantSize,
+            maxPushDataSize
+        );
+        return SLANG_FAIL;
+    }
+    m_pushDataSize = m_totalPushConstantSize;
+    m_heapTableIndexOffset = 0;
+    m_heapTableIndicesIndirect = false;
+    if (m_heapTableIndexCount)
+    {
+        const uint32_t tableIndexOffset = (m_totalPushConstantSize + 7) & ~7u;
+        if (tableIndexOffset + m_heapTableIndexCount * sizeof(uint32_t) <= maxPushDataSize)
+        {
+            m_heapTableIndexOffset = tableIndexOffset;
+            m_pushDataSize = tableIndexOffset + m_heapTableIndexCount * sizeof(uint32_t);
+        }
+        else if (tableIndexOffset + sizeof(uint64_t) <= maxPushDataSize)
+        {
+            m_heapTableIndexOffset = tableIndexOffset;
+            m_heapTableIndicesIndirect = true;
+            m_pushDataSize = tableIndexOffset + sizeof(uint64_t);
+        }
+        else
+        {
+            m_device->printError(
+                "Push constants (%u bytes) leave no room for descriptor table indices in push data (%u bytes).",
+                m_totalPushConstantSize,
+                maxPushDataSize
+            );
+            return SLANG_FAIL;
+        }
+    }
+
+    // One mapping per (set, binding), see D3. A binding's slot `k` in a table with base index
+    // `b` is at heap offset `(b + slot + k) * slotSize`.
+    m_heapMappings.clear();
+    for (size_t set = 0; set < m_descriptorSets.size(); ++set)
+    {
+        const DescriptorSetInfo* info = m_descriptorSets[set];
+        if (!info)
+            continue;
+        const HeapTableIndices& tables = m_heapTableIndices[set];
+        for (const auto& binding : info->vkBindings)
+        {
+            const DescriptorSetInfo::HeapBinding& heapBinding = info->getHeapBinding(binding.binding);
+
+            // The base fields address the resource heap, or the sampler heap for samplers.
+            // Combined image samplers take their sampler from the sampler table.
+            const bool isSampler = binding.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER;
+            const bool isCombined = binding.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            const uint32_t baseSlot = isSampler ? heapBinding.samplerSlot : heapBinding.resourceSlot;
+            const uint32_t baseTable = isSampler ? tables.sampler : tables.resource;
+            const uint32_t baseStride = isSampler ? samplerSlotSize : resourceSlotSize;
+            SLANG_RHI_ASSERT(baseSlot != DescriptorSetInfo::kNoHeapSlot && baseTable != kNoTableIndex);
+
+            VkDescriptorSetAndBindingMappingEXT mapping = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_AND_BINDING_MAPPING_EXT};
+            mapping.descriptorSet = uint32_t(set);
+            mapping.firstBinding = binding.binding;
+            mapping.bindingCount = 1;
+            mapping.resourceMask = VK_SPIRV_RESOURCE_TYPE_ALL_EXT;
+            if (!m_heapTableIndicesIndirect)
+            {
+                mapping.source = VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_PUSH_INDEX_EXT;
+                VkDescriptorMappingSourcePushIndexEXT& source = mapping.sourceData.pushIndex;
+                source.heapOffset = baseSlot * baseStride;
+                source.pushOffset = m_heapTableIndexOffset + baseTable * sizeof(uint32_t);
+                source.heapIndexStride = baseStride;
+                source.heapArrayStride = baseStride;
+                if (isCombined)
+                {
+                    source.samplerHeapOffset = heapBinding.samplerSlot * samplerSlotSize;
+                    source.samplerPushOffset = m_heapTableIndexOffset + tables.sampler * sizeof(uint32_t);
+                    source.samplerHeapIndexStride = samplerSlotSize;
+                    source.samplerHeapArrayStride = samplerSlotSize;
+                }
+            }
+            else
+            {
+                mapping.source = VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_INDIRECT_INDEX_EXT;
+                VkDescriptorMappingSourceIndirectIndexEXT& source = mapping.sourceData.indirectIndex;
+                source.heapOffset = baseSlot * baseStride;
+                source.pushOffset = m_heapTableIndexOffset;
+                source.addressOffset = baseTable * sizeof(uint32_t);
+                source.heapIndexStride = baseStride;
+                source.heapArrayStride = baseStride;
+                if (isCombined)
+                {
+                    source.samplerHeapOffset = heapBinding.samplerSlot * samplerSlotSize;
+                    source.samplerPushOffset = m_heapTableIndexOffset;
+                    source.samplerAddressOffset = tables.sampler * sizeof(uint32_t);
+                    source.samplerHeapIndexStride = samplerSlotSize;
+                    source.samplerHeapArrayStride = samplerSlotSize;
+                }
+            }
+            m_heapMappings.push_back(mapping);
+        }
+    }
+
+    // Slang reserves a descriptor set for bindless resources (`__slang_resource_heap`) in every
+    // program. Map it onto the bindless heap regions; mappings for bindings a shader does not
+    // use are allowed. See D7, step A.
+    //
+    // The reservation is made before some sets are placed (e.g. entry point parameter blocks
+    // in synthetic-resource programs), so it can name a set that shader parameters use. Such a
+    // program cannot use bindless handles in descriptor set mode either, which binds the
+    // bindless set after all other sets; it gets no bindless mapping, since mappings must not
+    // overlap.
+    SlangInt bindlessSet = m_programLayout->getBindlessSpaceIndex();
+    if (bindlessSet >= 0 && m_device->m_bindlessDescriptorSet && m_device->m_bindlessDescriptorSet->hasHeapRegions())
+    {
+        bool setInUse = size_t(bindlessSet) < m_descriptorSets.size() && m_descriptorSets[bindlessSet];
+        if (!setInUse)
+            m_device->m_bindlessDescriptorSet->addHeapMappings(uint32_t(bindlessSet), m_heapMappings);
+    }
+
+    return SLANG_OK;
+}
+
 /// Add all the descriptor sets implied by this root object and sub-objects
 
 Result RootShaderObjectLayoutImpl::addAllDescriptorSets()
@@ -850,7 +1064,7 @@ Result RootShaderObjectLayoutImpl::addAllDescriptorSets()
         // Child layouts are borrowed unchanged; the root owns reflected,
         // synthetic, and empty sets at the remaining explicit locations.
         for (const auto& set : getOwnDescriptorSets())
-            m_vkDescriptorSetLayouts[set.space] = set.descriptorSetLayout;
+            m_descriptorSets[set.space] = &set;
         return SLANG_OK;
     }
 
@@ -880,7 +1094,7 @@ Result RootShaderObjectLayoutImpl::addAllDescriptorSetsRec(ShaderObjectLayoutImp
     // programs assemble their explicit set locations in addAllDescriptorSets.
     for (auto& descSetInfo : layout->getOwnDescriptorSets())
     {
-        m_vkDescriptorSetLayouts.push_back(descSetInfo.descriptorSetLayout);
+        m_descriptorSets.push_back(&descSetInfo);
     }
 
     SLANG_RETURN_ON_FAIL(addChildDescriptorSetsRec(layout));
@@ -966,7 +1180,7 @@ Result RootShaderObjectLayoutImpl::Builder::build(RootShaderObjectLayoutImpl** o
     if (m_program->getSpecializationParamCount() == 0)
     {
         size_t totalDescriptorSetCount = m_syntheticResources
-                                             ? m_descriptorSetLayouts.size()
+                                             ? m_explicitDescriptorSets.size()
                                              : m_descriptorSetBuildInfos.size() + m_childDescriptorSetCount;
         if (m_device->m_bindlessDescriptorSet)
             totalDescriptorSetCount++;

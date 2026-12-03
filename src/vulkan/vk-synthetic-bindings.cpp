@@ -37,11 +37,11 @@ Result RootShaderObjectLayoutImpl::Builder::collectChildDescriptorSets(
                         m_device->printError("Descriptor set space exceeds Vulkan layout limit");
                         return SLANG_E_INVALID_ARG;
                     }
-                    if (m_descriptorSetLayouts.size() <= setIndex)
-                        m_descriptorSetLayouts.resize(size_t(setIndex) + 1);
+                    if (m_explicitDescriptorSets.size() <= setIndex)
+                        m_explicitDescriptorSets.resize(size_t(setIndex) + 1);
                     // Each set must have exactly one owner. A collision means the
                     // reflected register-space offsets were misinterpreted.
-                    if (m_descriptorSetLayouts[size_t(setIndex)] != VK_NULL_HANDLE ||
+                    if (m_explicitDescriptorSets[size_t(setIndex)] ||
                         m_mapSpaceToDescriptorSetIndex.count(uint32_t(setIndex)))
                     {
                         m_device->printError(
@@ -50,7 +50,7 @@ Result RootShaderObjectLayoutImpl::Builder::collectChildDescriptorSets(
                         );
                         return SLANG_E_INVALID_ARG;
                     }
-                    m_descriptorSetLayouts[size_t(setIndex)] = set.descriptorSetLayout;
+                    m_explicitDescriptorSets[size_t(setIndex)] = &set;
                 }
             }
             SLANG_RETURN_ON_FAIL(collectChildDescriptorSets(
@@ -92,8 +92,8 @@ Result RootShaderObjectLayoutImpl::Builder::addSyntheticResources()
         if (resource.scope != SyntheticResourceScope::Global)
             return SLANG_E_NOT_IMPLEMENTED;
         bool reflectedSet = m_mapSpaceToDescriptorSetIndex.find(resource.space) != m_mapSpaceToDescriptorSetIndex.end();
-        reflectedSet |= uint32_t(resource.space) < m_descriptorSetLayouts.size() &&
-                        m_descriptorSetLayouts[resource.space] != VK_NULL_HANDLE;
+        reflectedSet |=
+            uint32_t(resource.space) < m_explicitDescriptorSets.size() && m_explicitDescriptorSets[resource.space];
         if (reflectedSet)
         {
             m_device->handleMessage(
@@ -122,13 +122,13 @@ Result RootShaderObjectLayoutImpl::Builder::addSyntheticResources()
             m_device->printError("Descriptor set space exceeds Vulkan layout limit");
             return SLANG_E_INVALID_ARG;
         }
-        if (m_descriptorSetLayouts.size() <= uint32_t(set.space))
-            m_descriptorSetLayouts.resize(uint32_t(set.space) + 1);
+        if (m_explicitDescriptorSets.size() <= uint32_t(set.space))
+            m_explicitDescriptorSets.resize(uint32_t(set.space) + 1);
     }
-    for (uint32_t space = 0; space < m_descriptorSetLayouts.size(); ++space)
+    for (uint32_t space = 0; space < m_explicitDescriptorSets.size(); ++space)
     {
         uint32_t unused;
-        if (!m_descriptorSetLayouts[space])
+        if (!m_explicitDescriptorSets[space])
             SLANG_RETURN_ON_FAIL(findOrAddDescriptorSet(space, &unused));
     }
 

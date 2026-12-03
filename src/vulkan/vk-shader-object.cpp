@@ -7,6 +7,8 @@
 #include "vk-shader-object-layout.h"
 #include "vk-bindless-descriptor-set.h"
 #include "vk-descriptor-set-writer.h"
+#include "vk-descriptor-heap-writer.h"
+#include "vk-descriptor-allocator.h"
 
 #include "../state-tracking.h"
 
@@ -18,14 +20,18 @@ namespace rhi::vk {
 /// allocated on first use and then grow by doubling.
 static constexpr uint32_t kMinResourceStateCapacity = 16;
 
-inline void writeBufferState(BindingDataBuilder* builder, BufferImpl* buffer, ResourceState state)
+inline void writeBufferState(
+    BindingDataImpl* bindingData,
+    ArenaAllocator* allocator,
+    BufferImpl* buffer,
+    ResourceState state
+)
 {
-    BindingDataImpl* bindingData = builder->m_bindingData;
     if (bindingData->bufferStateCount >= bindingData->bufferStateCapacity)
     {
         bindingData->bufferStateCapacity = max(kMinResourceStateCapacity, bindingData->bufferStateCapacity * 2);
         BindingDataImpl::BufferState* newBufferStates =
-            builder->m_allocator->allocate<BindingDataImpl::BufferState>(bindingData->bufferStateCapacity);
+            allocator->allocate<BindingDataImpl::BufferState>(bindingData->bufferStateCapacity);
         if (bindingData->bufferStateCount > 0)
         {
             std::memcpy(
@@ -39,14 +45,18 @@ inline void writeBufferState(BindingDataBuilder* builder, BufferImpl* buffer, Re
     bindingData->bufferStates[bindingData->bufferStateCount++] = {buffer, state};
 }
 
-inline void writeTextureState(BindingDataBuilder* builder, TextureViewImpl* textureView, ResourceState state)
+inline void writeTextureState(
+    BindingDataImpl* bindingData,
+    ArenaAllocator* allocator,
+    TextureViewImpl* textureView,
+    ResourceState state
+)
 {
-    BindingDataImpl* bindingData = builder->m_bindingData;
     if (bindingData->textureStateCount >= bindingData->textureStateCapacity)
     {
         bindingData->textureStateCapacity = max(kMinResourceStateCapacity, bindingData->textureStateCapacity * 2);
         BindingDataImpl::TextureState* newTextureStates =
-            builder->m_allocator->allocate<BindingDataImpl::TextureState>(bindingData->textureStateCapacity);
+            allocator->allocate<BindingDataImpl::TextureState>(bindingData->textureStateCapacity);
         if (bindingData->textureStateCount > 0)
         {
             std::memcpy(
@@ -61,7 +71,8 @@ inline void writeTextureState(BindingDataBuilder* builder, TextureViewImpl* text
 }
 
 
-Result BindingDataBuilder::bindAsRoot(
+template<typename Writer>
+Result BindingDataBuilderT<Writer>::bindAsRoot(
     RootShaderObject* shaderObject,
     RootShaderObjectLayoutImpl* specializedLayout,
     BindingDataImpl*& outBindingData
@@ -74,7 +85,7 @@ Result BindingDataBuilder::bindAsRoot(
     m_bindingCache->bindingData.push_back(m_bindingData);
 
     // Discard writes left over from a previous bind that failed part way.
-    m_descriptorSetWriter->reset();
+    m_writer->reset();
 
     // The resource state arrays are allocated on first use and grow as needed
     // (see writeBufferState / writeTextureState), so binds without resources
@@ -87,17 +98,32 @@ Result BindingDataBuilder::bindAsRoot(
     m_bindingData->textureStateCount = 0;
 
     m_bindingData->pipelineLayout = specializedLayout->m_pipelineLayout;
+    m_bindingData->descriptorSets = nullptr;
+    m_bindingData->descriptorSetCount = 0;
+    m_bindingData->useDescriptorHeap = kUseDescriptorHeap;
+    m_bindingData->pushData = nullptr;
+    m_bindingData->pushDataSize = 0;
+    m_rootLayout = specializedLayout;
 
     uint32_t totalDescriptorSetCount = specializedLayout->getTotalDescriptorSetCount();
-    if (m_device->m_bindlessDescriptorSet)
+    if constexpr (!kUseDescriptorHeap)
     {
-        // The bindless descriptor set is always the last descriptor set in the pipeline layout.
-        // We need to add one more descriptor set to the count to account for it.
-        totalDescriptorSetCount++;
+        if (m_device->m_bindlessDescriptorSet)
+        {
+            // The bindless descriptor set is always the last descriptor set in the pipeline layout.
+            // We need to add one more descriptor set to the count to account for it.
+            totalDescriptorSetCount++;
+        }
     }
-    m_bindingData->descriptorSets = m_allocator->allocate<VkDescriptorSet>(totalDescriptorSetCount);
+    else
+    {
+        // Base slot indices of the descriptor tables, filled as the tables are allocated.
+        m_tableIndices = m_allocator->allocate<uint32_t>(specializedLayout->m_heapTableIndexCount);
+        std::memset(m_tableIndices, 0, specializedLayout->m_heapTableIndexCount * sizeof(uint32_t));
+    }
+    m_sets = m_allocator->allocate<SetHandle>(totalDescriptorSetCount);
     m_useExplicitDescriptorSets = specializedLayout->m_explicitDescriptorSetCount != 0;
-    m_bindingData->descriptorSetCount = specializedLayout->m_explicitDescriptorSetCount;
+    m_setCount = specializedLayout->m_explicitDescriptorSetCount;
 
     m_pushConstantRanges = specializedLayout->getAllPushConstantRanges();
 
@@ -160,22 +186,34 @@ Result BindingDataBuilder::bindAsRoot(
         SLANG_RETURN_ON_FAIL(bindAsEntryPoint(entryPoint, entryPointInfo.offset, entryPointLayout, (uint32_t)i));
     }
 
-    // Assign bindless descriptor set to the last slot if available.
-    if (m_device->m_bindlessDescriptorSet)
+    if constexpr (!kUseDescriptorHeap)
     {
-        m_bindingData->descriptorSets[m_bindingData->descriptorSetCount++] =
-            m_device->m_bindlessDescriptorSet->m_descriptorSet;
-    }
+        // Assign bindless descriptor set to the last slot if available.
+        if (m_device->m_bindlessDescriptorSet)
+        {
+            m_sets[m_setCount++] = m_device->m_bindlessDescriptorSet->m_descriptorSet;
+        }
 
-    // Write all descriptors recorded above with a single vkUpdateDescriptorSets call.
-    m_descriptorSetWriter->flush();
+        // Write all descriptors recorded above with a single vkUpdateDescriptorSets call.
+        m_writer->flush();
+
+        m_bindingData->descriptorSets = m_sets;
+        m_bindingData->descriptorSetCount = m_setCount;
+    }
+    else
+    {
+        // Write the uniform buffer descriptors recorded above with a single call.
+        SLANG_RETURN_ON_FAIL(m_writer->flush());
+        SLANG_RETURN_ON_FAIL(writePushData());
+    }
 
     outBindingData = m_bindingData;
 
     return SLANG_OK;
 }
 
-Result BindingDataBuilder::bindAsEntryPoint(
+template<typename Writer>
+Result BindingDataBuilderT<Writer>::bindAsEntryPoint(
     ShaderObject* shaderObject,
     const BindingOffset& inOffset,
     EntryPointLayout* layout,
@@ -203,7 +241,8 @@ Result BindingDataBuilder::bindAsEntryPoint(
     return SLANG_OK;
 }
 
-Result BindingDataBuilder::bindAsPushConstantBuffer(
+template<typename Writer>
+Result BindingDataBuilderT<Writer>::bindAsPushConstantBuffer(
     ShaderObject* shaderObject,
     const BindingOffset& inOffset,
     ShaderObjectLayoutImpl* specializedLayout
@@ -240,7 +279,8 @@ Result BindingDataBuilder::bindAsPushConstantBuffer(
 }
 
 
-Result BindingDataBuilder::bindOrdinaryDataBufferIfNeeded(
+template<typename Writer>
+Result BindingDataBuilderT<Writer>::bindOrdinaryDataBufferIfNeeded(
     ShaderObject* shaderObject,
     BindingOffset& ioOffset,
     ShaderObjectLayoutImpl* specializedLayout
@@ -260,8 +300,8 @@ Result BindingDataBuilder::bindOrdinaryDataBufferIfNeeded(
     // the given `descriptorSet` and update the base range index for
     // subsequent binding operations to account for it.
     //
-    m_descriptorSetWriter->writeBuffer(
-        m_bindingData->descriptorSets[ioOffset.bindingSet],
+    m_writer->writeBuffer(
+        m_sets[ioOffset.bindingSet],
         ioOffset.binding,
         0,
         VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
@@ -273,7 +313,8 @@ Result BindingDataBuilder::bindOrdinaryDataBufferIfNeeded(
     return SLANG_OK;
 }
 
-Result BindingDataBuilder::bindAsValue(
+template<typename Writer>
+Result BindingDataBuilderT<Writer>::bindAsValue(
     ShaderObject* shaderObject,
     const BindingOffset& offset,
     ShaderObjectLayoutImpl* specializedLayout
@@ -305,7 +346,7 @@ Result BindingDataBuilder::bindAsValue(
         case slang::BindingType::Texture:
         case slang::BindingType::MutableTexture:
         {
-            VkDescriptorSet descriptorSet = m_bindingData->descriptorSets[rangeOffset.bindingSet];
+            const SetHandle& descriptorSet = m_sets[rangeOffset.bindingSet];
             VkDescriptorType descriptorType = bindingRangeInfo.bindingType == slang::BindingType::Texture
                                                   ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
                                                   : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -316,46 +357,46 @@ Result BindingDataBuilder::bindAsValue(
             {
                 const ResourceSlot& slot = shaderObject->m_slots[slotIndex + i];
                 TextureViewImpl* textureView = checked_cast<TextureViewImpl*>(slot.resource.get());
-                m_descriptorSetWriter->writeTexture(descriptorSet, binding, i, descriptorType, textureView);
+                m_writer->writeTexture(descriptorSet, binding, i, descriptorType, textureView);
                 if (textureView)
                 {
-                    writeTextureState(this, textureView, requiredState);
+                    writeTextureState(m_bindingData, m_allocator, textureView, requiredState);
                 }
             }
             break;
         }
         case slang::BindingType::CombinedTextureSampler:
         {
-            VkDescriptorSet descriptorSet = m_bindingData->descriptorSets[rangeOffset.bindingSet];
+            const SetHandle& descriptorSet = m_sets[rangeOffset.bindingSet];
             ResourceState requiredState = ResourceState::ShaderResource;
             for (uint32_t i = 0; i < count; ++i)
             {
                 const ResourceSlot& slot = shaderObject->m_slots[slotIndex + i];
                 TextureViewImpl* textureView = checked_cast<TextureViewImpl*>(slot.resource.get());
                 SamplerImpl* sampler = checked_cast<SamplerImpl*>(slot.resource2.get());
-                m_descriptorSetWriter->writeTextureSampler(descriptorSet, binding, i, textureView, sampler);
+                m_writer->writeTextureSampler(descriptorSet, binding, i, textureView, sampler);
                 if (textureView)
                 {
-                    writeTextureState(this, textureView, requiredState);
+                    writeTextureState(m_bindingData, m_allocator, textureView, requiredState);
                 }
             }
             break;
         }
         case slang::BindingType::Sampler:
         {
-            VkDescriptorSet descriptorSet = m_bindingData->descriptorSets[rangeOffset.bindingSet];
+            const SetHandle& descriptorSet = m_sets[rangeOffset.bindingSet];
             for (uint32_t i = 0; i < count; ++i)
             {
                 const ResourceSlot& slot = shaderObject->m_slots[slotIndex + i];
                 SamplerImpl* sampler = checked_cast<SamplerImpl*>(slot.resource.get());
-                m_descriptorSetWriter->writeSampler(descriptorSet, binding, i, sampler);
+                m_writer->writeSampler(descriptorSet, binding, i, sampler);
             }
             break;
         }
         case slang::BindingType::RawBuffer:
         case slang::BindingType::MutableRawBuffer:
         {
-            VkDescriptorSet descriptorSet = m_bindingData->descriptorSets[rangeOffset.bindingSet];
+            const SetHandle& descriptorSet = m_sets[rangeOffset.bindingSet];
             // TODO: should RawBuffer map to VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER?
             VkDescriptorType descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             ResourceState requiredState = bindingRangeInfo.bindingType == slang::BindingType::RawBuffer
@@ -365,10 +406,10 @@ Result BindingDataBuilder::bindAsValue(
             {
                 const ResourceSlot& slot = shaderObject->m_slots[slotIndex + i];
                 BufferImpl* buffer = checked_cast<BufferImpl*>(slot.resource.get());
-                m_descriptorSetWriter->writeBuffer(descriptorSet, binding, i, descriptorType, buffer, slot.bufferRange);
+                m_writer->writeBuffer(descriptorSet, binding, i, descriptorType, buffer, slot.bufferRange);
                 if (buffer)
                 {
-                    writeBufferState(this, buffer, requiredState);
+                    writeBufferState(m_bindingData, m_allocator, buffer, requiredState);
                 }
             }
             break;
@@ -376,7 +417,7 @@ Result BindingDataBuilder::bindAsValue(
         case slang::BindingType::TypedBuffer:
         case slang::BindingType::MutableTypedBuffer:
         {
-            VkDescriptorSet descriptorSet = m_bindingData->descriptorSets[rangeOffset.bindingSet];
+            const SetHandle& descriptorSet = m_sets[rangeOffset.bindingSet];
             VkDescriptorType descriptorType = bindingRangeInfo.bindingType == slang::BindingType::TypedBuffer
                                                   ? VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER
                                                   : VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
@@ -387,7 +428,7 @@ Result BindingDataBuilder::bindAsValue(
             {
                 const ResourceSlot& slot = shaderObject->m_slots[slotIndex + i];
                 BufferImpl* buffer = checked_cast<BufferImpl*>(slot.resource.get());
-                m_descriptorSetWriter->writeTexelBuffer(
+                m_writer->writeTexelBuffer(
                     descriptorSet,
                     binding,
                     i,
@@ -398,22 +439,27 @@ Result BindingDataBuilder::bindAsValue(
                 );
                 if (buffer)
                 {
-                    writeBufferState(this, buffer, requiredState);
+                    writeBufferState(m_bindingData, m_allocator, buffer, requiredState);
                 }
             }
             break;
         }
         case slang::BindingType::RayTracingAccelerationStructure:
         {
-            VkDescriptorSet descriptorSet = m_bindingData->descriptorSets[rangeOffset.bindingSet];
+            const SetHandle& descriptorSet = m_sets[rangeOffset.bindingSet];
             for (uint32_t i = 0; i < count; ++i)
             {
                 const ResourceSlot& slot = shaderObject->m_slots[slotIndex + i];
                 AccelerationStructureImpl* as = checked_cast<AccelerationStructureImpl*>(slot.resource.get());
-                m_descriptorSetWriter->writeAccelerationStructure(descriptorSet, binding, i, as);
+                m_writer->writeAccelerationStructure(descriptorSet, binding, i, as);
                 if (as)
                 {
-                    writeBufferState(this, as->m_buffer, ResourceState::AccelerationStructureRead);
+                    writeBufferState(
+                        m_bindingData,
+                        m_allocator,
+                        as->m_buffer,
+                        ResourceState::AccelerationStructureRead
+                    );
                 }
             }
             break;
@@ -536,7 +582,8 @@ Result BindingDataBuilder::bindAsValue(
     return SLANG_OK;
 }
 
-Result BindingDataBuilder::allocateDescriptorSets(
+template<typename Writer>
+Result BindingDataBuilderT<Writer>::allocateDescriptorSets(
     ShaderObject* shaderObject,
     const BindingOffset& offset,
     ShaderObjectLayoutImpl* specializedLayout
@@ -548,26 +595,42 @@ Result BindingDataBuilder::allocateDescriptorSets(
     // A shader object can own multiple descriptor sets. This is expected for
     // layouts that preserve explicit Vulkan set numbers, such as programs with
     // synthetic resources whose compiler metadata reports a non-zero set.
-    for (auto descriptorSetInfo : specializedLayout->getOwnDescriptorSets())
+    for (const auto& descriptorSetInfo : specializedLayout->getOwnDescriptorSets())
     {
-        auto descriptorSetHandle = m_descriptorSetAllocator->allocate(descriptorSetInfo.descriptorSetLayout).handle;
-
         // For each set, we need to write it into the set of descriptor sets
         // being used for binding. This is done both so that other steps
         // in binding can find the set to fill it in, but also so that
         // we can bind all the descriptor sets to the pipeline when the
         // time comes.
         //
-        uint32_t setIndex = m_useExplicitDescriptorSets ? offset.bindingSet + uint32_t(descriptorSetInfo.space)
-                                                        : m_bindingData->descriptorSetCount++;
-        SLANG_RHI_ASSERT(setIndex < m_bindingData->descriptorSetCount);
-        m_bindingData->descriptorSets[setIndex] = descriptorSetHandle;
+        uint32_t setIndex =
+            m_useExplicitDescriptorSets ? offset.bindingSet + uint32_t(descriptorSetInfo.space) : m_setCount++;
+        SLANG_RHI_ASSERT(setIndex < m_setCount);
+
+        if constexpr (!kUseDescriptorHeap)
+        {
+            m_sets[setIndex] = m_descriptorSetAllocator->allocate(descriptorSetInfo.descriptorSetLayout).handle;
+        }
+        else
+        {
+            // A set becomes a resource and a sampler table, whose base slot indices are
+            // passed to the shader through push data.
+            DescriptorHeapTables& tables = m_sets[setIndex];
+            SLANG_RETURN_ON_FAIL(m_writer->allocateTables(descriptorSetInfo, tables));
+            SLANG_RHI_ASSERT(setIndex < m_rootLayout->m_heapTableIndices.size());
+            const auto& tableIndices = m_rootLayout->m_heapTableIndices[setIndex];
+            if (tableIndices.resource != RootShaderObjectLayoutImpl::kNoTableIndex)
+                m_tableIndices[tableIndices.resource] = tables.resourceBase;
+            if (tableIndices.sampler != RootShaderObjectLayoutImpl::kNoTableIndex)
+                m_tableIndices[tableIndices.sampler] = tables.samplerBase;
+        }
     }
 
     return SLANG_OK;
 }
 
-Result BindingDataBuilder::bindAsParameterBlock(
+template<typename Writer>
+Result BindingDataBuilderT<Writer>::bindAsParameterBlock(
     ShaderObject* shaderObject,
     const BindingOffset& inOffset,
     ShaderObjectLayoutImpl* specializedLayout
@@ -580,7 +643,7 @@ Result BindingDataBuilder::bindAsParameterBlock(
     //
     BindingOffset offset = inOffset;
     if (!m_useExplicitDescriptorSets)
-        offset.bindingSet = m_bindingData->descriptorSetCount;
+        offset.bindingSet = m_setCount;
     offset.binding = 0;
 
     // Note: Interface-type binding handling has been simplified
@@ -590,13 +653,14 @@ Result BindingDataBuilder::bindAsParameterBlock(
     // placement is explicit. Synthetic sets never contribute bindings to them.
     SLANG_RETURN_ON_FAIL(allocateDescriptorSets(shaderObject, offset, specializedLayout));
 
-    SLANG_RHI_ASSERT(offset.bindingSet <= m_bindingData->descriptorSetCount);
+    SLANG_RHI_ASSERT(offset.bindingSet <= m_setCount);
     SLANG_RETURN_ON_FAIL(bindAsConstantBuffer(shaderObject, offset, specializedLayout));
 
     return SLANG_OK;
 }
 
-Result BindingDataBuilder::bindAsConstantBuffer(
+template<typename Writer>
+Result BindingDataBuilderT<Writer>::bindAsConstantBuffer(
     ShaderObject* shaderObject,
     const BindingOffset& inOffset,
     ShaderObjectLayoutImpl* specializedLayout
@@ -617,5 +681,50 @@ Result BindingDataBuilder::bindAsConstantBuffer(
     SLANG_RETURN_ON_FAIL(bindAsValue(shaderObject, offset, specializedLayout));
     return SLANG_OK;
 }
+
+template<typename Writer>
+Result BindingDataBuilderT<Writer>::writePushData()
+{
+    // Heap mode: push data holds the push constants at their offsets, followed by the
+    // descriptor table indices or the address of a buffer holding them (see D4).
+    RootShaderObjectLayoutImpl* layout = m_rootLayout;
+    const uint32_t size = layout->m_pushDataSize;
+    if (size == 0)
+        return SLANG_OK;
+
+    uint8_t* pushData = static_cast<uint8_t*>(m_allocator->allocate(size));
+    std::memset(pushData, 0, size);
+    for (uint32_t i = 0; i < m_bindingData->pushConstantCount; ++i)
+    {
+        const VkPushConstantRange& range = m_bindingData->pushConstantRanges[i];
+        SLANG_RHI_ASSERT(range.offset + range.size <= size);
+        std::memcpy(pushData + range.offset, m_bindingData->pushConstantData[i], range.size);
+    }
+    m_bindingData->pushConstantCount = 0;
+
+    const uint32_t tableIndexSize = layout->m_heapTableIndexCount * sizeof(uint32_t);
+    if (tableIndexSize)
+    {
+        if (!layout->m_heapTableIndicesIndirect)
+        {
+            std::memcpy(pushData + layout->m_heapTableIndexOffset, m_tableIndices, tableIndexSize);
+        }
+        else
+        {
+            TransientBufferArena::Allocation allocation;
+            SLANG_RETURN_ON_FAIL(m_constantBufferArena->allocate(tableIndexSize, &allocation));
+            std::memcpy(allocation.mappedData, m_tableIndices, tableIndexSize);
+            uint64_t address = allocation.buffer->getDeviceAddress() + allocation.offset;
+            std::memcpy(pushData + layout->m_heapTableIndexOffset, &address, sizeof(address));
+        }
+    }
+
+    m_bindingData->pushData = pushData;
+    m_bindingData->pushDataSize = size;
+    return SLANG_OK;
+}
+
+template struct BindingDataBuilderT<DescriptorSetWriter>;
+template struct BindingDataBuilderT<DescriptorHeapWriter>;
 
 } // namespace rhi::vk

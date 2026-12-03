@@ -8,6 +8,8 @@
 
 #include "core/static_vector.h"
 
+#include <cstring>
+
 namespace rhi::vk {
 
 // Default binding locations for bindless descriptor set.
@@ -24,6 +26,14 @@ BindlessDescriptorSet::BindlessDescriptorSet(DeviceImpl* device, const BindlessD
 BindlessDescriptorSet::~BindlessDescriptorSet()
 {
     const auto& api = m_device->m_api;
+
+    if (DescriptorHeapManager* heapManager = m_device->m_descriptorHeapManager)
+    {
+        heapManager->getResourceHeap()->free(m_heapResources);
+        heapManager->getResourceHeap()->free(m_heapCombinedResources);
+        heapManager->getSamplerHeap()->free(m_heapCombinedSamplers);
+        heapManager->getSamplerHeap()->free(m_heapSamplers);
+    }
 
     if (m_descriptorSet)
     {
@@ -155,7 +165,124 @@ Result BindlessDescriptorSet::initialize()
     m_combinedTextureSamplerAllocator.capacity = m_desc.combinedTextureSamplerCount;
     m_accelerationStructureAllocator.capacity = m_desc.accelerationStructureCount;
 
+    return initHeapRegions();
+}
+
+Result BindlessDescriptorSet::initHeapRegions()
+{
+    DescriptorHeapManager* heapManager = m_device->m_descriptorHeapManager;
+    if (!heapManager)
+        return SLANG_OK;
+
+    DescriptorHeap* resourceHeap = heapManager->getResourceHeap();
+    DescriptorHeap* samplerHeap = heapManager->getSamplerHeap();
+    auto allocate = [&](DescriptorHeap* heap, uint32_t count, DescriptorHeap::Allocation& outAllocation)
+    {
+        if (count == 0)
+            return SLANG_OK;
+        outAllocation = heap->allocate(count);
+        if (!outAllocation.isValid())
+        {
+            m_device->printError("Descriptor heap is too small for the bindless descriptors.");
+            return SLANG_E_OUT_OF_MEMORY;
+        }
+        // Unused handles read null descriptors (or the default sampler).
+        const HeapDescriptor& descriptor = heapManager->getNullDescriptor(
+            heap == samplerHeap ? VK_DESCRIPTOR_TYPE_SAMPLER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
+        );
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            std::memcpy(
+                outAllocation.range.hostAddress + size_t(i) * heap->getSlotSize(),
+                descriptor.data,
+                heap->getSlotSize()
+            );
+        }
+        return SLANG_OK;
+    };
+    SLANG_RETURN_ON_FAIL(allocate(
+        resourceHeap,
+        m_desc.bufferCount + m_desc.textureCount + m_desc.accelerationStructureCount,
+        m_heapResources
+    ));
+    SLANG_RETURN_ON_FAIL(allocate(resourceHeap, m_desc.combinedTextureSamplerCount, m_heapCombinedResources));
+    SLANG_RETURN_ON_FAIL(allocate(samplerHeap, m_desc.combinedTextureSamplerCount, m_heapCombinedSamplers));
+    SLANG_RETURN_ON_FAIL(allocate(samplerHeap, m_desc.samplerCount, m_heapSamplers));
     return SLANG_OK;
+}
+
+void BindlessDescriptorSet::writeHeapResource(
+    const DescriptorHeap::Allocation& region,
+    uint32_t index,
+    const HeapDescriptor* descriptor
+)
+{
+    if (!region.isValid())
+        return;
+    SLANG_RHI_ASSERT(index < region.range.count);
+    DescriptorHeap* heap = m_device->m_descriptorHeapManager->getResourceHeap();
+    if (!descriptor)
+        descriptor = &m_device->m_descriptorHeapManager->getNullDescriptor(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+    std::memcpy(region.range.hostAddress + size_t(index) * heap->getSlotSize(), descriptor->data, heap->getSlotSize());
+}
+
+void BindlessDescriptorSet::writeHeapSampler(
+    const DescriptorHeap::Allocation& region,
+    uint32_t index,
+    const HeapDescriptor* descriptor
+)
+{
+    if (!region.isValid())
+        return;
+    SLANG_RHI_ASSERT(index < region.range.count);
+    DescriptorHeap* heap = m_device->m_descriptorHeapManager->getSamplerHeap();
+    if (!descriptor)
+        descriptor = &m_device->m_descriptorHeapManager->getNullDescriptor(VK_DESCRIPTOR_TYPE_SAMPLER);
+    std::memcpy(region.range.hostAddress + size_t(index) * heap->getSlotSize(), descriptor->data, heap->getSlotSize());
+}
+
+void BindlessDescriptorSet::addHeapMappings(
+    uint32_t set,
+    std::vector<VkDescriptorSetAndBindingMappingEXT>& outMappings
+) const
+{
+    DescriptorHeapManager* heapManager = m_device->m_descriptorHeapManager;
+    const uint32_t resourceSlotSize = heapManager->getResourceHeap()->getSlotSize();
+    const uint32_t samplerSlotSize = heapManager->getSamplerHeap()->getSlotSize();
+
+    // Constant offsets: the bindless regions do not move, so no push data is needed.
+    auto addMapping = [&](uint32_t binding) -> VkDescriptorMappingSourceConstantOffsetEXT&
+    {
+        VkDescriptorSetAndBindingMappingEXT& mapping = outMappings.emplace_back();
+        mapping = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_AND_BINDING_MAPPING_EXT};
+        mapping.descriptorSet = set;
+        mapping.firstBinding = binding;
+        mapping.bindingCount = 1;
+        mapping.resourceMask = VK_SPIRV_RESOURCE_TYPE_ALL_EXT;
+        mapping.source = VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_CONSTANT_OFFSET_EXT;
+        return mapping.sourceData.constantOffset;
+    };
+
+    if (m_heapSamplers.isValid())
+    {
+        auto& source = addMapping(kSamplerBinding);
+        source.heapOffset = m_heapSamplers.range.firstSlot * samplerSlotSize;
+        source.heapArrayStride = samplerSlotSize;
+    }
+    if (m_heapCombinedResources.isValid())
+    {
+        auto& source = addMapping(kCombinedImageSamplerBinding);
+        source.heapOffset = m_heapCombinedResources.range.firstSlot * resourceSlotSize;
+        source.heapArrayStride = resourceSlotSize;
+        source.samplerHeapOffset = m_heapCombinedSamplers.range.firstSlot * samplerSlotSize;
+        source.samplerHeapArrayStride = samplerSlotSize;
+    }
+    if (m_heapResources.isValid())
+    {
+        auto& source = addMapping(kResourceBinding);
+        source.heapOffset = m_heapResources.range.firstSlot * resourceSlotSize;
+        source.heapArrayStride = resourceSlotSize;
+    }
 }
 
 Result BindlessDescriptorSet::allocBufferHandle(
@@ -211,6 +338,8 @@ Result BindlessDescriptorSet::allocBufferHandle(
 
     const auto& api = m_device->m_api;
     api.vkUpdateDescriptorSets(api.m_device, 1, &write, 0, nullptr);
+    if (hasHeapRegions())
+        writeHeapResource(m_heapResources, slot, bufferImpl->getHeapDescriptor(write.descriptorType, format, range));
 
     outHandle->value = slot;
 
@@ -256,6 +385,12 @@ Result BindlessDescriptorSet::allocTextureHandle(
 
     const auto& api = m_device->m_api;
     api.vkUpdateDescriptorSets(api.m_device, 1, &write, 0, nullptr);
+    if (hasHeapRegions())
+        writeHeapResource(
+            m_heapResources,
+            m_firstTextureHandle + slot,
+            textureViewImpl->getHeapDescriptor(write.descriptorType)
+        );
 
     outHandle->value = m_firstTextureHandle + slot;
 
@@ -283,6 +418,8 @@ Result BindlessDescriptorSet::allocSamplerHandle(ISampler* sampler, DescriptorHa
 
     const auto& api = m_device->m_api;
     api.vkUpdateDescriptorSets(api.m_device, 1, &write, 0, nullptr);
+    if (hasHeapRegions())
+        writeHeapSampler(m_heapSamplers, slot, samplerImpl->getHeapDescriptor());
 
     outHandle->type = DescriptorHandleType::Sampler;
     outHandle->value = slot;
@@ -317,6 +454,15 @@ Result BindlessDescriptorSet::allocCombinedTextureSamplerHandle(
 
     const auto& api = m_device->m_api;
     api.vkUpdateDescriptorSets(api.m_device, 1, &write, 0, nullptr);
+    if (hasHeapRegions())
+    {
+        writeHeapResource(
+            m_heapCombinedResources,
+            slot,
+            textureViewImpl->getHeapDescriptor(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
+        );
+        writeHeapSampler(m_heapCombinedSamplers, slot, samplerImpl->getHeapDescriptor());
+    }
 
     outHandle->type = DescriptorHandleType::CombinedTextureSampler;
     outHandle->value = slot;
@@ -350,6 +496,8 @@ Result BindlessDescriptorSet::allocAccelerationStructureHandle(
 
     const auto& api = m_device->m_api;
     api.vkUpdateDescriptorSets(api.m_device, 1, &write, 0, nullptr);
+    if (hasHeapRegions())
+        writeHeapResource(m_heapResources, m_firstAccelerationStructureHandle + slot, asImpl->getHeapDescriptor());
 
     outHandle->type = DescriptorHandleType::AccelerationStructure;
     outHandle->value = m_firstAccelerationStructureHandle + slot;

@@ -132,7 +132,9 @@ private:
 class DescriptorHeapManager : public RefObject
 {
 public:
-    static constexpr uint32_t kDefaultResourceSlotCount = 256 * 1024;
+    /// Like D3D12's shader-visible heap (1M descriptors). Command buffers keep their tables
+    /// until they are retired, so the heap must hold the tables of all command buffers in flight.
+    static constexpr uint32_t kDefaultResourceSlotCount = 1024 * 1024;
     static constexpr uint32_t kDefaultSamplerSlotCount = 4096;
     /// Arena chunk sizes (slots) for per-command-buffer descriptor tables.
     static constexpr uint32_t kResourceArenaChunkSize = 1024;
