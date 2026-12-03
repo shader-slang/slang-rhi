@@ -1,6 +1,6 @@
 # Vulkan descriptor heap support — design and implementation plan
 
-Status: **in progress.** Phases 0–4 are done: on a device with descriptor heaps enabled, compute programs bind through the heaps (including bindless handles); render and ray tracing programs still bind through descriptor sets (Phase 5). See section 0.
+Status: **in progress.** Phases 0–4 and the graphics part of Phase 5 are done: on a device with descriptor heaps enabled, compute and render programs bind through the heaps (including bindless handles); ray tracing programs still bind through descriptor sets. See section 0.
 
 This document plans opt-in support for `VK_EXT_descriptor_heap` in the Vulkan backend. The existing descriptor set path remains the default and is kept fully functional.
 
@@ -40,7 +40,7 @@ This section is the starting point for picking the work up again. The rest of th
 | 2 — Device plumbing | Done (see the Phase 2 status in section 4). |
 | 3 — Descriptor bytes | Done (see the Phase 3 status in section 4). |
 | 4 — Compute in heap mode | Done, including the mapping part of bindless step A (see the Phase 4 status in section 4). |
-| 5 — Graphics and ray tracing | Not started. **Next step.** |
+| 5 — Graphics and ray tracing | Graphics done. Ray tracing not started. **Next step.** |
 | 6 — Bindless, step A | Mostly done in Phase 4: heap regions and mappings. Left: stop writing the descriptor set copy once all pipelines bind through heaps. |
 | 7 | Not started. |
 
@@ -55,7 +55,9 @@ This section is the starting point for picking the work up again. The rest of th
 
 Not started, roughly in priority order:
 
-1. **Phase 5 — graphics and ray tracing pipelines in heap mode** (section 4). Then programs of all kinds bind through heaps and the recorder no longer switches between the models.
+1. **Phase 5 — ray tracing pipelines in heap mode** (section 4). Then:
+   - Make the binding model device-wide again (D1): remove the per-program choice (`RootShaderObjectLayoutImpl::shouldUseDescriptorHeap`) and the recorder's rebinding of the heaps after descriptor set binds (`m_descriptorHeapsBound`). Both only exist so that pipeline types could move to heaps one at a time.
+   - Stop writing the bindless descriptors to the descriptor set in heap mode, and do not create it (rest of Phase 6).
 2. **Heap-mode binding of descriptor-heavy programs is about 5% slower** than descriptor sets (see the measurements). A likely cause is the per-descriptor lookup of the cached bytes in `BufferImpl::getHeapDescriptor` (a map keyed by type, format and range), where the descriptor set writer only stores the buffer handle. Not profiled yet.
 3. **Run the spike on other drivers:** RADV and ANV (Q2: shared slot stride with their descriptor sizes; Q5c/d: acceleration structures), and AMD Windows if available. Also re-run the Phase 1 benchmarks there.
 4. **Acceleration structures with direct heap indexing are blocked** (section 7.1):
@@ -426,6 +428,13 @@ The final writer makes binding about 5% faster than the unchanged code. That is 
 
 - Graphics and ray tracing pipeline creation in heap mode.
 - Exit: draw, render pass and ray tracing tests pass in heap mode.
+
+**Status:** graphics done; ray tracing not started.
+
+- Render programs bind through heaps like compute programs: `shouldUseDescriptorHeap()` now excludes only programs with ray tracing stages.
+- Render pipelines in heap mode get the heap flag, no layout and the mapping info on every stage. `DescriptorHeapPipelineInfo` in `vk-pipeline.cpp` sets this up for compute and render pipelines.
+- `vulkan-descriptor-heap-mixed-binding-models` became `vulkan-descriptor-heap-compute-and-render`: a dispatch, a draw and a dispatch reading the draw's result, all through heaps, in one command buffer.
+- **Results:** full suite on all devices and the Vulkan suite with `-vk-descriptor-heap` pass in Release; the Vulkan suite passes in Debug (validation layer) with and without `-vk-descriptor-heap`. No render test needed changes.
 
 ### Phase 6 — Bindless, step A (M)
 

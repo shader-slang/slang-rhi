@@ -709,10 +709,10 @@ GPU_TEST_CASE("vulkan-descriptor-heap-push-data-overflow", Vulkan | DontCreateDe
     CHECK_EQ(result[2], 1000u + pushConstantCount - 1);
 }
 
-// Compute programs bind through heaps while render programs still bind through descriptor sets
-// (until Phase 5). Binding either invalidates the other, so a command buffer that alternates
-// between them must bind the heaps again after a draw.
-GPU_TEST_CASE("vulkan-descriptor-heap-mixed-binding-models", Vulkan | DontCreateDevice)
+// Compute and render programs bind through the heaps in one command buffer: a dispatch reads
+// the result of a draw, with push constants in both (heaps and push data are shared by all bind
+// points).
+GPU_TEST_CASE("vulkan-descriptor-heap-compute-and-render", Vulkan | DontCreateDevice)
 {
     ComPtr<IDevice> heapDevice = createVulkanDevice(ctx, true);
     if (!getVulkanDevice(heapDevice)->m_descriptorHeapEnabled)
@@ -752,7 +752,7 @@ GPU_TEST_CASE("vulkan-descriptor-heap-mixed-binding-models", Vulkan | DontCreate
     REQUIRE_CALL(
         loadRenderProgramFromSource(heapDevice, renderSource, "vertexMain", "fragmentMain", renderProgram.writeRef())
     );
-    REQUIRE(!getRootLayout(renderProgram)->usesDescriptorHeap());
+    REQUIRE(getRootLayout(renderProgram)->usesDescriptorHeap());
 
     ComputePipelineDesc computeDesc = {};
     computeDesc.program = computeProgram;
@@ -801,7 +801,7 @@ GPU_TEST_CASE("vulkan-descriptor-heap-mixed-binding-models", Vulkan | DontCreate
         pass->end();
     };
 
-    // Heaps, then descriptor sets and push constants, then heaps again.
+    // Compute, render, compute.
     dispatch(0, 1000);
     {
         RenderPassColorAttachment attachment = {};

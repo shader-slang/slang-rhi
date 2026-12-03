@@ -577,6 +577,38 @@ Result RenderPipelineImpl::getNativeHandle(NativeHandle* outHandle)
     return SLANG_OK;
 }
 
+/// Pipeline creation for programs that bind through descriptor heaps: no pipeline layout, the
+/// descriptor heap flag, and the descriptor mappings chained to every shader stage
+/// (see docs/vulkan-descriptor-heap.md, D3 and D8). Must outlive the pipeline creation call.
+struct DescriptorHeapPipelineInfo
+{
+    VkPipelineCreateFlags2CreateInfoKHR createFlags2 = {VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR};
+    VkShaderDescriptorSetAndBindingMappingInfoEXT mappingInfo = {
+        VK_STRUCTURE_TYPE_SHADER_DESCRIPTOR_SET_AND_BINDING_MAPPING_INFO_EXT
+    };
+
+    /// Set up `createInfo` (a Vk*PipelineCreateInfo) for `layout`.
+    template<typename CreateInfo>
+    void apply(RootShaderObjectLayoutImpl* layout, CreateInfo& createInfo)
+    {
+        mappingInfo = layout->getHeapMappingInfo();
+        createFlags2.flags = VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT | createInfo.flags;
+        createFlags2.pNext = createInfo.pNext;
+        createInfo.pNext = &createFlags2;
+        createInfo.flags = 0;
+        createInfo.layout = VK_NULL_HANDLE;
+    }
+
+    /// Chain the mappings to a shader stage. All stages share one mapping list.
+    void applyToStage(VkPipelineShaderStageCreateInfo& stage)
+    {
+        // The mapping info has a single pNext, so it can only be shared by stages without
+        // other extension structures.
+        SLANG_RHI_ASSERT(stage.pNext == nullptr);
+        stage.pNext = &mappingInfo;
+    }
+};
+
 Result DeviceImpl::createRenderPipeline2(const RenderPipelineDesc& desc, IRenderPipeline** outPipeline)
 {
     TimePoint startTime = Timer::now();
@@ -757,10 +789,16 @@ Result DeviceImpl::createRenderPipeline2(const RenderPipelineDesc& desc, IRender
         renderingInfo.stencilAttachmentFormat = renderingInfo.depthAttachmentFormat;
     }
 
+    RootShaderObjectLayoutImpl* rootLayout = program->m_rootShaderObjectLayout;
+    short_vector<VkPipelineShaderStageCreateInfo> stages(
+        program->m_stageCreateInfos.begin(),
+        program->m_stageCreateInfos.end()
+    );
+
     VkGraphicsPipelineCreateInfo createInfo = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     createInfo.pNext = &renderingInfo;
-    createInfo.stageCount = (uint32_t)program->m_stageCreateInfos.size();
-    createInfo.pStages = program->m_stageCreateInfos.data();
+    createInfo.stageCount = (uint32_t)stages.size();
+    createInfo.pStages = stages.data();
     createInfo.pVertexInputState = &vertexInputInfo;
     createInfo.pInputAssemblyState = &inputAssembly;
     createInfo.pViewportState = &viewportState;
@@ -768,10 +806,18 @@ Result DeviceImpl::createRenderPipeline2(const RenderPipelineDesc& desc, IRender
     createInfo.pMultisampleState = &multisampling;
     createInfo.pColorBlendState = &colorBlending;
     createInfo.pDepthStencilState = &depthStencilStateInfo;
-    createInfo.layout = program->m_rootShaderObjectLayout->m_pipelineLayout;
+    createInfo.layout = rootLayout->m_pipelineLayout;
     createInfo.subpass = 0;
     createInfo.basePipelineHandle = VK_NULL_HANDLE;
     createInfo.pDynamicState = &dynamicStateInfo;
+
+    DescriptorHeapPipelineInfo heapInfo;
+    if (rootLayout->usesDescriptorHeap())
+    {
+        heapInfo.apply(rootLayout, createInfo);
+        for (auto& stage : stages)
+            heapInfo.applyToStage(stage);
+    }
 
     VkPipeline vkPipeline = VK_NULL_HANDLE;
     ComPtr<ISlangBlob> cacheKey;
@@ -811,7 +857,7 @@ Result DeviceImpl::createRenderPipeline2(const RenderPipelineDesc& desc, IRender
 
     RefPtr<RenderPipelineImpl> pipeline = new RenderPipelineImpl(this, desc);
     pipeline->m_program = program;
-    pipeline->m_rootObjectLayout = program->m_rootShaderObjectLayout;
+    pipeline->m_rootObjectLayout = rootLayout;
     pipeline->m_pipeline = vkPipeline;
     returnComPtr(outPipeline, pipeline);
     return SLANG_OK;
@@ -851,21 +897,11 @@ Result DeviceImpl::createComputePipeline2(const ComputePipelineDesc& desc, IComp
     createInfo.stage = program->m_stageCreateInfos[0];
     createInfo.layout = rootLayout->m_pipelineLayout;
 
-    // Programs that bind through descriptor heaps have no pipeline layout. Their descriptor
-    // set bindings are mapped onto the heaps instead (see docs/vulkan-descriptor-heap.md, D3).
-    VkPipelineCreateFlags2CreateInfoKHR createFlags2 = {VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR};
-    VkShaderDescriptorSetAndBindingMappingInfoEXT mappingInfo;
+    DescriptorHeapPipelineInfo heapInfo;
     if (rootLayout->usesDescriptorHeap())
     {
-        createFlags2.flags = VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT | createInfo.flags;
-        createFlags2.pNext = createInfo.pNext;
-        createInfo.pNext = &createFlags2;
-        createInfo.flags = 0;
-        createInfo.layout = VK_NULL_HANDLE;
-
-        mappingInfo = rootLayout->getHeapMappingInfo();
-        mappingInfo.pNext = createInfo.stage.pNext;
-        createInfo.stage.pNext = &mappingInfo;
+        heapInfo.apply(rootLayout, createInfo);
+        heapInfo.applyToStage(createInfo.stage);
     }
 
     VkPipeline vkPipeline = VK_NULL_HANDLE;
