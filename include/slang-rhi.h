@@ -3589,10 +3589,25 @@ public:
     ) = 0;
 };
 
+/// Provides the slang global session to device initialization (see SlangDesc::slangGlobalSessionProvider).
+class ISlangGlobalSessionProvider
+{
+public:
+    /// Called at most once per createDevice call, on the thread creating the device. May block, for example while
+    /// another thread creates the global session. Writes a new reference to the global session to outGlobalSession,
+    /// which the device takes ownership of. Returning a failure fails device creation.
+    virtual SLANG_NO_THROW Result SLANG_MCALL getSlangGlobalSession(slang::IGlobalSession** outGlobalSession) = 0;
+};
+
 struct SlangDesc
 {
     /// (optional) A slang global session object, if null a new one will be created.
     slang::IGlobalSession* slangGlobalSession = nullptr;
+
+    /// (optional) Provides the slang global session if slangGlobalSession is null. Device initialization asks for it
+    /// only when it first needs it, after creating the native device, so the application can create the global
+    /// session in parallel to creating the device.
+    ISlangGlobalSessionProvider* slangGlobalSessionProvider = nullptr;
 
     SlangMatrixLayoutMode defaultMatrixLayoutMode = SLANG_MATRIX_LAYOUT_ROW_MAJOR;
 

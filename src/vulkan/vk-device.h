@@ -295,7 +295,7 @@ public:
     DescriptorSetAllocator descriptorSetAllocator;
     RefPtr<BindlessDescriptorSet> m_bindlessDescriptorSet;
 
-    VkSampler m_defaultSampler;
+    VkSampler m_defaultSampler = VK_NULL_HANDLE;
 
     /// API version the Vulkan instance was created with.
     /// User-provided instances (DeviceDesc::existingDeviceHandles) are assumed to be created with

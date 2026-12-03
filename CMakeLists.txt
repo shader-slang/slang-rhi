@@ -1162,6 +1162,7 @@ if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
         tests/test-shader-object-sub-objects.cpp
         tests/test-ring-queue.cpp
         tests/test-short-vector.cpp
+        tests/test-slang-global-session-provider.cpp
         tests/test-specialization-constant.cpp
         tests/test-staging-heap.cpp
         tests/test-transient-buffer-heap.cpp
