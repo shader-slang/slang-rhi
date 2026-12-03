@@ -2,6 +2,7 @@
 
 #include "d3d12-base.h"
 
+#include <atomic>
 #include <vector>
 
 namespace rhi::d3d12 {
@@ -258,6 +259,22 @@ public:
     uint32_t m_rootSignatureRootParameterCount = 0;
     // Total number of parameters in the root signature (CBV/SRV/UAV + descriptor tables)
     uint32_t m_rootSignatureTotalParameterCount = 0;
+
+    // Number of buffer/texture states written by the most recent bind with this layout.
+    // Used as the initial capacity of the resource state arrays of the next bind, so they
+    // usually don't need to grow. These are only hints, accessed with relaxed ordering.
+    std::atomic<uint32_t> m_bufferStateCountHint{0};
+    std::atomic<uint32_t> m_textureStateCountHint{0};
+
+    /// Update the resource state count hints. Only stores on change to avoid
+    /// cache line contention between threads binding with the same layout.
+    void updateResourceStateCountHints(uint32_t bufferStateCount, uint32_t textureStateCount)
+    {
+        if (m_bufferStateCountHint.load(std::memory_order_relaxed) != bufferStateCount)
+            m_bufferStateCountHint.store(bufferStateCount, std::memory_order_relaxed);
+        if (m_textureStateCountHint.load(std::memory_order_relaxed) != textureStateCount)
+            m_textureStateCountHint.store(textureStateCount, std::memory_order_relaxed);
+    }
 
     // ShaderObjectLayout interface
     virtual uint32_t getEntryPointCount() const override { return m_entryPoints.size(); }

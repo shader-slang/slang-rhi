@@ -3,6 +3,7 @@
 #include "vk-base.h"
 #include "core/static_vector.h"
 
+#include <atomic>
 #include <map>
 #include <vector>
 
@@ -536,6 +537,22 @@ public:
     static_vector<VkDescriptorSetLayout, kMaxDescriptorSets> m_vkDescriptorSetLayouts;
     std::vector<VkPushConstantRange> m_allPushConstantRanges;
     uint32_t m_totalPushConstantSize = 0;
+
+    // Number of buffer/texture states written by the most recent bind with this layout.
+    // Used as the initial capacity of the resource state arrays of the next bind, so they
+    // usually don't need to grow. These are only hints, accessed with relaxed ordering.
+    std::atomic<uint32_t> m_bufferStateCountHint{0};
+    std::atomic<uint32_t> m_textureStateCountHint{0};
+
+    /// Update the resource state count hints. Only stores on change to avoid
+    /// cache line contention between threads binding with the same layout.
+    void updateResourceStateCountHints(uint32_t bufferStateCount, uint32_t textureStateCount)
+    {
+        if (m_bufferStateCountHint.load(std::memory_order_relaxed) != bufferStateCount)
+            m_bufferStateCountHint.store(bufferStateCount, std::memory_order_relaxed);
+        if (m_textureStateCountHint.load(std::memory_order_relaxed) != textureStateCount)
+            m_textureStateCountHint.store(textureStateCount, std::memory_order_relaxed);
+    }
 
     DeviceImpl* m_device = nullptr;
 };
