@@ -1,8 +1,75 @@
 # Vulkan descriptor heap support — design and implementation plan
 
-Status: **proposal** (not implemented).
+Status: **in progress.** Phases 0 and 1 are done; heap mode itself (Phase 2 onwards) is not started. See section 0.
 
 This document plans opt-in support for `VK_EXT_descriptor_heap` in the Vulkan backend. The existing descriptor set path remains the default and is kept fully functional.
+
+## 0. Current state (2026-12-03)
+
+This section is the starting point for picking the work up again. The rest of the document is the design and the detailed results.
+
+### Where the work is
+
+- **Branch:** `vulkan-descriptor-heap-plan`, six commits on top of `main` (`7cc9a616`). Not pushed, no pull request.
+
+| Commit | Content |
+|---|---|
+| `e8a5c359` | This plan and the Phase 0 spike (`tools/vk-descriptor-heap-spike`). |
+| `424bcfe1` | Phase 1: `DescriptorSetWriter` (one `vkUpdateDescriptorSets` per bind, merged array writes), layout lowering split, `benchmark-command-descriptors`. |
+| `62a0017b` | Vulkan and D3D12: resource-state arrays allocated on demand instead of 1024 entries per bind. |
+| `a3b68ca5` | D3D12: 1024-descriptor arena chunks and a clean failure on heap exhaustion (the new benchmark crashed D3D12 runs). |
+| `2f93d6cb` | `ShaderCursor`: cached type information for repeated element and field access. |
+| `33a9260b` | Structured buffer sub-objects created on demand; `getObject()` on an empty slot no longer crashes (also in the debug layer). |
+
+- **The commits split into two kinds:**
+  - `e8a5c359` and `424bcfe1` belong to the heap work.
+  - The other four are backend-independent CPU and memory fixes found while measuring Phase 1 (section 4, Phase 1, "Consequences for the plan"). They do not depend on the heap work and could go into `main` as separate pull requests.
+
+### Phase status
+
+| Phase | Status |
+|---|---|
+| 0 — Verification spike | Done on NVIDIA (section 7). Not yet run on RADV, ANV or AMD Windows. |
+| 1 — Refactor, no behaviour change | Done. Builder not yet templated on a writer (deferred to Phase 4). |
+| 2 — Device plumbing | Not started. **Next step.** |
+| 3–7 | Not started. |
+
+### Measured so far (NVIDIA TITAN RTX, driver 617.42)
+
+- **Heap mode will not save much CPU on this driver.** The descriptor work it replaces is under 10% of a descriptor-heavy dispatch; its value is the simpler binding model, D3D12 alignment and direct heap indexing.
+- **The shared-code fixes were the larger CPU wins.** `benchmark-command-descriptors` (10 submits of 1,000 dispatches, 65 descriptors each) went from about 275 ms to about 106 ms on Vulkan. Each step was measured with alternating runs against the commit before it; runs on different days are not directly comparable.
+- **The resource-state change cut about 600 MB of peak committed memory** on the 20,000-bind benchmarks.
+
+### Open items
+
+Not started, roughly in priority order:
+
+1. **Phase 2 — device plumbing** (section 4).
+2. **Run the spike on other drivers:** RADV and ANV (Q2: shared slot stride with their descriptor sizes; Q5c/d: acceleration structures), and AMD Windows if available. Also re-run the Phase 1 benchmarks there.
+3. **Acceleration structures with direct heap indexing are blocked** (section 7.1):
+   - A comment with the Phase 0 data for shader-slang/slang#10671 was drafted but **not posted**.
+   - The NVIDIA driver failure of the descriptor-typed form is **not reported yet**.
+4. **Matrix rows through `ShaderCursor`** (`cursor["m"][i]`) all get the same uniform offset, because Slang reports a uniform element stride of 0 for matrices. Writing `m[1]` through a cursor overwrites row 0. Pre-existing, not fixed.
+5. **`ShaderObject::finalize()` never sets `m_finalized`**, so `isFinalized()` is always false. Pre-existing, not fixed.
+6. **D3D12 per-submit descriptor limit:** finished command buffers release their shader-visible descriptors only at the next submit or `waitOnHost`, so command buffers recorded in between share the 1M heap (about 15K binds of 66 descriptors). Retiring finished command buffers when the heap runs out would lift it; needs a thread-safety review of queue retirement.
+7. **D3D12 vs Vulkan layout difference:** D3D12 layouts have no sub-object ranges for global structured buffers. So `getObject()` returns null there and polymorphic structured buffers via `getObject()` cannot work on D3D12.
+
+### How to reproduce the measurements
+
+- **Benchmarks:** Release build, `slang-rhi-tests -select-devices=vulkan,d3d12 -tc=benchmark-command.vulkan` (or `benchmark-command-descriptors.<device>`).
+  - Single runs vary by about ±5%. Compare by alternating runs of an old and a new executable (copy the old `slang-rhi-tests.exe` next to the new one; it shares the DLLs) and take medians.
+  - Add `-memory-report` for peak memory.
+- **CPU profile:** Superluminal command line on a RelWithDebInfo build. Capturing needs an elevated prompt (`Start-Process -Verb RunAs` triggers a UAC prompt):
+
+  ```powershell
+  & "C:\Program Files\Superluminal\Performance\SuperluminalCmd.exe" run windows --resolve --capture-dir C:\temp\slang-rhi-captures `
+    --working-dir <build>\RelWithDebInfo <build>\RelWithDebInfo\slang-rhi-tests.exe -select-devices=vulkan -tc=benchmark-command-descriptors.vulkan
+  ```
+
+- **Validation:** Debug builds enable the Vulkan validation layer and the D3D12 debug layer in tests.
+  - Run `slang-rhi-tests -select-devices=vulkan` and `-select-devices=d3d12` in Debug before committing binding changes.
+  - Also run the full Release suite on all devices; the new benchmark initially broke D3D12 and WebGPU because only Vulkan had been run.
+- **Phase 0 spike:** `tools/vk-descriptor-heap-spike/build.sh`, then `out/spike --shader-dir out [--as-variant raw|desc-sizeof|desc-unified]`. Needs a Vulkan SDK with headers 1.4.340 or later.
 
 ## 1. Goals and non-goals
 
