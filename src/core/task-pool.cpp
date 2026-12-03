@@ -43,6 +43,11 @@ ITaskPool* BlockingTaskPool::getInterface(const Guid& guid)
     return nullptr;
 }
 
+uint32_t BlockingTaskPool::getWorkerCount()
+{
+    return 0;
+}
+
 ITaskPool::TaskHandle BlockingTaskPool::submitTask(
     void (*func)(void*),
     void* payload,
@@ -89,11 +94,6 @@ void BlockingTaskPool::waitAndReleaseTaskGroup(TaskGroupHandle group)
     TaskGroup* g = static_cast<TaskGroup*>(group);
     SLANG_RHI_ASSERT(g->owner == this);
     delete g;
-}
-
-uint32_t BlockingTaskPool::getWorkerCount()
-{
-    return 0;
 }
 
 // ----------------------------------------------------------------------------
