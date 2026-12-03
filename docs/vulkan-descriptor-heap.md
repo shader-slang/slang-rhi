@@ -10,22 +10,24 @@ This section is the starting point for picking the work up again. The rest of th
 
 ### Where the work is
 
-- **Branch:** `vulkan-descriptor-heap-plan`, on top of `main` (`7cc9a616`). Not pushed, no pull request.
+- **Branch:** `dev/skallweit/vulkan-descriptor-heaps`, rebased on `main` (#1004) and pushed to `origin`. No pull request yet.
+- Commits are listed by subject, oldest first, because rebases change the hashes:
 
 | Commit | Content |
 |---|---|
-| `e8a5c359` | This plan and the Phase 0 spike (`tools/vk-descriptor-heap-spike`). |
-| `424bcfe1` | Phase 1: `DescriptorSetWriter` (one `vkUpdateDescriptorSets` per bind, merged array writes), layout lowering split, `benchmark-command-descriptors`. |
-| `62a0017b` | Vulkan and D3D12: resource-state arrays allocated on demand instead of 1024 entries per bind. |
-| `a3b68ca5` | D3D12: 1024-descriptor arena chunks and a clean failure on heap exhaustion (the new benchmark crashed D3D12 runs). |
-| `2f93d6cb` | `ShaderCursor`: cached type information for repeated element and field access. |
-| `33a9260b` | Structured buffer sub-objects created on demand; `getObject()` on an empty slot no longer crashes (also in the debug layer). |
-| `53c29fc7` | This "current state" section. |
-| `07f83afa` | Phase 2: opt-in device setup, `DescriptorHeap`, `DescriptorHeapArena`, `-vk-descriptor-heap` test option. |
+| Add Vulkan descriptor heap plan and Phase 0 verification spike | This plan and the Phase 0 spike (`tools/vk-descriptor-heap-spike`). |
+| Vulkan: batch descriptor set writes per bind (heap plan Phase 1) | `DescriptorSetWriter` (one `vkUpdateDescriptorSets` per bind, merged array writes), layout lowering split, `benchmark-command-descriptors`. |
+| D3D12, Vulkan: allocate binding resource-state arrays on demand | Resource-state arrays allocated on demand instead of 1024 entries per bind. |
+| D3D12: fix shader-visible descriptor exhaustion in the command buffer arena | 1024-descriptor arena chunks and a clean failure on heap exhaustion (the new benchmark crashed D3D12 runs). |
+| ShaderCursor: cache type information for repeated element and field access | Cached type information for repeated element and field access. |
+| Create structured buffer sub-objects on demand | `getObject()` on an empty slot no longer crashes (also in the debug layer). |
+| Record the current state of the descriptor heap work in the plan | This "current state" section. |
+| Vulkan: opt-in descriptor heap device setup (heap plan Phase 2) | Opt-in device setup, `DescriptorHeap`, `DescriptorHeapArena`, `-vk-descriptor-heap` test option. |
+| Vulkan: cache descriptor heap descriptors on resources (heap plan Phase 3) | Descriptor bytes cached on buffers, texture views, samplers and acceleration structures. |
 
 - **The commits split into two kinds:**
-  - `e8a5c359`, `424bcfe1`, `53c29fc7` and the phase commits after it belong to the heap work.
-  - `62a0017b`, `a3b68ca5`, `2f93d6cb` and `33a9260b` are backend-independent CPU and memory fixes found while measuring Phase 1 (section 4, Phase 1, "Consequences for the plan"). They do not depend on the heap work and could go into `main` as separate pull requests.
+  - The plan, the Phase 1–3 commits and this section belong to the heap work.
+  - The resource-state, D3D12 descriptor exhaustion, `ShaderCursor` and structured buffer sub-object commits are backend-independent CPU and memory fixes found while measuring Phase 1 (section 4, Phase 1, "Consequences for the plan"). They do not depend on the heap work and could go into `main` as separate pull requests.
 
 ### Phase status
 
