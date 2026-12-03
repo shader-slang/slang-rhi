@@ -203,23 +203,16 @@ inline Result ShaderCursor::getField(const char* name, const char* nameEnd, Shad
     if (!isValid())
         return SLANG_E_INVALID_ARG;
 
-    // If the cursor is valid, we want to consider the type of data
-    // it is referencing.
+    // The easy/expected case is when the value has a structure type.
     //
-    switch (getReflectionCache().kind)
+    // We start by looking up the index of a field matching `name`.
+    // This returns -1 if there is no such field or if the type is not a
+    // structure, so we can do this before querying the type kind, which is
+    // relatively expensive and not needed on this common path.
+    //
+    SlangInt fieldIndex = m_typeLayout->findFieldIndexByName(name, nameEnd);
+    if (fieldIndex != -1)
     {
-        // The easy/expected case is when the value has a structure type.
-        //
-    case slang::TypeReflection::Kind::Struct:
-    {
-        // We start by looking up the index of a field matching `name`.
-        //
-        // If there is no such field, we have an error.
-        //
-        SlangInt fieldIndex = m_typeLayout->findFieldIndexByName(name, nameEnd);
-        if (fieldIndex == -1)
-            break;
-
         // Once we know the index of the field being referenced,
         // we create a cursor to point at the field, based on
         // the offset information already in this cursor, plus
@@ -270,8 +263,10 @@ inline Result ShaderCursor::getField(const char* name, const char* nameEnd, Shad
 
         outCursor = fieldCursor;
         return SLANG_OK;
-        break;
     }
+
+    switch (getReflectionCache().kind)
+    {
     // In some cases the user might be trying to acess a field by name
     // from a cursor that references a constant buffer or parameter block,
     // and in these cases we want the access to Just Work.
