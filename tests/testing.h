@@ -346,6 +346,9 @@ struct DeviceExtraOptions
     AftermathFlags aftermathFlags = AftermathFlags::Default;
 };
 
+/// The debug callback that testing devices use: errors (e.g. validation errors) fail the test.
+IDebugCallback* getTestingDebugCallback();
+
 ComPtr<IDevice> createTestingDevice(
     GpuTestContext* ctx,
     DeviceType deviceType,
