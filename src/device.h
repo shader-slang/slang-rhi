@@ -338,12 +338,27 @@ public:
         SubresourceLayout* outLayout
     ) override;
 
+    // Default implementation uses encoder.copyBuffer to copy to the read-back heap.
+    // Read-back buffers are mapped directly after waiting for the graphics queue.
+    virtual SLANG_NO_THROW Result SLANG_MCALL readBuffer(
+        IBuffer* buffer,
+        Offset offset,
+        Size size,
+        void* outData
+    ) override;
+
     virtual SLANG_NO_THROW Result SLANG_MCALL readBuffer(
         IBuffer* buffer,
         Offset offset,
         Size size,
         ISlangBlob** outBlob
     ) override;
+
+    /// Upload data to a buffer by staging it in the upload heap and recording a copy into the graphics
+    /// queue's deferred work (see CommandQueue::encodeDeferred). The copy is submitted ahead of the next
+    /// submission on the graphics queue. Shared buffers are flushed and waited on, so other APIs can
+    /// access them immediately. Only supported on backends that submit deferred work.
+    Result uploadBufferDataInternal(IBuffer* buffer, Offset offset, Size size, const void* data);
 
     // Provides a default implementation that returns SLANG_E_NOT_AVAILABLE.
     virtual SLANG_NO_THROW Result SLANG_MCALL getTextureAllocationInfo(

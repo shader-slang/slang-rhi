@@ -186,7 +186,10 @@ ShaderTableImpl::PipelineData* ShaderTableImpl::getPipelineData(RayTracingPipeli
     SLANG_RHI_ASSERT((bufferAddress + tableOffset) % tableAlignment == 0);
 
     BufferImpl* bufferImpl = checked_cast<BufferImpl*>(buffer.get());
-    if (SLANG_FAILED(device->uploadBufferInitData(bufferImpl, tableOffset, tableSize, tableData.get())))
+    // This runs while the command buffer that dispatches rays is being recorded (in finish()). The upload
+    // is deferred to the graphics queue's next submission, which is the earliest submission that can
+    // contain that command buffer, and executes ahead of it.
+    if (SLANG_FAILED(device->uploadBufferDataInternal(bufferImpl, tableOffset, tableSize, tableData.get())))
     {
         SLANG_RHI_ASSERT_FAILURE("Failed to upload shader table data");
         return nullptr;

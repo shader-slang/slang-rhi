@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <thread>
+#include <vector>
 
 using namespace rhi;
 using namespace rhi::testing;
@@ -540,4 +541,60 @@ GPU_TEST_CASE("device-lifetime-in-flight-command-buffer-bound-resources", (ALL &
     }
 
     CHECK_EQ(gResourceCount.load(), resourceCountBefore);
+}
+
+// Resource init data is recorded as deferred work that is only submitted with the next queue
+// submission. Pending deferred work must neither keep the device alive nor leak at shutdown.
+GPU_TEST_CASE("device-lifetime-pending-init-data", D3D12 | Vulkan | DontCreateDevice)
+{
+    auto warmup = createTestingDevice(ctx, ctx->deviceType, false);
+    warmup.setNull();
+    const uint64_t resourcesBefore = gResourceCount.load();
+#if SLANG_RHI_DEBUG
+    const uint64_t objectsBefore = RefObject::getObjectCount();
+#endif
+
+    std::vector<uint32_t> data(256, 0x12345678);
+
+    // releaseDeviceFirst: the resources hold the last external references and release the device.
+    for (bool releaseDeviceFirst : {false, true})
+    {
+        CAPTURE(releaseDeviceFirst);
+        auto testDevice = createTestingDevice(ctx, ctx->deviceType, false);
+
+        BufferDesc bufferDesc = {};
+        bufferDesc.size = data.size() * sizeof(uint32_t);
+        bufferDesc.memoryType = MemoryType::DeviceLocal;
+        bufferDesc.usage = BufferUsage::ShaderResource;
+        ComPtr<IBuffer> buffer;
+        REQUIRE_CALL(testDevice->createBuffer(bufferDesc, data.data(), buffer.writeRef()));
+
+        TextureDesc textureDesc = {};
+        textureDesc.format = Format::RGBA8Unorm;
+        textureDesc.size = {16, 16, 1};
+        textureDesc.usage = TextureUsage::ShaderResource;
+        SubresourceData initData = {};
+        initData.data = data.data();
+        initData.rowPitch = 16 * 4;
+        initData.slicePitch = 16 * 16 * 4;
+        ComPtr<ITexture> texture;
+        REQUIRE_CALL(testDevice->createTexture(textureDesc, &initData, texture.writeRef()));
+
+        // A texture without init data still records its initialization on Vulkan.
+        ComPtr<ITexture> texture2;
+        REQUIRE_CALL(testDevice->createTexture(textureDesc, nullptr, texture2.writeRef()));
+
+        // If pending work pinned the device, it and the retained resources would leak (checked below).
+        if (releaseDeviceFirst)
+            testDevice.setNull();
+        buffer.setNull();
+        texture.setNull();
+        texture2.setNull();
+        testDevice.setNull();
+    }
+
+    CHECK_EQ(gResourceCount.load(), resourcesBefore);
+#if SLANG_RHI_DEBUG
+    CHECK_EQ(RefObject::getObjectCount(), objectsBefore);
+#endif
 }

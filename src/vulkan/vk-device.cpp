@@ -154,12 +154,6 @@ DeviceImpl::~DeviceImpl()
         m_queue->waitAndReleaseCommandBuffers();
     }
 
-    // Check the device queue is valid else, we can't wait on it..
-    if (m_deviceQueue.isValid())
-    {
-        waitForGpu();
-    }
-
     m_shaderObjectLayoutCache = decltype(m_shaderObjectLayoutCache)();
     m_shaderCache.free();
     m_uploadHeap.release();
@@ -175,7 +169,6 @@ DeviceImpl::~DeviceImpl()
         m_queue->shutdown();
         m_queue.setNull();
     }
-    m_deviceQueue.destroy();
     m_bindlessDescriptorSet.setNull();
 
     descriptorSetAllocator.close();
@@ -2078,22 +2071,15 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     }
 
     {
-        VkQueue queue;
+        VkQueue queue = VK_NULL_HANDLE;
         m_api.vkGetDeviceQueue(m_device, m_queueFamilyIndex, 0, &queue);
-        SLANG_RETURN_ON_FAIL(m_deviceQueue.init(m_api, queue, m_queueFamilyIndex));
+        m_queue = new CommandQueueImpl(this, QueueType::Graphics);
+        m_queue->init(queue, m_queueFamilyIndex);
     }
-
-    m_queue = new CommandQueueImpl(this, QueueType::Graphics);
-    m_queue->init(m_deviceQueue.getQueue(), m_queueFamilyIndex);
 
     SLANG_RETURN_ON_FAIL(checkRequiredFeatures(desc));
 
     return SLANG_OK;
-}
-
-void DeviceImpl::waitForGpu()
-{
-    m_deviceQueue.flushAndWait();
 }
 
 Result DeviceImpl::getQueue(QueueType type, ICommandQueue** outQueue)
@@ -2103,87 +2089,6 @@ Result DeviceImpl::getQueue(QueueType type, ICommandQueue** outQueue)
         return SLANG_E_INVALID_ARG;
     }
     returnComPtrCopy(outQueue, m_queue);
-    return SLANG_OK;
-}
-
-Result DeviceImpl::readBuffer(IBuffer* buffer, Offset offset, Size size, void* outData)
-{
-    BufferImpl* bufferImpl = checked_cast<BufferImpl*>(buffer);
-    if (offset + size > bufferImpl->m_desc.size)
-    {
-        return SLANG_FAIL;
-    }
-
-    // Create a staging buffer (ReadBack memory prefers cached memory, as the CPU reads from it).
-    VkBuffer staging = VK_NULL_HANDLE;
-    VmaAllocation stagingAllocation = VK_NULL_HANDLE;
-    AllocationDesc stagingAllocationDesc;
-    stagingAllocationDesc.memoryType = MemoryType::ReadBack;
-    SLANG_RETURN_ON_FAIL(allocateVkBuffer(
-        this,
-        size,
-        VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-        stagingAllocationDesc,
-        &staging,
-        &stagingAllocation
-    ));
-    SLANG_RHI_DEFERRED({ m_memoryAllocator.destroyBuffer(staging, stagingAllocation); });
-
-    // Copy from real buffer to staging buffer
-    VkCommandBuffer commandBuffer = m_deviceQueue.getCommandBuffer();
-
-    VkBufferMemoryBarrier barrier = {};
-    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-    barrier.srcAccessMask = calcAccessFlags(bufferImpl->m_desc.defaultState);
-    barrier.dstAccessMask = calcAccessFlags(ResourceState::CopySource);
-    barrier.buffer = bufferImpl->m_buffer;
-    barrier.offset = 0;
-    barrier.size = bufferImpl->m_desc.size;
-
-    VkPipelineStageFlags srcStageFlags =
-        calcPipelineStageFlags(m_api.m_supportedShaderStageFlags, bufferImpl->m_desc.defaultState, true);
-    VkPipelineStageFlags dstStageFlags =
-        calcPipelineStageFlags(m_api.m_supportedShaderStageFlags, ResourceState::CopySource, false);
-
-    m_api.vkCmdPipelineBarrier(
-        commandBuffer,
-        srcStageFlags,
-        dstStageFlags,
-        VkDependencyFlags(0),
-        0,
-        nullptr,
-        1,
-        &barrier,
-        0,
-        nullptr
-    );
-
-    VkBufferCopy copyInfo = {};
-    copyInfo.size = size;
-    copyInfo.srcOffset = offset;
-    m_api.vkCmdCopyBuffer(commandBuffer, bufferImpl->m_buffer, staging, 1, &copyInfo);
-
-    std::swap(barrier.srcAccessMask, barrier.dstAccessMask);
-    std::swap(srcStageFlags, dstStageFlags);
-
-    m_api.vkCmdPipelineBarrier(
-        commandBuffer,
-        srcStageFlags,
-        dstStageFlags,
-        VkDependencyFlags(0),
-        0,
-        nullptr,
-        1,
-        &barrier,
-        0,
-        nullptr
-    );
-
-    m_deviceQueue.flushAndWait();
-
-    // Write out the data from the buffer
-    std::memcpy(outData, m_memoryAllocator.getAllocationInfo(stagingAllocation).pMappedData, size);
-
     return SLANG_OK;
 }
 

@@ -921,7 +921,6 @@ if(SLANG_RHI_ENABLE_VULKAN)
         src/vulkan/vk-buffer.cpp
         src/vulkan/vk-command.cpp
         src/vulkan/vk-descriptor-allocator.cpp
-        src/vulkan/vk-device-queue.cpp
         src/vulkan/vk-device.cpp
         src/vulkan/vk-fence.cpp
         src/vulkan/vk-heap.cpp

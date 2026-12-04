@@ -5,6 +5,7 @@
 #include "heap.h"
 #include "resource-heap.h"
 #include "debug-layer/debug-device.h"
+#include "core/deferred.h"
 
 #include <algorithm>
 #include <cstdarg>
@@ -1011,6 +1012,80 @@ Result Device::readTexture(
         *outLayout = layout;
 
     returnComPtr(outBlob, blob);
+    return SLANG_OK;
+}
+
+Result Device::readBuffer(IBuffer* buffer, Offset offset, Size size, void* outData)
+{
+    if (!buffer || !outData)
+        return SLANG_E_INVALID_ARG;
+    const BufferDesc& desc = buffer->getDesc();
+    if (offset > desc.size || size > desc.size - offset)
+        return SLANG_E_INVALID_ARG;
+    if (size == 0)
+        return SLANG_OK;
+
+    ComPtr<ICommandQueue> queue;
+    SLANG_RETURN_ON_FAIL(getQueue(QueueType::Graphics, queue.writeRef()));
+
+    // Read-back buffers cannot be used as copy sources on all backends; map them directly.
+    if (desc.memoryType == MemoryType::ReadBack)
+    {
+        SLANG_RETURN_ON_FAIL(queue->waitOnHost());
+        void* mappedData = nullptr;
+        SLANG_RETURN_ON_FAIL(mapBuffer(buffer, CpuAccessMode::Read, &mappedData));
+        std::memcpy(outData, (const uint8_t*)mappedData + offset, size);
+        SLANG_RETURN_ON_FAIL(unmapBuffer(buffer));
+        return SLANG_OK;
+    }
+
+    ComPtr<ICommandEncoder> commandEncoder;
+    SLANG_RETURN_ON_FAIL(queue->createCommandEncoder(commandEncoder.writeRef()));
+
+    StagingHeap::Allocation stagingAllocation;
+    SLANG_RETURN_ON_FAIL(m_readbackHeap.alloc(size, 4, {}, &stagingAllocation));
+    SLANG_RHI_DEFERRED({ m_readbackHeap.free(stagingAllocation); });
+
+    commandEncoder->copyBuffer(stagingAllocation.getBuffer(), stagingAllocation.getOffset(), buffer, offset, size);
+
+    ComPtr<ICommandBuffer> commandBuffer;
+    SLANG_RETURN_ON_FAIL(commandEncoder->finish(commandBuffer.writeRef()));
+    SLANG_RETURN_ON_FAIL(checked_cast<CommandQueue*>(queue.get())->submitInternal(commandBuffer));
+    SLANG_RETURN_ON_FAIL(queue->waitOnHost());
+
+    void* mappedData = nullptr;
+    SLANG_RETURN_ON_FAIL(m_readbackHeap.map(stagingAllocation, &mappedData));
+    std::memcpy(outData, mappedData, size);
+    SLANG_RETURN_ON_FAIL(m_readbackHeap.unmap(stagingAllocation));
+
+    return SLANG_OK;
+}
+
+Result Device::uploadBufferDataInternal(IBuffer* buffer, Offset offset, Size size, const void* data)
+{
+    if (!buffer || !data || size == 0)
+        return SLANG_E_INVALID_ARG;
+    const BufferDesc& desc = buffer->getDesc();
+    if (offset > desc.size || size > desc.size - offset)
+        return SLANG_E_INVALID_ARG;
+
+    ComPtr<ICommandQueue> queue;
+    SLANG_RETURN_ON_FAIL(getQueue(QueueType::Graphics, queue.writeRef()));
+    CommandQueue* queueImpl = checked_cast<CommandQueue*>(queue.get());
+
+    // The deferred command buffer retains the destination buffer and the staging allocation until the
+    // copy has executed, and restores the buffer's default state at the end.
+    SLANG_RETURN_ON_FAIL(queueImpl->encodeDeferred(
+        [&](CommandEncoder* encoder) { return encoder->uploadBufferData(buffer, offset, size, data); }
+    ));
+
+    // Shared buffers can be accessed by other APIs immediately after creation.
+    // Waiting on the queue submits the deferred work first.
+    if (is_set(desc.usage, BufferUsage::Shared))
+    {
+        SLANG_RETURN_ON_FAIL(queue->waitOnHost());
+    }
+
     return SLANG_OK;
 }
 

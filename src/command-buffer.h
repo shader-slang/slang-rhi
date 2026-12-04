@@ -15,6 +15,8 @@
 
 #include "rhi-shared-fwd.h"
 
+#include <functional>
+#include <mutex>
 #include <set>
 
 namespace rhi {
@@ -53,9 +55,33 @@ public:
     /// for its next submit (e.g. pending surface synchronization on Vulkan).
     virtual Result submitInternal(ICommandBuffer* commandBuffer) { return submit(commandBuffer); }
 
+    /// Record internal work, such as resource initialization, into this queue's deferred command
+    /// encoder. Deferred work is not submitted immediately. Backends supporting deferred work
+    /// (D3D12, Vulkan) flush it as a separate submission at the start of submit() and waitOnHost(),
+    /// so it executes before any work that can observe it, and only submit() and waitOnHost() access
+    /// the native queue. Thread-safe.
+    /// The callback runs while holding the deferred-work mutex, so it must only record commands: it must
+    /// not call submit(), waitOnHost() or anything else that flushes deferred work, which would deadlock.
+    Result encodeDeferred(const std::function<Result(CommandEncoder*)>& func);
+
+    /// Finish the deferred command encoder. Returns a null command buffer if there is no deferred work.
+    /// Thread-safe.
+    Result finishDeferred(ComPtr<ICommandBuffer>& outCommandBuffer);
+
+    /// Submit deferred work now (via submitInternal).
+    Result flushDeferred();
+
+    /// Discard deferred work without submitting it. Used during device shutdown.
+    void discardDeferred();
+
 public:
     QueueType m_type;
     TransientBufferHeap m_constantBufferHeap;
+
+private:
+    std::mutex m_deferredMutex;
+    // Held as an internal reference so that pending work does not keep the device alive.
+    InternalRefPtr<CommandEncoder> m_deferredEncoder;
 };
 
 class RenderPassEncoder : public IRenderPassEncoder
