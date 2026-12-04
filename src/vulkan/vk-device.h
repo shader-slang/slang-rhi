@@ -264,8 +264,6 @@ public:
     VkDebugUtilsMessengerEXT m_debugReportCallback = VK_NULL_HANDLE;
 
     VkDevice m_device = VK_NULL_HANDLE;
-    bool m_hasSubgroupSizeControl = false;
-    bool m_hasExtendedDynamicState = false;
     bool m_supportsImageView2DOn3DImage = true;
     CalibratedTimestampSupport m_calibratedTimestampSupport;
 
@@ -296,12 +294,6 @@ public:
     RefPtr<BindlessDescriptorSet> m_bindlessDescriptorSet;
 
     VkSampler m_defaultSampler = VK_NULL_HANDLE;
-
-    /// API version the Vulkan instance was created with.
-    /// User-provided instances (DeviceDesc::existingDeviceHandles) are assumed to be created with
-    /// Vulkan 1.1 or newer: the actual version cannot be queried from a VkInstance, and VMA uses
-    /// Vulkan 1.1 core functions. A Vulkan 1.0 instance is not supported.
-    uint32_t m_instanceApiVersion = VK_API_VERSION_1_1;
 
     /// Allocator used for all device memory allocations (buffers, textures, heaps, resource heaps).
     MemoryAllocator m_memoryAllocator;
