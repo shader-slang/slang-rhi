@@ -139,7 +139,7 @@ jobs:
       # The 'parallel' flag distributes tests across worker processes (-jobs).
       - name: Unit Tests
         if: contains(matrix.flags, 'unit-test')
-        run: ./slang-rhi-tests -check-devices "-require-devices=${{ matrix.required_devices }}" ${{ contains(matrix.flags, 'parallel') && '-jobs=2 -test-timeout=600' || '' }}
+        run: ./slang-rhi-tests -check-devices "-require-devices=${{ matrix.required_devices }}" ${{ contains(matrix.flags, 'parallel') && '-jobs=4 -test-timeout=600' || '' }}
         working-directory: build/${{matrix.config}}
 
       - name: Unit Tests (OptiX 8.0)
@@ -153,12 +153,15 @@ jobs:
         working-directory: build/${{matrix.config}}
 
       # Process scheduling for -jobs; these checks do not require a GPU.
+      # Single-line steps run in the runner's default shell (bash is not
+      # available on every self-hosted Windows runner).
+      - name: Build Parallel Runner Tests
+        if: contains(matrix.flags, 'unit-test')
+        run: cmake --build build --config ${{matrix.config}} --target doctest-parallel-tests
+
       - name: Parallel Runner Tests
         if: contains(matrix.flags, 'unit-test')
-        shell: bash
-        run: |
-          cmake --build build --config ${{matrix.config}} --target doctest-parallel-tests
-          ${{ runner.os == 'Windows' && 'python' || 'python3' }} tests/doctest-parallel/test-doctest-parallel.py build/${{matrix.config}}/doctest-parallel-tests
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} tests/doctest-parallel/test-doctest-parallel.py build/${{matrix.config}}/doctest-parallel-tests
 
       - name: Coverage Report
         id: coverage
