@@ -2,6 +2,7 @@
 
 #include "vk-base.h"
 #include "vk-bindless-descriptor-set.h"
+#include "vk-memory-allocator.h"
 
 #include <string>
 #include <vector>
@@ -253,23 +254,6 @@ public:
 
     void _labelObject(uint64_t object, VkObjectType objectType, const char* label);
 
-    void _transitionImageLayout(
-        VkImage image,
-        VkFormat format,
-        const TextureDesc& desc,
-        VkImageLayout oldLayout,
-        VkImageLayout newLayout
-    );
-
-    void _transitionImageLayout(
-        VkCommandBuffer commandBuffer,
-        VkImage image,
-        VkFormat format,
-        const TextureDesc& desc,
-        VkImageLayout oldLayout,
-        VkImageLayout newLayout
-    );
-
     uint32_t getQueueFamilyIndex(QueueType queueType);
 
 public:
@@ -311,7 +295,16 @@ public:
     DescriptorSetAllocator descriptorSetAllocator;
     RefPtr<BindlessDescriptorSet> m_bindlessDescriptorSet;
 
-    VkSampler m_defaultSampler;
+    VkSampler m_defaultSampler = VK_NULL_HANDLE;
+
+    /// API version the Vulkan instance was created with.
+    /// User-provided instances (DeviceDesc::existingDeviceHandles) are assumed to be created with
+    /// Vulkan 1.1 or newer: the actual version cannot be queried from a VkInstance, and VMA uses
+    /// Vulkan 1.1 core functions. A Vulkan 1.0 instance is not supported.
+    uint32_t m_instanceApiVersion = VK_API_VERSION_1_1;
+
+    /// Allocator used for all device memory allocations (buffers, textures, heaps, resource heaps).
+    MemoryAllocator m_memoryAllocator;
 
 #if SLANG_RHI_ENABLE_AFTERMATH
     /// Aftermath crash dumper (null if Aftermath is not enabled).

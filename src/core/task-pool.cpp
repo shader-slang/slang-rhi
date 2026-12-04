@@ -1,6 +1,7 @@
 #include "task-pool.h"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <exception>
@@ -40,6 +41,11 @@ ITaskPool* BlockingTaskPool::getInterface(const Guid& guid)
     if (guid == ISlangUnknown::getTypeGuid() || guid == ITaskPool::getTypeGuid())
         return static_cast<ITaskPool*>(this);
     return nullptr;
+}
+
+uint32_t BlockingTaskPool::getWorkerCount()
+{
+    return 0;
 }
 
 ITaskPool::TaskHandle BlockingTaskPool::submitTask(
@@ -458,6 +464,11 @@ ThreadedTaskPool::ThreadedTaskPool(int workerCount)
 ThreadedTaskPool::~ThreadedTaskPool()
 {
     delete m_pool;
+}
+
+uint32_t ThreadedTaskPool::getWorkerCount()
+{
+    return uint32_t(m_pool->m_workerThreads.size());
 }
 
 ITaskPool::TaskHandle ThreadedTaskPool::submitTask(

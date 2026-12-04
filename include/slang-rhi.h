@@ -2618,6 +2618,8 @@ struct SamplePosition
 struct RenderState
 {
     uint32_t stencilRef = 0;
+    /// Constant blend color (RGBA), used by BlendFactor::BlendColor and BlendFactor::InvBlendColor.
+    float blendConstant[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     Viewport viewports[16];
     uint32_t viewportCount = 0;
     /// One per viewport: scissorRectCount must equal viewportCount.
@@ -3617,10 +3619,25 @@ public:
     ) = 0;
 };
 
+/// Provides the slang global session to device initialization (see SlangDesc::slangGlobalSessionProvider).
+class ISlangGlobalSessionProvider
+{
+public:
+    /// Called at most once per createDevice call, on the thread creating the device. May block, for example while
+    /// another thread creates the global session. Writes a new reference to the global session to outGlobalSession,
+    /// which the device takes ownership of. Returning a failure fails device creation.
+    virtual SLANG_NO_THROW Result SLANG_MCALL getSlangGlobalSession(slang::IGlobalSession** outGlobalSession) = 0;
+};
+
 struct SlangDesc
 {
     /// (optional) A slang global session object, if null a new one will be created.
     slang::IGlobalSession* slangGlobalSession = nullptr;
+
+    /// (optional) Provides the slang global session if slangGlobalSession is null. Device initialization asks for it
+    /// only when it first needs it, after creating the native device, so the application can create the global
+    /// session in parallel to creating the device.
+    ISlangGlobalSessionProvider* slangGlobalSessionProvider = nullptr;
 
     SlangMatrixLayoutMode defaultMatrixLayoutMode = SLANG_MATRIX_LAYOUT_ROW_MAJOR;
 
@@ -3697,6 +3714,7 @@ struct DeviceDesc
     // The device's handles (if they exist) and their associated API. For D3D12, this contains a single
     // NativeHandle for the ID3D12Device. For Vulkan, the first NativeHandle is the VkInstance, the second is the
     // VkPhysicalDevice, and the third is the VkDevice.
+    // The VkInstance must be created with Vulkan 1.1 or newer.
     // For CUDA, this contains a handle for the device and/or a handle for the context. If context is provided,
     // device is ignored (and retreived from context). If only device is provided, a context is created for it.
     DeviceNativeHandles existingDeviceHandles;
@@ -3770,7 +3788,13 @@ struct DeviceDesc
     bool enableRayTracing = true;
 
     /// Size of a page in staging heap.
+    /// Allocations larger than a page get a dedicated page (rounded up to a multiple of the page size).
     Size stagingHeapPageSize = 16 * 1024 * 1024;
+
+    /// Maximum amount of empty staging memory (in bytes) each staging heap keeps around for reuse.
+    /// Empty pages beyond this budget are released, least recently used first.
+    /// Retaining pages avoids re-creating staging buffers for repeated large uploads/readbacks.
+    Size stagingHeapRetainSize = 256 * 1024 * 1024;
 
     // Configuration for bindless resources.
     BindlessDesc bindless = {};
@@ -3886,6 +3910,10 @@ public:
         ITexture** outTexture
     ) = 0;
 
+    /// Create a texture from a shared handle exported by another device (see ITexture::getSharedHandle).
+    /// The handle must refer to memory that was allocated for this texture alone (on Vulkan, a
+    /// dedicated allocation using VkMemoryDedicatedAllocateInfo; on D3D12, a committed resource).
+    /// Textures exported by slang-rhi always meet this requirement.
     virtual SLANG_NO_THROW Result SLANG_MCALL createTextureFromSharedHandle(
         NativeHandle handle,
         const TextureDesc& desc,
@@ -3913,6 +3941,8 @@ public:
         IBuffer** outBuffer
     ) = 0;
 
+    /// Create a buffer from a shared handle exported by another device (see IBuffer::getSharedHandle).
+    /// The same dedicated memory requirement as for createTextureFromSharedHandle() applies.
     virtual SLANG_NO_THROW Result SLANG_MCALL createBufferFromSharedHandle(
         NativeHandle handle,
         const BufferDesc& desc,
@@ -4444,6 +4474,12 @@ public:
     ///
     /// \param group Task group handle to wait on and release. Must not be null.
     virtual SLANG_NO_THROW void SLANG_MCALL waitAndReleaseTaskGroup(TaskGroupHandle group) = 0;
+
+    /// \brief Get the number of worker threads.
+    ///
+    /// \return The number of threads, other than the caller, that can run submitted tasks
+    /// concurrently; 0 if tasks run inline on the submitting thread.
+    virtual SLANG_NO_THROW uint32_t SLANG_MCALL getWorkerCount() = 0;
 };
 
 class IPersistentCache : public ISlangUnknown

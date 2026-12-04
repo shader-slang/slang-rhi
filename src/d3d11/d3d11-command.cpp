@@ -14,8 +14,6 @@
 
 #include "core/platform.h"
 
-#include <chrono>
-#include <thread>
 
 namespace rhi::d3d11 {
 
@@ -92,6 +90,7 @@ public:
     void cmdConvertCooperativeVectorMatrix(const commands::ConvertCooperativeVectorMatrix& cmd);
     void cmdSetBufferState(const commands::SetBufferState& cmd);
     void cmdSetTextureState(const commands::SetTextureState& cmd);
+    void cmdInitializeTexture(const commands::InitializeTexture& cmd);
     void cmdGlobalBarrier(const commands::GlobalBarrier& cmd);
     void cmdAliasResources(const commands::AliasResources& cmd);
     void cmdPushDebugGroup(const commands::PushDebugGroup& cmd);
@@ -436,7 +435,7 @@ void CommandExecutor::cmdBeginRenderPass(const commands::BeginRenderPass& cmd)
         {
             m_immediateContext->ClearDepthStencilView(
                 checked_cast<TextureViewImpl*>(attachment.view)->getDSV(),
-                D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL,
+                clearFlags,
                 attachment.depthClearValue,
                 attachment.stencilClearValue
             );
@@ -499,6 +498,12 @@ void CommandExecutor::cmdSetRenderState(const commands::SetRenderState& cmd)
     bool updatePipeline = !m_renderStateValid || cmd.pipeline != m_renderPipeline;
     bool updateBindings = updatePipeline || cmd.bindingData != m_bindingData;
     bool updateDepthStencilState = !m_renderStateValid || state.stencilRef != m_renderState.stencilRef;
+    bool updateBlendState = updatePipeline || !arraysEqual(
+                                                  SLANG_COUNT_OF(state.blendConstant),
+                                                  SLANG_COUNT_OF(m_renderState.blendConstant),
+                                                  state.blendConstant,
+                                                  m_renderState.blendConstant
+                                              );
     // A new pipeline can change stream strides even if the buffers are unchanged.
     bool updateVertexBuffers = updatePipeline || !arraysEqual(
                                                      state.vertexBufferCount,
@@ -511,8 +516,8 @@ void CommandExecutor::cmdSetRenderState(const commands::SetRenderState& cmd)
                              state.indexBuffer.offset != m_renderState.indexBuffer.offset;
     bool updateViewports =
         !m_renderStateValid ||
-        arraysEqual(state.viewportCount, m_renderState.viewportCount, state.viewports, m_renderState.viewports);
-    bool updateScissorRects = !m_renderStateValid || arraysEqual(
+        !arraysEqual(state.viewportCount, m_renderState.viewportCount, state.viewports, m_renderState.viewports);
+    bool updateScissorRects = !m_renderStateValid || !arraysEqual(
                                                          state.scissorRectCount,
                                                          m_renderState.scissorRectCount,
                                                          state.scissorRects,
@@ -530,11 +535,12 @@ void CommandExecutor::cmdSetRenderState(const commands::SetRenderState& cmd)
         m_immediateContext->VSSetShader(m_renderPipeline->m_vertexShader, nullptr, 0);
         m_immediateContext->RSSetState(m_renderPipeline->m_rasterizerState);
         m_immediateContext->PSSetShader(m_renderPipeline->m_pixelShader, nullptr, 0);
-        m_immediateContext->OMSetBlendState(
-            m_renderPipeline->m_blendState,
-            m_renderPipeline->m_blendColor,
-            m_renderPipeline->m_sampleMask
-        );
+    }
+
+    if (updateBlendState)
+    {
+        m_immediateContext
+            ->OMSetBlendState(m_renderPipeline->m_blendState, state.blendConstant, m_renderPipeline->m_sampleMask);
     }
 
     if (updateBindings)
@@ -680,7 +686,7 @@ void CommandExecutor::cmdDraw(const commands::Draw& cmd)
         cmd.args.vertexCount,
         cmd.args.instanceCount,
         cmd.args.startVertexLocation,
-        cmd.args.startIndexLocation
+        cmd.args.startInstanceLocation
     );
 }
 
@@ -883,6 +889,11 @@ void CommandExecutor::cmdAliasResources(const commands::AliasResources& cmd)
     SLANG_UNUSED(cmd);
 }
 
+void CommandExecutor::cmdInitializeTexture(const commands::InitializeTexture& cmd)
+{
+    SLANG_UNUSED(cmd);
+}
+
 void CommandExecutor::cmdGlobalBarrier(const commands::GlobalBarrier& cmd)
 {
     SLANG_UNUSED(cmd);
@@ -982,7 +993,7 @@ Result CommandQueueImpl::waitOnHost()
     // for seconds on some D3D11 drivers even after an explicit Flush above.
     while ((hr = device->m_immediateContext->GetData(m_waitQuery, nullptr, 0, 0)) == S_FALSE)
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        sleepMilliseconds(1);
     }
     SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, device);
 
@@ -1030,7 +1041,7 @@ Result CommandQueueImpl::getTimestampCalibration(TimestampCalibration* outCalibr
     HRESULT hr = S_FALSE;
     while ((hr = device->m_immediateContext->GetData(disjointQuery, &disjointData, sizeof(disjointData), 0)) == S_FALSE)
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        sleepMilliseconds(1);
     }
     SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, device);
     const uint64_t after = getCpuTimestamp();
@@ -1045,7 +1056,7 @@ Result CommandQueueImpl::getTimestampCalibration(TimestampCalibration* outCalibr
     while ((hr = device->m_immediateContext->GetData(timestampQuery, &gpuTimestamp, sizeof(gpuTimestamp), 0)) ==
            S_FALSE)
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        sleepMilliseconds(1);
     }
     SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, device);
 

@@ -3,8 +3,6 @@
 
 #include "d3d/d3d-utils.h"
 
-#include <thread>
-#include <chrono>
 
 namespace rhi::d3d11 {
 
@@ -137,7 +135,7 @@ Result QueryPoolImpl::getResult(uint32_t queryIndex, uint32_t count, uint64_t* o
             S_FALSE
         )
         {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            sleepMilliseconds(1);
         }
         SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, device);
         if (disjointData.Disjoint || disjointData.Frequency == 0)
@@ -149,7 +147,7 @@ Result QueryPoolImpl::getResult(uint32_t queryIndex, uint32_t count, uint64_t* o
         while ((hr = device->m_immediateContext->GetData(query.timestampQuery, outData + i, sizeof(uint64_t), 0)) ==
                S_FALSE)
         {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            sleepMilliseconds(1);
         }
         SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, device);
     }

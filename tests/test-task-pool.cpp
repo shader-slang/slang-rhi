@@ -2,6 +2,8 @@
 
 #include "core/task-pool.h"
 
+#include <algorithm>
+#include <atomic>
 #include <thread>
 
 using namespace rhi;
@@ -223,6 +225,16 @@ TEST_CASE("task-pool-threaded-single-worker")
 {
     ComPtr<ITaskPool> pool(new ThreadedTaskPool(1));
     testTaskPool(pool, 1);
+}
+
+// A BlockingTaskPool runs tasks inline (0 workers); a ThreadedTaskPool reports its thread count.
+TEST_CASE("task-pool-worker-count")
+{
+    CHECK_EQ(ComPtr<ITaskPool>(new BlockingTaskPool())->getWorkerCount(), 0u);
+    CHECK_EQ(ComPtr<ITaskPool>(new ThreadedTaskPool(1))->getWorkerCount(), 1u);
+    CHECK_EQ(ComPtr<ITaskPool>(new ThreadedTaskPool(3))->getWorkerCount(), 3u);
+    uint32_t defaultWorkerCount = std::max(1u, std::thread::hardware_concurrency());
+    CHECK_EQ(ComPtr<ITaskPool>(new ThreadedTaskPool())->getWorkerCount(), defaultWorkerCount);
 }
 
 // Work-stealing tests use a single worker thread so the waiting caller also

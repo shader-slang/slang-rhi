@@ -50,6 +50,7 @@ option(SLANG_RHI_ENABLE_ASAN "Enable AddressSanitizer (clang only)" OFF)
 option(SLANG_RHI_ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer (clang only)" OFF)
 option(SLANG_RHI_ENABLE_TSAN "Enable ThreadSanitizer (clang only)" OFF)
 option(SLANG_RHI_INSTALL "Install library" ON)
+option(SLANG_RHI_ENABLE_PCH "Use precompiled headers to speed up building the library" OFF)
 
 # Configure coverage flags
 if(SLANG_RHI_ENABLE_COVERAGE)
@@ -506,7 +507,8 @@ endif()
 
 # Setup VulkanMemoryAllocator
 if(SLANG_RHI_ENABLE_VULKAN)
-    add_library(slang-rhi-vma STATIC)
+    add_library(slang-rhi-vma OBJECT)
+    set_target_properties(slang-rhi-vma PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_sources(slang-rhi-vma PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/vma/vk_mem_alloc.cpp)
     target_include_directories(slang-rhi-vma PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/external/vma)
     target_link_libraries(slang-rhi-vma PUBLIC slang-rhi-vulkan-headers)
@@ -919,12 +921,12 @@ if(SLANG_RHI_ENABLE_VULKAN)
         src/vulkan/vk-bindless-descriptor-set.cpp
         src/vulkan/vk-buffer.cpp
         src/vulkan/vk-command.cpp
-        src/vulkan/vk-descriptor-set-composition.cpp
         src/vulkan/vk-descriptor-allocator.cpp
         src/vulkan/vk-device-queue.cpp
         src/vulkan/vk-device.cpp
         src/vulkan/vk-fence.cpp
         src/vulkan/vk-heap.cpp
+        src/vulkan/vk-memory-allocator.cpp
         src/vulkan/vk-resource-heap.cpp
         src/vulkan/vk-pipeline.cpp
         src/vulkan/vk-query.cpp
@@ -1040,6 +1042,22 @@ target_compile_definitions(slang-rhi
 target_compile_features(slang-rhi PRIVATE cxx_std_20)
 set_target_properties(slang-rhi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# Precompiled headers. Most of the compile time is spent parsing the same standard library and Slang
+# headers in every translation unit.
+if(SLANG_RHI_ENABLE_PCH)
+    target_precompile_headers(slang-rhi PRIVATE
+        $<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/src/pch.h>
+    )
+    # Exclude sources that define macros affecting the headers they include
+    # or that are compiled with different include directories.
+    get_target_property(slang_rhi_sources slang-rhi SOURCES)
+    foreach(source IN LISTS slang_rhi_sources)
+        if(source MATCHES "(cuda-driver-api\\.cpp|optix-api-impl-.*\\.cpp|\\.mm)$")
+            set_source_files_properties(${source} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+        endif()
+    endforeach()
+endif()
+
 # Native tests require linking statically due to reaching into internal details of the RHI implementation.
 if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
     add_library(doctest INTERFACE)
@@ -1062,6 +1080,7 @@ if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
         tests/test-execute-callback.cpp
         tests/test-block-allocator.cpp
         tests/test-benchmark-command.cpp
+        tests/test-benchmark-texture-upload.cpp
         tests/test-bindless.cpp
         tests/test-bind-pointers.cpp
         tests/test-blob.cpp
@@ -1091,6 +1110,7 @@ if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
         tests/test-cooperative-launch.cpp
         tests/test-cooperative-matrix.cpp
         tests/test-cooperative-vector.cpp
+        tests/test-cpu-dispatch.cpp
         tests/test-cuda-external-devices.cpp
         tests/test-deferred-delete.cpp
         tests/test-device-from-handle.cpp
@@ -1141,8 +1161,10 @@ if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
         tests/test-shader-object-from-type-layout.cpp
         tests/test-shader-object-large.cpp
         tests/test-shader-object-resource-tracking.cpp
+        tests/test-shader-object-sub-objects.cpp
         tests/test-ring-queue.cpp
         tests/test-short-vector.cpp
+        tests/test-slang-global-session-provider.cpp
         tests/test-specialization-constant.cpp
         tests/test-staging-heap.cpp
         tests/test-transient-buffer-heap.cpp
@@ -1186,6 +1208,7 @@ if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
     target_link_libraries(slang-rhi-tests PRIVATE doctest slang-rhi-stb slang slang-rhi $<$<BOOL:${SLANG_RHI_BUILD_TESTS_WITH_GLFW}>:glfw> renderdoc)
     if(SLANG_RHI_ENABLE_VULKAN)
         target_link_libraries(slang-rhi-tests PRIVATE slang-rhi-vulkan-headers)
+        target_include_directories(slang-rhi-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/vma)
     endif()
     if(SLANG_RHI_ENABLE_WGPU)
         target_link_libraries(slang-rhi-tests PRIVATE slang-rhi-dawn)
