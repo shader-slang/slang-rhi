@@ -666,10 +666,10 @@ inline std::vector<MatrixConvertTestConfig> getMatrixConvertTestConfigs()
     return configs;
 }
 
-// The native D3D12 linear algebra API only converts the layout of a matrix, not its component type.
+// D3D12 (ConvertLinearAlgebraMatrix) only converts the layout of a matrix, not its component type.
 inline bool supportsComponentTypeConversion(IDevice* device)
 {
-    return !device->hasFeature(Feature::LinearAlgebra1);
+    return device->getDeviceType() != DeviceType::D3D12;
 }
 
 GPU_TEST_CASE("cooperative-vector-convert-matrix-host", D3D12 | Vulkan | CUDA)
