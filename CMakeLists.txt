@@ -592,6 +592,10 @@ if(SLANG_RHI_ENABLE_AGILITY_SDK AND (CMAKE_SYSTEM_NAME STREQUAL "Windows"))
     add_library(slang-rhi-agility-sdk INTERFACE)
     target_include_directories(slang-rhi-agility-sdk INTERFACE ${agility_sdk_SOURCE_DIR}/build/native/include)
     target_link_libraries(slang-rhi PUBLIC slang-rhi-agility-sdk)
+    # D3D12MA must be compiled against the same D3D12 headers as slang-rhi.
+    if(TARGET slang-rhi-d3d12ma)
+        target_link_libraries(slang-rhi-d3d12ma PRIVATE slang-rhi-agility-sdk)
+    endif()
 endif()
 
 # Fetch & setup Aftermath
