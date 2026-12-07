@@ -280,7 +280,7 @@ public:
     ) override;
 
 private:
-    void selectCooperativeVectorMode(bool nvapiCooperativeVectorSupported);
+    void selectCooperativeVectorMode(D3D_SHADER_MODEL shaderModel, bool nvapiCooperativeVectorSupported);
 
 #if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
     Result getCooperativeVectorPropertiesNative();

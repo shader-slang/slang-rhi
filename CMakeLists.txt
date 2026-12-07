@@ -555,15 +555,15 @@ if(SLANG_RHI_ENABLE_D3D12 AND (CMAKE_SYSTEM_NAME STREQUAL "Windows"))
             copy_file(${dxc_SOURCE_DIR}/bin/arm64/dxcompiler.dll .)
             copy_file(${dxc_SOURCE_DIR}/bin/arm64/dxil.dll .)
         endif()
-        if(SLANG_RHI_BUILD_TESTS)
-            # See SLANG_RHI_DXC_LINALG_HEADER_URL.
-            set(SLANG_RHI_DXC_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/_deps/dxc-include)
-            file(
-                DOWNLOAD "${SLANG_RHI_DXC_LINALG_HEADER_URL}" "${SLANG_RHI_DXC_INCLUDE_DIR}/dx/linalg.h"
-                EXPECTED_HASH "${SLANG_RHI_DXC_LINALG_HEADER_URL_HASH}"
-                TLS_VERIFY ON
-            )
-        endif()
+    endif()
+    # See SLANG_RHI_DXC_LINALG_HEADER_URL. Also needed when using an external DXC.
+    if(SLANG_RHI_BUILD_TESTS)
+        set(SLANG_RHI_DXC_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/_deps/dxc-include)
+        file(
+            DOWNLOAD "${SLANG_RHI_DXC_LINALG_HEADER_URL}" "${SLANG_RHI_DXC_INCLUDE_DIR}/dx/linalg.h"
+            EXPECTED_HASH "${SLANG_RHI_DXC_LINALG_HEADER_URL_HASH}"
+            TLS_VERIFY ON
+        )
     endif()
 endif()
 

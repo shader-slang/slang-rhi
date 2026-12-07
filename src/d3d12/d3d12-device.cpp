@@ -1242,8 +1242,10 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
         addFeature(Feature::ShaderExecutionReordering);
     }
 
-    // Needs the shader model features added above.
-    selectCooperativeVectorMode(nvapiCooperativeVectorSupported);
+    // The cooperative vector implementation must match the shader model Slang compiles for.
+    D3D_SHADER_MODEL compileShaderModel =
+        userSpecifiedShaderModel > 0 ? D3D_SHADER_MODEL(userSpecifiedShaderModel) : shaderModelData.HighestShaderModel;
+    selectCooperativeVectorMode(compileShaderModel, nvapiCooperativeVectorSupported);
 
     // Initialize slang context.
     SLANG_RETURN_ON_FAIL(m_slangContext.initialize(
@@ -2345,13 +2347,13 @@ Result DeviceImpl::createMicromap(const MicromapDesc& desc, IMicromap** outMicro
     return SLANG_OK;
 }
 
-void DeviceImpl::selectCooperativeVectorMode(bool nvapiCooperativeVectorSupported)
+void DeviceImpl::selectCooperativeVectorMode(D3D_SHADER_MODEL shaderModel, bool nvapiCooperativeVectorSupported)
 {
     m_cooperativeVectorMode = CooperativeVectorMode::None;
 
     // From Shader Model 6.10 Slang emits the native HLSL linear algebra API (dx::linalg) for cooperative
     // vectors, so the native D3D12 API must be used for everything else as well.
-    if (hasFeature(Feature::SM_6_10))
+    if (shaderModel >= D3D_SHADER_MODEL(0x6a))
     {
 #if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
         D3D12_FEATURE_DATA_LINEAR_ALGEBRA_SUPPORT linearAlgebraSupport = {};
@@ -2494,6 +2496,13 @@ Result DeviceImpl::validateCooperativeVectorMatrixConversionNative(
             enumToString(srcDesc.componentType),
             enumToString(dstDesc.componentType)
         );
+        return SLANG_E_INVALID_ARG;
+    }
+    // ConvertLinearAlgebraMatrix takes 32-bit sizes and strides.
+    if (dstDesc.size > UINT_MAX || dstDesc.rowColumnStride > UINT_MAX || srcDesc.size > UINT_MAX ||
+        srcDesc.rowColumnStride > UINT_MAX)
+    {
+        printError("convertCooperativeVectorMatrix: D3D12 does not support matrix sizes or strides above 4 GiB");
         return SLANG_E_INVALID_ARG;
     }
     if (translateLinearAlgebraDataType(srcDesc.componentType) == D3D12_LINEAR_ALGEBRA_DATATYPE_NONE)

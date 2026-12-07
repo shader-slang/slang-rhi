@@ -900,3 +900,21 @@ GPU_TEST_CASE("cooperative-vector-mul-add-inferencing-optimal", D3D12 | Vulkan |
         SKIP("cooperative vector shaders on D3D12 require Shader Model 6.10");
     testCooperativeVectorMulAdd(device, CooperativeVectorMatrixLayout::InferencingOptimal);
 }
+
+// The cooperative vector implementation follows the shader model Slang compiles for: an explicit target profile
+// below Shader Model 6.10 must not use the native D3D12 linear algebra API, even if the device supports it.
+GPU_TEST_CASE("cooperative-vector-mode-follows-target-profile", D3D12 | DontCreateDevice)
+{
+    device = createCooperativeVectorMulAddDevice(ctx);
+    if (!device->hasFeature(Feature::LinearAlgebra1))
+        SKIP("native linear algebra not supported");
+
+    DeviceDesc desc = {};
+    desc.deviceType = DeviceType::D3D12;
+    desc.adapter = getSelectedDeviceAdapter(DeviceType::D3D12);
+    desc.debugCallback = getTestingDebugCallback();
+    desc.slang.targetProfile = "sm_6_9";
+    ComPtr<IDevice> sm69Device;
+    REQUIRE_CALL(getRHI()->createDevice(desc, sm69Device.writeRef()));
+    CHECK_FALSE(sm69Device->hasFeature(Feature::LinearAlgebra1));
+}
