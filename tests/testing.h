@@ -375,6 +375,10 @@ bool isDeviceTypeSelected(DeviceType deviceType);
 
 rhi::IAdapter* getSelectedDeviceAdapter(DeviceType deviceType);
 
+/// Returns the root directory of the OptiX device headers (for DeviceDesc::optixDeviceHeaderRoot), or an empty
+/// string if they are not found.
+std::string findOptixDeviceHeaderRoot();
+
 slang::IGlobalSession* getSlangGlobalSession();
 
 const char* getTestsDir();

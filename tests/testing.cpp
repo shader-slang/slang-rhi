@@ -592,6 +592,23 @@ Result tryToChangeCurrentDebugLayerStateAndOptions(DebugLayerOptions targetDebug
     return getRHI()->setDebugLayerOptions(targetDebugLayerOptions);
 }
 
+/// Locates the OptiX device headers, or returns an empty string if they are not found. Search order:
+/// - SLANG_RHI_OPTIX_DEVICE_HEADER_INCLUDE_DIR (set at cmake configure time)
+/// - <exe path>/optix (where exe path is the directory containing the test executable)
+/// - ./optix (current working directory)
+std::string findOptixDeviceHeaderRoot()
+{
+    std::vector<std::filesystem::path> candidatePaths{
+        SLANG_RHI_OPTIX_DEVICE_HEADER_INCLUDE_DIR,
+        std::filesystem::path(exePath()).parent_path() / "optix",
+        std::filesystem::current_path() / "optix",
+    };
+    for (const auto& path : candidatePaths)
+        if (std::filesystem::is_directory(path))
+            return path.string();
+    return {};
+}
+
 ComPtr<IDevice> createTestingDevice(
     GpuTestContext* ctx,
     DeviceType deviceType,
@@ -729,30 +746,11 @@ ComPtr<IDevice> createTestingDevice(
     {
         deviceDesc.requiredOptixVersion = options().optixVersion;
 
-        // Try to locate OptiX headers from the following locations:
-        // - SLANG_RHI_OPTIX_DEVICE_HEADER_INCLUDE_DIR (set at cmake configure time)
-        // - <exe path>/optix (where exe path is the directory containing the test executable)
-        // - ./optix (current working directory)
-        auto findOptixDir = []() -> std::filesystem::path
-        {
-            std::vector<std::filesystem::path> candidatePaths{
-                SLANG_RHI_OPTIX_DEVICE_HEADER_INCLUDE_DIR,
-                std::filesystem::path(exePath()).parent_path() / "optix",
-                std::filesystem::current_path() / "optix",
-            };
-            for (const auto& path : candidatePaths)
-                if (std::filesystem::is_directory(path))
-                    return path;
-            return {};
-        };
-
-        std::filesystem::path optixDir = findOptixDir();
-        if (optixDir.empty())
+        optixHeaderRoot = findOptixDeviceHeaderRoot();
+        if (optixHeaderRoot.empty())
         {
             FAIL("OptiX headers not found");
         }
-
-        optixHeaderRoot = optixDir.string();
         deviceDesc.optixDeviceHeaderRoot = optixHeaderRoot.c_str();
     }
 #endif
@@ -941,9 +939,15 @@ DeviceAvailabilityResult checkDeviceTypeAvailable(DeviceType deviceType)
     }
 #endif
 #if SLANG_RHI_ENABLE_OPTIX
+    // Configure the OptiX headers like test devices do: with OptiX cooperative vector support, Slang needs them to
+    // compile any CUDA shader, including the one below.
+    std::string optixHeaderRoot;
     if (deviceType == DeviceType::CUDA)
     {
         desc.requiredOptixVersion = options().optixVersion;
+        optixHeaderRoot = findOptixDeviceHeaderRoot();
+        if (!optixHeaderRoot.empty())
+            desc.optixDeviceHeaderRoot = optixHeaderRoot.c_str();
     }
 #endif
 

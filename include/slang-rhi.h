@@ -3718,8 +3718,6 @@ struct DeviceDesc
     /// CUDA adds the directory matching the selected OptiX runtime to the default Slang session's
     /// NVRTC include paths. Device creation fails with SLANG_E_INVALID_ARG if that optix.h is missing.
     /// Null leaves include paths under caller control. Ignored by other backends or when OptiX is unavailable.
-    /// Must be set to use OptiX cooperative vectors in shaders: the optix_coopvec shader capability is only
-    /// enabled when it is set, because Slang then compiles every shader with the OptiX headers.
     /// When set, caller-supplied compiler options must not add competing OptiX header directories.
     /// The string only needs to remain valid until createDevice returns.
     const char* optixDeviceHeaderRoot = nullptr;
