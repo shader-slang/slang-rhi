@@ -113,12 +113,6 @@ public:
     void cmdQueryAccelerationStructureProperties(const commands::QueryAccelerationStructureProperties& cmd);
     void cmdExecuteClusterOperation(const commands::ExecuteClusterOperation& cmd);
     void cmdConvertCooperativeVectorMatrix(const commands::ConvertCooperativeVectorMatrix& cmd);
-#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
-    void cmdConvertCooperativeVectorMatrixNative(const commands::ConvertCooperativeVectorMatrix& cmd);
-#endif
-#if SLANG_RHI_ENABLE_NVAPI
-    void cmdConvertCooperativeVectorMatrixNVAPI(const commands::ConvertCooperativeVectorMatrix& cmd);
-#endif
     void cmdSetBufferState(const commands::SetBufferState& cmd);
     void cmdSetTextureState(const commands::SetTextureState& cmd);
     void cmdInitializeTexture(const commands::InitializeTexture& cmd);
@@ -1588,31 +1582,17 @@ void CommandRecorder::cmdExecuteClusterOperation(const commands::ExecuteClusterO
 
 void CommandRecorder::cmdConvertCooperativeVectorMatrix(const commands::ConvertCooperativeVectorMatrix& cmd)
 {
-    switch (m_device->m_cooperativeVectorMode)
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+    if (!m_device->hasFeature(Feature::CooperativeVector))
     {
-#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
-    case DeviceImpl::CooperativeVectorMode::Native:
-        cmdConvertCooperativeVectorMatrixNative(cmd);
-        break;
-#endif
-#if SLANG_RHI_ENABLE_NVAPI
-    case DeviceImpl::CooperativeVectorMode::NVAPI:
-        cmdConvertCooperativeVectorMatrixNVAPI(cmd);
-        break;
-#endif
-    default:
         NOT_SUPPORTED(ICommandEncoder, convertCooperativeVectorMatrix);
-        break;
+        return;
     }
-}
 
-#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
-void CommandRecorder::cmdConvertCooperativeVectorMatrixNative(const commands::ConvertCooperativeVectorMatrix& cmd)
-{
     BufferImpl* dstBuffer = checked_cast<BufferImpl*>(cmd.dstBuffer);
     BufferImpl* srcBuffer = checked_cast<BufferImpl*>(cmd.srcBuffer);
 
-    // Native mode is only selected when the runtime supports linear algebra, so the interface is always available.
+    // Cooperative vectors are only reported when the runtime supports linear algebra.
     SLANG_RHI_ASSERT(m_cmdList13);
 
     short_vector<D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_INFO> infos;
@@ -1621,7 +1601,7 @@ void CommandRecorder::cmdConvertCooperativeVectorMatrixNative(const commands::Co
         const CooperativeVectorMatrixDesc& dstDesc = cmd.dstDescs[i];
         const CooperativeVectorMatrixDesc& srcDesc = cmd.srcDescs[i];
 
-        if (SLANG_FAILED(m_device->validateCooperativeVectorMatrixConversionNative(dstDesc, srcDesc)))
+        if (SLANG_FAILED(m_device->validateCooperativeVectorMatrixConversion(dstDesc, srcDesc)))
             return;
         D3D12_LINEAR_ALGEBRA_DATATYPE dataType = translateLinearAlgebraDataType(srcDesc.componentType);
 
@@ -1649,53 +1629,11 @@ void CommandRecorder::cmdConvertCooperativeVectorMatrixNative(const commands::Co
 
     requireBufferState(dstBuffer, ResourceState::ShaderResource);
     commitBarriers();
+#else
+    SLANG_UNUSED(cmd);
+    NOT_SUPPORTED(ICommandEncoder, convertCooperativeVectorMatrix);
+#endif
 }
-#endif // SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
-
-#if SLANG_RHI_ENABLE_NVAPI
-void CommandRecorder::cmdConvertCooperativeVectorMatrixNVAPI(const commands::ConvertCooperativeVectorMatrix& cmd)
-{
-    BufferImpl* dstBuffer = checked_cast<BufferImpl*>(cmd.dstBuffer);
-    BufferImpl* srcBuffer = checked_cast<BufferImpl*>(cmd.srcBuffer);
-
-    requireBufferState(dstBuffer, ResourceState::UnorderedAccess);
-    requireBufferState(srcBuffer, ResourceState::ShaderResource);
-    commitBarriers();
-
-    short_vector<NVAPI_CONVERT_COOPERATIVE_VECTOR_MATRIX_DESC> nvDescs;
-    for (uint32_t i = 0; i < cmd.matrixCount; i++)
-    {
-        const CooperativeVectorMatrixDesc& dstDesc = cmd.dstDescs[i];
-        const CooperativeVectorMatrixDesc& srcDesc = cmd.srcDescs[i];
-        NVAPI_CONVERT_COOPERATIVE_VECTOR_MATRIX_DESC nvDesc = {};
-        nvDesc.version = NVAPI_CONVERT_COOPERATIVE_VECTOR_MATRIX_DESC_VER1;
-        nvDesc.srcSize = srcDesc.size;
-        nvDesc.srcData.bIsDeviceAlloc = true;
-        nvDesc.srcData.deviceAddress = srcBuffer->getDeviceAddress() + srcDesc.offset;
-        nvDesc.pDstSize = (size_t*)&dstDesc.size;
-        nvDesc.dstData.bIsDeviceAlloc = true;
-        nvDesc.dstData.deviceAddress = dstBuffer->getDeviceAddress() + dstDesc.offset;
-        nvDesc.srcComponentType = translateCooperativeVectorComponentType(srcDesc.componentType);
-        nvDesc.dstComponentType = translateCooperativeVectorComponentType(dstDesc.componentType);
-        nvDesc.numRows = srcDesc.rowCount;
-        nvDesc.numColumns = srcDesc.colCount;
-        nvDesc.srcLayout = translateCooperativeVectorMatrixLayout(srcDesc.layout);
-        nvDesc.srcStride = srcDesc.rowColumnStride;
-        nvDesc.dstLayout = translateCooperativeVectorMatrixLayout(dstDesc.layout);
-        nvDesc.dstStride = dstDesc.rowColumnStride;
-        nvDescs.push_back(nvDesc);
-    }
-    SLANG_RHI_NVAPI_CHECK(NvAPI_D3D12_ConvertCooperativeVectorMatrixMultiple(
-        m_device->m_device,
-        m_cmdList,
-        nvDescs.data(),
-        (NvU32)nvDescs.size()
-    ));
-
-    requireBufferState(dstBuffer, ResourceState::ShaderResource);
-    commitBarriers();
-}
-#endif // SLANG_RHI_ENABLE_NVAPI
 
 void CommandRecorder::cmdSetBufferState(const commands::SetBufferState& cmd)
 {

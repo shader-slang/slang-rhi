@@ -81,11 +81,4 @@ bool translateLinearAlgebraDataType(D3D12_LINEAR_ALGEBRA_DATATYPE type, Cooperat
 D3D12_LINEAR_ALGEBRA_MATRIX_LAYOUT translateLinearAlgebraMatrixLayout(CooperativeVectorMatrixLayout layout);
 #endif // SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
 
-#if SLANG_RHI_ENABLE_NVAPI
-NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE translateCooperativeVectorComponentType(CooperativeVectorComponentType type);
-CooperativeVectorComponentType translateCooperativeVectorComponentType(NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE type);
-NVAPI_COOPERATIVE_VECTOR_MATRIX_LAYOUT translateCooperativeVectorMatrixLayout(CooperativeVectorMatrixLayout layout);
-CooperativeVectorMatrixLayout translateCooperativeVectorMatrixLayout(NVAPI_COOPERATIVE_VECTOR_MATRIX_LAYOUT layout);
-#endif // SLANG_RHI_ENABLE_NVAPI
-
 } // namespace rhi::d3d12
