@@ -551,6 +551,21 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     // Query for ID3D12Device5 interface.
     m_device->QueryInterface<ID3D12Device5>(m_device5.writeRef());
 
+#if SLANG_RHI_D3D12_HAS_CHECK_FEATURE_SUPPORT1
+    // Use CheckFeatureSupport1 for feature queries if the runtime supports it. It fails if the SDK version is newer
+    // than the runtime, which the application selects, so pass the older of the two.
+    if (SLANG_SUCCEEDED(m_device->QueryInterface<ID3D12Device16>(m_device16.writeRef())))
+    {
+        m_featureSupportSDKVersion = D3D12_SDK_VERSION;
+        ComPtr<ID3D12DeviceConfiguration> deviceConfiguration;
+        if (SLANG_SUCCEEDED(m_device->QueryInterface<ID3D12DeviceConfiguration>(deviceConfiguration.writeRef())))
+        {
+            m_featureSupportSDKVersion =
+                std::min<UINT>(m_featureSupportSDKVersion, deviceConfiguration->GetDesc().SDKVersion);
+        }
+    }
+#endif
+
     if (getRHI()->isDebugLayersEnabled() && m_dxDebug)
     {
         ComPtr<ID3D12InfoQueue> infoQueue;
@@ -571,11 +586,9 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
             // enabled
             D3D12_FEATURE_DATA_SHADER_MODEL featureShaderModel;
             featureShaderModel.HighestShaderModel = D3D_SHADER_MODEL_6_3;
-            SLANG_SUCCEEDED(m_device->CheckFeatureSupport(
-                D3D12_FEATURE_SHADER_MODEL,
-                &featureShaderModel,
-                sizeof(featureShaderModel)
-            ));
+            SLANG_SUCCEEDED(
+                checkFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &featureShaderModel, sizeof(featureShaderModel))
+            );
 
             if (featureShaderModel.HighestShaderModel >= D3D_SHADER_MODEL_6_3)
             {
@@ -858,8 +871,7 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
         for (D3D_SHADER_MODEL shaderModel : shaderModels)
         {
             shaderModelData.HighestShaderModel = shaderModel;
-            HRESULT result =
-                m_device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shaderModelData, sizeof(shaderModelData));
+            HRESULT result = checkFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shaderModelData, sizeof(shaderModelData));
             shaderModelAttempts[shaderModelAttemptCount++] =
                 D3D12ShaderModelAttempt{shaderModel, shaderModelData.HighestShaderModel, result};
             if (SLANG_SUCCEEDED(result))
@@ -871,7 +883,7 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     }
     {
         D3D12_FEATURE_DATA_D3D12_OPTIONS options;
-        if (SLANG_SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options))))
+        if (SLANG_SUCCEEDED(checkFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options))))
         {
             // Check double precision support
             if (options.DoublePrecisionFloatShaderOps)
@@ -918,7 +930,7 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     }
     {
         D3D12_FEATURE_DATA_D3D12_OPTIONS1 options = {};
-        if (SLANG_SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &options, sizeof(options))))
+        if (SLANG_SUCCEEDED(checkFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &options, sizeof(options))))
         {
             // Check wave operations support
             if (options.WaveOps)
@@ -935,7 +947,7 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     }
     {
         D3D12_FEATURE_DATA_D3D12_OPTIONS2 options;
-        if (SLANG_SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS2, &options, sizeof(options))))
+        if (SLANG_SUCCEEDED(checkFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS2, &options, sizeof(options))))
         {
             // Check programmable sample positions support
             switch (options.ProgrammableSamplePositionsTier)
@@ -954,7 +966,7 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     }
     {
         D3D12_FEATURE_DATA_D3D12_OPTIONS3 options;
-        if (SLANG_SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, &options, sizeof(options))))
+        if (SLANG_SUCCEEDED(checkFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, &options, sizeof(options))))
         {
             // Check barycentrics support
             if (options.BarycentricsSupported)
@@ -970,7 +982,7 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     }
     {
         D3D12_FEATURE_DATA_D3D12_OPTIONS4 options;
-        if (SLANG_SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &options, sizeof(options))))
+        if (SLANG_SUCCEEDED(checkFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &options, sizeof(options))))
         {
             if (options.Native16BitShaderOpsSupported)
             {
@@ -981,7 +993,7 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     }
     {
         D3D12_FEATURE_DATA_D3D12_OPTIONS5 options;
-        if (SLANG_SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options, sizeof(options))))
+        if (SLANG_SUCCEEDED(checkFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options, sizeof(options))))
         {
             // Check ray tracing support
             if (options.RaytracingTier >= D3D12_RAYTRACING_TIER_1_0)
@@ -1002,7 +1014,7 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     }
     {
         D3D12_FEATURE_DATA_D3D12_OPTIONS6 options;
-        if (SLANG_SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS6, &options, sizeof(options))))
+        if (SLANG_SUCCEEDED(checkFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS6, &options, sizeof(options))))
         {
             // Check fragment shading rate support
             if (options.VariableShadingRateTier >= D3D12_VARIABLE_SHADING_RATE_TIER_2)
@@ -1013,7 +1025,7 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     }
     {
         D3D12_FEATURE_DATA_D3D12_OPTIONS7 options;
-        if (SLANG_SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &options, sizeof(options))))
+        if (SLANG_SUCCEEDED(checkFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &options, sizeof(options))))
         {
             // Check mesh shader support
             if (options.MeshShaderTier >= D3D12_MESH_SHADER_TIER_1)
@@ -1149,7 +1161,7 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
 
         D3D12_FEATURE_DATA_FORMAT_SUPPORT d3dFormatSupport = {formatMapping.srvFormat};
         if (SLANG_SUCCEEDED(
-                m_device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &d3dFormatSupport, sizeof(d3dFormatSupport))
+                checkFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &d3dFormatSupport, sizeof(d3dFormatSupport))
             ))
         {
             UINT flags = d3dFormatSupport.Support1;
@@ -2347,6 +2359,18 @@ Result DeviceImpl::createMicromap(const MicromapDesc& desc, IMicromap** outMicro
     return SLANG_OK;
 }
 
+HRESULT DeviceImpl::checkFeatureSupport(D3D12_FEATURE feature, void* featureSupportData, UINT featureSupportDataSize)
+{
+#if SLANG_RHI_D3D12_HAS_CHECK_FEATURE_SUPPORT1
+    if (m_device16)
+    {
+        return m_device16
+            ->CheckFeatureSupport1(feature, featureSupportData, featureSupportDataSize, m_featureSupportSDKVersion);
+    }
+#endif
+    return m_device->CheckFeatureSupport(feature, featureSupportData, featureSupportDataSize);
+}
+
 void DeviceImpl::selectCooperativeVectorMode(D3D_SHADER_MODEL shaderModel, bool nvapiCooperativeVectorSupported)
 {
     m_cooperativeVectorMode = CooperativeVectorMode::None;
@@ -2357,7 +2381,7 @@ void DeviceImpl::selectCooperativeVectorMode(D3D_SHADER_MODEL shaderModel, bool 
     {
 #if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
         D3D12_FEATURE_DATA_LINEAR_ALGEBRA_SUPPORT linearAlgebraSupport = {};
-        if (SLANG_SUCCEEDED(m_device->CheckFeatureSupport(
+        if (SLANG_SUCCEEDED(checkFeatureSupport(
                 D3D12_FEATURE_LINEAR_ALGEBRA_SUPPORT,
                 &linearAlgebraSupport,
                 sizeof(linearAlgebraSupport)
@@ -2520,20 +2544,16 @@ Result DeviceImpl::getCooperativeVectorPropertiesNative()
 {
     D3D12_FEATURE_DATA_LINEAR_ALGEBRA_OPERATION_ENUMERATION enumeration = {};
     enumeration.OperationType = D3D12_LINEAR_ALGEBRA_OPERATION_TYPE_THREAD_VECTOR_MATRIX_MULTIPLY;
-    SLANG_RETURN_ON_FAIL(m_device->CheckFeatureSupport(
-        D3D12_FEATURE_LINEAR_ALGEBRA_OPERATION_ENUMERATION,
-        &enumeration,
-        sizeof(enumeration)
-    ));
+    SLANG_RETURN_ON_FAIL(
+        checkFeatureSupport(D3D12_FEATURE_LINEAR_ALGEBRA_OPERATION_ENUMERATION, &enumeration, sizeof(enumeration))
+    );
     std::vector<D3D12_LINEAR_ALGEBRA_THREAD_VECTOR_MATRIX_MULTIPLY_ENUMERATION_ENTRY> entries(enumeration.NumEntries);
     if (entries.empty())
         return SLANG_OK;
     enumeration.ThreadVectorMatrixMultiply = entries.data();
-    SLANG_RETURN_ON_FAIL(m_device->CheckFeatureSupport(
-        D3D12_FEATURE_LINEAR_ALGEBRA_OPERATION_ENUMERATION,
-        &enumeration,
-        sizeof(enumeration)
-    ));
+    SLANG_RETURN_ON_FAIL(
+        checkFeatureSupport(D3D12_FEATURE_LINEAR_ALGEBRA_OPERATION_ENUMERATION, &enumeration, sizeof(enumeration))
+    );
     entries.resize(enumeration.NumEntries);
 
     for (const auto& entry : entries)

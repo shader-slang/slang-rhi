@@ -48,6 +48,11 @@ public:
     ComPtr<IDXGIAdapter> m_dxgiAdapter;
     ComPtr<ID3D12Device> m_device;
     ComPtr<ID3D12Device5> m_device5;
+#if SLANG_RHI_D3D12_HAS_CHECK_FEATURE_SUPPORT1
+    ComPtr<ID3D12Device16> m_device16;
+    /// SDK version passed to CheckFeatureSupport1. It must not be newer than the runtime the application selected.
+    UINT m_featureSupportSDKVersion = 0;
+#endif
 #if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
     ComPtr<ID3D12Device17> m_device17;
 #endif
@@ -323,6 +328,10 @@ private:
 #endif
 
 public:
+    /// Queries feature support, using CheckFeatureSupport1 if the runtime supports it.
+    /// The legacy CheckFeatureSupport is deprecated and does not report capability tiers added after it.
+    HRESULT checkFeatureSupport(D3D12_FEATURE feature, void* featureSupportData, UINT featureSupportDataSize);
+
 #if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
     /// Checks that ConvertLinearAlgebraMatrix supports a matrix conversion and reports an error if not.
     Result validateCooperativeVectorMatrixConversionNative(
