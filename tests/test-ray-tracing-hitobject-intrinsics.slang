@@ -475,6 +475,9 @@ void rayGenShaderMakeMotionMiss()
 }
 #endif
 
+// HitObject.TraceMotionRay is not available on the HLSL target. Slang rejects the whole module if
+// any entry point in it uses unavailable features, so exclude this entry point on D3D12.
+#if !defined(__D3D12__)
 [shader("raygeneration")]
 void rayGenShaderTraceMotionRay()
 {
@@ -495,13 +498,10 @@ void rayGenShaderTraceMotionRay()
 
     // Invoke the hit
     RayPayload payloadInvoke = {};
-#ifdef SLANG_RHI_TEST_D3D12_NATIVE_HIT_OBJECT
-    HitObject.Invoke(hitobj, payloadInvoke);
-#else
     HitObject.Invoke(sceneBVH, hitobj, payloadInvoke);
-#endif
     resultBuffer[0].invokeWasSuccess = payloadInvoke.invokeWasSuccess;
 }
+#endif
 
 [shader("raygeneration")]
 void rayGenShaderQueryRayDesc()
