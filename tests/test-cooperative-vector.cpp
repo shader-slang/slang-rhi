@@ -27,17 +27,6 @@ inline doctest::String toString(CooperativeVectorComponentType value)
 using namespace rhi;
 using namespace rhi::testing;
 
-// Cooperative vectors on D3D12 need Shader Model 6.10 (native linear algebra), but D3D12 test devices are capped at a
-// lower shader model by default. Create a device that allows Shader Model 6.10.
-inline ComPtr<IDevice> createCooperativeVectorDevice(GpuTestContext* ctx)
-{
-    DeviceExtraOptions extraOptions;
-    extraOptions.d3d12HighestShaderModel = 0x6a; // SM 6.10
-    ComPtr<IDevice> device = createTestingDevice(ctx, ctx->deviceType, false, &extraOptions);
-    REQUIRE(device);
-    return device;
-}
-
 inline size_t getCooperativeVectorComponentSize(CooperativeVectorComponentType type)
 {
     switch (type)
@@ -114,9 +103,8 @@ inline size_t computeExpectedSize(
 }
 
 
-GPU_TEST_CASE("cooperative-vector-properties", D3D12 | Vulkan | DontCreateDevice)
+GPU_TEST_CASE("cooperative-vector-properties", D3D12 | Vulkan)
 {
-    device = createCooperativeVectorDevice(ctx);
     if (!device->hasFeature(Feature::CooperativeVector))
         SKIP("cooperative vector not supported");
 
@@ -128,9 +116,8 @@ GPU_TEST_CASE("cooperative-vector-properties", D3D12 | Vulkan | DontCreateDevice
     CHECK(propertiesCount > 0);
 }
 
-GPU_TEST_CASE("cooperative-vector-get-matrix-size", D3D12 | Vulkan | CUDA | DontCreateDevice)
+GPU_TEST_CASE("cooperative-vector-get-matrix-size", D3D12 | Vulkan | CUDA)
 {
-    device = createCooperativeVectorDevice(ctx);
     if (!device->hasFeature(Feature::CooperativeVector))
         SKIP("cooperative vector not supported");
 
@@ -685,9 +672,8 @@ inline bool supportsComponentTypeConversion(IDevice* device)
     return !device->hasFeature(Feature::LinearAlgebra1);
 }
 
-GPU_TEST_CASE("cooperative-vector-convert-matrix-host", D3D12 | Vulkan | CUDA | DontCreateDevice)
+GPU_TEST_CASE("cooperative-vector-convert-matrix-host", D3D12 | Vulkan | CUDA)
 {
-    device = createCooperativeVectorDevice(ctx);
     if (!device->hasFeature(Feature::CooperativeVector))
         SKIP("cooperative vector not supported");
 
@@ -707,9 +693,8 @@ GPU_TEST_CASE("cooperative-vector-convert-matrix-host", D3D12 | Vulkan | CUDA | 
     }
 };
 
-GPU_TEST_CASE("cooperative-vector-convert-matrix-device", D3D12 | Vulkan | CUDA | DontCreateDevice)
+GPU_TEST_CASE("cooperative-vector-convert-matrix-device", D3D12 | Vulkan | CUDA)
 {
-    device = createCooperativeVectorDevice(ctx);
     if (!device->hasFeature(Feature::CooperativeVector))
         SKIP("cooperative vector not supported");
 
@@ -885,17 +870,15 @@ inline void testCooperativeVectorMulAdd(IDevice* device, CooperativeVectorMatrix
 
 // TODO: Enable CUDA once we ship the OptiX 9.1 headers. The OptiX 9.0 headers disable cooperative vectors by default
 // when compiling with NVRTC, so OptixCoopVec is undefined.
-GPU_TEST_CASE("cooperative-vector-mul-add-row-major", D3D12 | Vulkan | DontCreateDevice)
+GPU_TEST_CASE("cooperative-vector-mul-add-row-major", D3D12 | Vulkan)
 {
-    device = createCooperativeVectorDevice(ctx);
     if (!device->hasFeature(Feature::CooperativeVector))
         SKIP("cooperative vector not supported");
     testCooperativeVectorMulAdd(device, CooperativeVectorMatrixLayout::RowMajor);
 }
 
-GPU_TEST_CASE("cooperative-vector-mul-add-inferencing-optimal", D3D12 | Vulkan | DontCreateDevice)
+GPU_TEST_CASE("cooperative-vector-mul-add-inferencing-optimal", D3D12 | Vulkan)
 {
-    device = createCooperativeVectorDevice(ctx);
     if (!device->hasFeature(Feature::CooperativeVector))
         SKIP("cooperative vector not supported");
     testCooperativeVectorMulAdd(device, CooperativeVectorMatrixLayout::InferencingOptimal);
@@ -903,9 +886,8 @@ GPU_TEST_CASE("cooperative-vector-mul-add-inferencing-optimal", D3D12 | Vulkan |
 
 // Cooperative vectors on D3D12 need Shader Model 6.10. With an explicit target profile below Shader Model 6.10, Slang
 // cannot emit cooperative vector code, so the device must not report the feature even if it supports it.
-GPU_TEST_CASE("cooperative-vector-requires-sm-6-10-profile", D3D12 | DontCreateDevice)
+GPU_TEST_CASE("cooperative-vector-requires-sm-6-10-profile", D3D12)
 {
-    device = createCooperativeVectorDevice(ctx);
     if (!device->hasFeature(Feature::CooperativeVector))
         SKIP("cooperative vector not supported");
 
