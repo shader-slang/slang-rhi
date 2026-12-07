@@ -48,10 +48,11 @@ public:
     ComPtr<IDXGIAdapter> m_dxgiAdapter;
     ComPtr<ID3D12Device> m_device;
     ComPtr<ID3D12Device5> m_device5;
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+    ComPtr<ID3D12Device17> m_device17;
+#endif
 
     ComPtr<D3D12MA::Allocator> m_allocator;
-
-    D3D12_RESOURCE_HEAP_TIER m_resourceHeapTier = D3D12_RESOURCE_HEAP_TIER_1;
 
     InternalRefPtr<CommandQueueImpl> m_queue;
 
@@ -71,6 +72,18 @@ public:
     PFN_BeginEventOnCommandList m_BeginEventOnCommandList = nullptr;
     PFN_EndEventOnCommandList m_EndEventOnCommandList = nullptr;
     PFN_SetMarkerOnCommandList m_SetMarkerOnCommandList = nullptr;
+
+    D3D12_RESOURCE_HEAP_TIER m_resourceHeapTier = D3D12_RESOURCE_HEAP_TIER_1;
+
+    /// How cooperative vectors are implemented: native linear algebra for Shader Model 6.10, NVAPI below.
+    /// Matrices in optimal layouts are not compatible between the two.
+    enum class CooperativeVectorMode
+    {
+        None,
+        Native,
+        NVAPI,
+    };
+    CooperativeVectorMode m_cooperativeVectorMode = CooperativeVectorMode::None;
 
 #if SLANG_RHI_ENABLE_NVAPI
     bool m_nvapiEnabled = false;
@@ -266,7 +279,58 @@ public:
         uint32_t matrixCount
     ) override;
 
+private:
+    void selectCooperativeVectorMode(bool nvapiCooperativeVectorSupported);
+
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+    Result getCooperativeVectorPropertiesNative();
+    Result getCooperativeVectorMatrixSizeNative(
+        uint32_t rowCount,
+        uint32_t colCount,
+        CooperativeVectorComponentType componentType,
+        CooperativeVectorMatrixLayout layout,
+        size_t rowColumnStride,
+        size_t* outSize
+    );
+    Result convertCooperativeVectorMatrixNative(
+        void* dstBuffer,
+        size_t dstBufferSize,
+        const CooperativeVectorMatrixDesc* dstDescs,
+        const void* srcBuffer,
+        size_t srcBufferSize,
+        const CooperativeVectorMatrixDesc* srcDescs,
+        uint32_t matrixCount
+    );
+#endif
+
+#if SLANG_RHI_ENABLE_NVAPI
+    Result getCooperativeVectorPropertiesNVAPI();
+    Result getCooperativeVectorMatrixSizeNVAPI(
+        uint32_t rowCount,
+        uint32_t colCount,
+        CooperativeVectorComponentType componentType,
+        CooperativeVectorMatrixLayout layout,
+        size_t rowColumnStride,
+        size_t* outSize
+    );
+    Result convertCooperativeVectorMatrixNVAPI(
+        void* dstBuffer,
+        const CooperativeVectorMatrixDesc* dstDescs,
+        const void* srcBuffer,
+        const CooperativeVectorMatrixDesc* srcDescs,
+        uint32_t matrixCount
+    );
+#endif
+
 public:
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+    /// Checks that ConvertLinearAlgebraMatrix supports a matrix conversion and reports an error if not.
+    Result validateCooperativeVectorMatrixConversionNative(
+        const CooperativeVectorMatrixDesc& dstDesc,
+        const CooperativeVectorMatrixDesc& srcDesc
+    );
+#endif
+
     static void* loadProc(SharedLibraryHandle module, const char* name);
 
     Result createBuffer(

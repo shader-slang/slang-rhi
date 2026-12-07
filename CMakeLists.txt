@@ -211,6 +211,15 @@ if(NOT DEFINED SLANG_RHI_DXC_URL)
     set(SLANG_RHI_DXC_URL "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.10.2611/dxc_2026_11_26.zip")
     set(SLANG_RHI_DXC_URL_HASH "SHA256=c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113")
 endif()
+# DXC's linear algebra HLSL header (dx/linalg.h), matching the DXC version above.
+# DXC builds its HLSL headers into the compiler, but only resolves them for `#include <dx/linalg.h>`, not for the
+# `#include "dx/linalg.h"` that Slang emits for Shader Model 6.10 cooperative vectors and matrices.
+# The tests add a copy of the header to DXC's include path.
+# TODO: Remove once Slang emits `#include <dx/linalg.h>`: https://github.com/shader-slang/slang/issues/14894
+if(NOT DEFINED SLANG_RHI_DXC_LINALG_HEADER_URL)
+    set(SLANG_RHI_DXC_LINALG_HEADER_URL "https://raw.githubusercontent.com/microsoft/DirectXShaderCompiler/v1.10.2611/tools/clang/lib/Headers/hlsl/dx/linalg.h")
+    set(SLANG_RHI_DXC_LINALG_HEADER_URL_HASH "SHA256=63011ffc8263422af3ae7a9e72da9a9a179506ad8f5b66facc3fa6abad773755")
+endif()
 
 # WinPixEventRuntime
 if(NOT DEFINED SLANG_RHI_WINPIX_URL)
@@ -545,6 +554,15 @@ if(SLANG_RHI_ENABLE_D3D12 AND (CMAKE_SYSTEM_NAME STREQUAL "Windows"))
         elseif(SLANG_RHI_ARCHITECTURE MATCHES "aarch64|arm64")
             copy_file(${dxc_SOURCE_DIR}/bin/arm64/dxcompiler.dll .)
             copy_file(${dxc_SOURCE_DIR}/bin/arm64/dxil.dll .)
+        endif()
+        if(SLANG_RHI_BUILD_TESTS)
+            # See SLANG_RHI_DXC_LINALG_HEADER_URL.
+            set(SLANG_RHI_DXC_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/_deps/dxc-include)
+            file(
+                DOWNLOAD "${SLANG_RHI_DXC_LINALG_HEADER_URL}" "${SLANG_RHI_DXC_INCLUDE_DIR}/dx/linalg.h"
+                EXPECTED_HASH "${SLANG_RHI_DXC_LINALG_HEADER_URL_HASH}"
+                TLS_VERIFY ON
+            )
         endif()
     endif()
 endif()
@@ -1194,6 +1212,7 @@ if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
         SLANG_RHI_DEBUG=$<BOOL:$<CONFIG:Debug>>
         SLANG_RHI_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests"
         SLANG_RHI_NVAPI_INCLUDE_DIR="${SLANG_RHI_NVAPI_INCLUDE_DIR}"
+        SLANG_RHI_DXC_INCLUDE_DIR="${SLANG_RHI_DXC_INCLUDE_DIR}"
         SLANG_RHI_OPTIX_DEVICE_HEADER_INCLUDE_DIR="${SLANG_RHI_OPTIX_DEVICE_HEADER_INCLUDE_DIR}"
         SLANG_RHI_BUILD_TESTS_WITH_GLFW=$<BOOL:${SLANG_RHI_BUILD_TESTS_WITH_GLFW}>
         $<$<PLATFORM_ID:Windows>:NOMINMAX> # do not define min/max macros

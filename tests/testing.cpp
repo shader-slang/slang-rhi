@@ -698,6 +698,18 @@ ComPtr<IDevice> createTestingDevice(
         compilerOptions.push_back(nvapiSearchPath);
     }
 #endif
+    // Slang emits `#include "dx/linalg.h"` for Shader Model 6.10 cooperative vectors and matrices, which DXC does not
+    // resolve to its built-in copy of the header, so add a copy of the header to DXC's include path.
+    // TODO: Remove once https://github.com/shader-slang/slang/issues/14894 is fixed.
+    if (deviceType == DeviceType::D3D12 && SLANG_RHI_DXC_INCLUDE_DIR[0] != '\0')
+    {
+        slang::CompilerOptionEntry dxcSearchPath = {};
+        dxcSearchPath.name = slang::CompilerOptionName::DownstreamArgs;
+        dxcSearchPath.value.kind = slang::CompilerOptionValueKind::String;
+        dxcSearchPath.value.stringValue0 = "dxc";
+        dxcSearchPath.value.stringValue1 = "-I" SLANG_RHI_DXC_INCLUDE_DIR;
+        compilerOptions.push_back(dxcSearchPath);
+    }
 
     // Set SLANG_RHI_TEST_D3D12_NATIVE_HIT_OBJECT if NVAPI is disabled explicitly or unavailable in this build.
 #if SLANG_RHI_ENABLE_NVAPI

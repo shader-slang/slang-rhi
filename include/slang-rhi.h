@@ -184,6 +184,7 @@ enum class DeviceType
     x(ConservativeRasterization3,               "conservative-rasterization-3"                  ) \
     x(ProgrammableSamplePositions1,             "programmable-sample-positions-1"               ) \
     x(ProgrammableSamplePositions2,             "programmable-sample-positions-2"               ) \
+    x(LinearAlgebra1,                           "linear-algebra-1"                              ) \
     /* Vulkan specific features */                                                                \
     x(ShaderResourceMinLod,                     "shader-resource-min-lod"                       ) \
     x(ShaderAbort,                              "shader-abort"                                  ) \

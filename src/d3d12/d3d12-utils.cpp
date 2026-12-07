@@ -629,6 +629,102 @@ void translatePostBuildInfoDescs(
     }
 }
 
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+
+D3D12_LINEAR_ALGEBRA_DATATYPE translateLinearAlgebraDataType(CooperativeVectorComponentType type)
+{
+    switch (type)
+    {
+    case CooperativeVectorComponentType::Float16:
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT16;
+    case CooperativeVectorComponentType::Float32:
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT32;
+    case CooperativeVectorComponentType::Sint8:
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_SINT8;
+    case CooperativeVectorComponentType::Sint16:
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_SINT16;
+    case CooperativeVectorComponentType::Sint32:
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_SINT32;
+    case CooperativeVectorComponentType::Uint8:
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_UINT8;
+    case CooperativeVectorComponentType::Uint16:
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_UINT16;
+    case CooperativeVectorComponentType::Uint32:
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_UINT32;
+    case CooperativeVectorComponentType::FloatE4M3:
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT8_E4M3FN;
+    case CooperativeVectorComponentType::FloatE5M2:
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT8_E5M2;
+    // No native equivalent.
+    case CooperativeVectorComponentType::Float64:
+    case CooperativeVectorComponentType::Sint64:
+    case CooperativeVectorComponentType::Uint64:
+    case CooperativeVectorComponentType::Sint8Packed:
+    case CooperativeVectorComponentType::Uint8Packed:
+        break;
+    }
+    return D3D12_LINEAR_ALGEBRA_DATATYPE_NONE;
+}
+
+bool translateLinearAlgebraDataType(D3D12_LINEAR_ALGEBRA_DATATYPE type, CooperativeVectorComponentType& outType)
+{
+    switch (type)
+    {
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT16:
+        outType = CooperativeVectorComponentType::Float16;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT32:
+        outType = CooperativeVectorComponentType::Float32;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_SINT8:
+        outType = CooperativeVectorComponentType::Sint8;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_SINT16:
+        outType = CooperativeVectorComponentType::Sint16;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_SINT32:
+        outType = CooperativeVectorComponentType::Sint32;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_UINT8:
+        outType = CooperativeVectorComponentType::Uint8;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_UINT16:
+        outType = CooperativeVectorComponentType::Uint16;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_UINT32:
+        outType = CooperativeVectorComponentType::Uint32;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT8_E4M3FN:
+        outType = CooperativeVectorComponentType::FloatE4M3;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT8_E5M2:
+        outType = CooperativeVectorComponentType::FloatE5M2;
+        return true;
+    default:
+        // NONE and BFLOAT16 have no CooperativeVectorComponentType equivalent.
+        return false;
+    }
+}
+
+D3D12_LINEAR_ALGEBRA_MATRIX_LAYOUT translateLinearAlgebraMatrixLayout(CooperativeVectorMatrixLayout layout)
+{
+    switch (layout)
+    {
+    case CooperativeVectorMatrixLayout::RowMajor:
+        return D3D12_LINEAR_ALGEBRA_MATRIX_LAYOUT_ROW_MAJOR;
+    case CooperativeVectorMatrixLayout::ColumnMajor:
+        return D3D12_LINEAR_ALGEBRA_MATRIX_LAYOUT_COLUMN_MAJOR;
+    case CooperativeVectorMatrixLayout::InferencingOptimal:
+        return D3D12_LINEAR_ALGEBRA_MATRIX_LAYOUT_MUL_OPTIMAL;
+    case CooperativeVectorMatrixLayout::TrainingOptimal:
+        return D3D12_LINEAR_ALGEBRA_MATRIX_LAYOUT_OUTER_PRODUCT_OPTIMAL;
+    }
+    SLANG_RHI_ASSERT_FAILURE("Invalid CooperativeVectorMatrixLayout value");
+    return D3D12_LINEAR_ALGEBRA_MATRIX_LAYOUT(0);
+}
+
+#endif // SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+
 #if SLANG_RHI_ENABLE_NVAPI
 
 NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE translateCooperativeVectorComponentType(CooperativeVectorComponentType type)

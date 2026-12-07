@@ -17,6 +17,7 @@
 
 #include "aftermath.h"
 #include "cooperative-vector-utils.h"
+#include "enum-strings.h"
 
 #include "core/short_vector.h"
 #include "core/string.h"
@@ -1027,6 +1028,8 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
         }
     }
 
+    bool nvapiCooperativeVectorSupported = false;
+
     // Initialize NVAPI
 #if SLANG_RHI_ENABLE_NVAPI
     {
@@ -1101,14 +1104,13 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
 
                 // Check for cooperative vector support. NVAPI doesn't have a direct way to check for this,
                 // so we query the number of cooperative vector properties to determine if it is supported.
+                // Whether NVAPI is actually used is decided in selectCooperativeVectorMode().
                 NvU32 propertyCount = 0;
                 if (NvAPI_D3D12_GetPhysicalDeviceCooperativeVectorProperties(m_device, &propertyCount, nullptr) ==
                         NVAPI_OK &&
                     propertyCount > 0)
                 {
-                    // TODO: for now we don't report support because NVAPI doesn't provide a reliable way to detect
-                    // hardware/driver support.
-                    addFeature(Feature::CooperativeVector);
+                    nvapiCooperativeVectorSupported = true;
                 }
             }
         }
@@ -1239,6 +1241,9 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     {
         addFeature(Feature::ShaderExecutionReordering);
     }
+
+    // Needs the shader model features added above.
+    selectCooperativeVectorMode(nvapiCooperativeVectorSupported);
 
     // Initialize slang context.
     SLANG_RETURN_ON_FAIL(m_slangContext.initialize(
@@ -2340,39 +2345,62 @@ Result DeviceImpl::createMicromap(const MicromapDesc& desc, IMicromap** outMicro
     return SLANG_OK;
 }
 
-Result DeviceImpl::getCooperativeVectorProperties(CooperativeVectorProperties* properties, uint32_t* propertiesCount)
+void DeviceImpl::selectCooperativeVectorMode(bool nvapiCooperativeVectorSupported)
 {
-#if SLANG_RHI_ENABLE_NVAPI
-    if (!m_nvapiEnabled)
-        return SLANG_E_NOT_AVAILABLE;
+    m_cooperativeVectorMode = CooperativeVectorMode::None;
 
-    if (m_cooperativeVectorProperties.empty())
+    // From Shader Model 6.10 Slang emits the native HLSL linear algebra API (dx::linalg) for cooperative
+    // vectors, so the native D3D12 API must be used for everything else as well.
+    if (hasFeature(Feature::SM_6_10))
     {
-        NvU32 nvPropertyCount = 0;
-        SLANG_RHI_NVAPI_RETURN_ON_FAIL(
-            NvAPI_D3D12_GetPhysicalDeviceCooperativeVectorProperties(m_device, &nvPropertyCount, nullptr)
-        );
-        std::vector<NVAPI_COOPERATIVE_VECTOR_PROPERTIES> nvProperties(nvPropertyCount);
-        SLANG_RHI_NVAPI_RETURN_ON_FAIL(
-            NvAPI_D3D12_GetPhysicalDeviceCooperativeVectorProperties(m_device, &nvPropertyCount, nvProperties.data())
-        );
-        for (const auto& nvProps : nvProperties)
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+        D3D12_FEATURE_DATA_LINEAR_ALGEBRA_SUPPORT linearAlgebraSupport = {};
+        if (SLANG_SUCCEEDED(m_device->CheckFeatureSupport(
+                D3D12_FEATURE_LINEAR_ALGEBRA_SUPPORT,
+                &linearAlgebraSupport,
+                sizeof(linearAlgebraSupport)
+            )) &&
+            linearAlgebraSupport.LinearAlgebraTier >= D3D12_LINEAR_ALGEBRA_TIER_1_0 &&
+            SLANG_SUCCEEDED(m_device->QueryInterface(m_device17.writeRef())))
         {
-            CooperativeVectorProperties props;
-            props.inputType = translateCooperativeVectorComponentType(nvProps.inputType);
-            props.inputInterpretation = translateCooperativeVectorComponentType(nvProps.inputInterpretation);
-            props.matrixInterpretation = translateCooperativeVectorComponentType(nvProps.matrixInterpretation);
-            props.biasInterpretation = translateCooperativeVectorComponentType(nvProps.biasInterpretation);
-            props.resultType = translateCooperativeVectorComponentType(nvProps.resultType);
-            props.transpose = nvProps.transpose;
-            m_cooperativeVectorProperties.push_back(props);
+            m_cooperativeVectorMode = CooperativeVectorMode::Native;
+            addFeature(Feature::LinearAlgebra1);
         }
+#endif
+    }
+    // Below Shader Model 6.10 cooperative vectors are only available through NVAPI.
+    else if (nvapiCooperativeVectorSupported)
+    {
+        m_cooperativeVectorMode = CooperativeVectorMode::NVAPI;
     }
 
-    return Device::getCooperativeVectorProperties(properties, propertiesCount);
-#else
-    return SLANG_E_NOT_AVAILABLE;
+    if (m_cooperativeVectorMode != CooperativeVectorMode::None)
+    {
+        addFeature(Feature::CooperativeVector);
+    }
+}
+
+Result DeviceImpl::getCooperativeVectorProperties(CooperativeVectorProperties* properties, uint32_t* propertiesCount)
+{
+    if (m_cooperativeVectorProperties.empty())
+    {
+        switch (m_cooperativeVectorMode)
+        {
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+        case CooperativeVectorMode::Native:
+            SLANG_RETURN_ON_FAIL(getCooperativeVectorPropertiesNative());
+            break;
 #endif
+#if SLANG_RHI_ENABLE_NVAPI
+        case CooperativeVectorMode::NVAPI:
+            SLANG_RETURN_ON_FAIL(getCooperativeVectorPropertiesNVAPI());
+            break;
+#endif
+        default:
+            return SLANG_E_NOT_AVAILABLE;
+        }
+    }
+    return Device::getCooperativeVectorProperties(properties, propertiesCount);
 }
 
 Result DeviceImpl::getCooperativeVectorMatrixSize(
@@ -2384,15 +2412,251 @@ Result DeviceImpl::getCooperativeVectorMatrixSize(
     size_t* outSize
 )
 {
-#if SLANG_RHI_ENABLE_NVAPI
-    if (!m_nvapiEnabled)
-        return SLANG_E_NOT_AVAILABLE;
-
     if (rowColumnStride == 0)
     {
         rowColumnStride = getTightRowColumnStride(rowCount, colCount, componentType, layout);
     }
 
+    switch (m_cooperativeVectorMode)
+    {
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+    case CooperativeVectorMode::Native:
+        return getCooperativeVectorMatrixSizeNative(
+            rowCount,
+            colCount,
+            componentType,
+            layout,
+            rowColumnStride,
+            outSize
+        );
+#endif
+#if SLANG_RHI_ENABLE_NVAPI
+    case CooperativeVectorMode::NVAPI:
+        return getCooperativeVectorMatrixSizeNVAPI(rowCount, colCount, componentType, layout, rowColumnStride, outSize);
+#endif
+    default:
+        return SLANG_E_NOT_AVAILABLE;
+    }
+}
+
+Result DeviceImpl::convertCooperativeVectorMatrix(
+    void* dstBuffer,
+    size_t dstBufferSize,
+    const CooperativeVectorMatrixDesc* dstDescs,
+    const void* srcBuffer,
+    size_t srcBufferSize,
+    const CooperativeVectorMatrixDesc* srcDescs,
+    uint32_t matrixCount
+)
+{
+    switch (m_cooperativeVectorMode)
+    {
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+    case CooperativeVectorMode::Native:
+        return convertCooperativeVectorMatrixNative(
+            dstBuffer,
+            dstBufferSize,
+            dstDescs,
+            srcBuffer,
+            srcBufferSize,
+            srcDescs,
+            matrixCount
+        );
+#endif
+#if SLANG_RHI_ENABLE_NVAPI
+    case CooperativeVectorMode::NVAPI:
+        return convertCooperativeVectorMatrixNVAPI(dstBuffer, dstDescs, srcBuffer, srcDescs, matrixCount);
+#endif
+    default:
+        SLANG_UNUSED(dstBuffer);
+        SLANG_UNUSED(dstBufferSize);
+        SLANG_UNUSED(dstDescs);
+        SLANG_UNUSED(srcBuffer);
+        SLANG_UNUSED(srcBufferSize);
+        SLANG_UNUSED(srcDescs);
+        SLANG_UNUSED(matrixCount);
+        return SLANG_E_NOT_AVAILABLE;
+    }
+}
+
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+
+Result DeviceImpl::validateCooperativeVectorMatrixConversionNative(
+    const CooperativeVectorMatrixDesc& dstDesc,
+    const CooperativeVectorMatrixDesc& srcDesc
+)
+{
+    // ConvertLinearAlgebraMatrix only changes the layout of a matrix, not its component type.
+    if (srcDesc.componentType != dstDesc.componentType)
+    {
+        printError(
+            "convertCooperativeVectorMatrix: D3D12 cannot convert between component types (%s -> %s)",
+            enumToString(srcDesc.componentType),
+            enumToString(dstDesc.componentType)
+        );
+        return SLANG_E_INVALID_ARG;
+    }
+    if (translateLinearAlgebraDataType(srcDesc.componentType) == D3D12_LINEAR_ALGEBRA_DATATYPE_NONE)
+    {
+        printError(
+            "convertCooperativeVectorMatrix: component type %s is not supported by D3D12",
+            enumToString(srcDesc.componentType)
+        );
+        return SLANG_E_INVALID_ARG;
+    }
+    return SLANG_OK;
+}
+
+Result DeviceImpl::getCooperativeVectorPropertiesNative()
+{
+    D3D12_FEATURE_DATA_LINEAR_ALGEBRA_OPERATION_ENUMERATION enumeration = {};
+    enumeration.OperationType = D3D12_LINEAR_ALGEBRA_OPERATION_TYPE_THREAD_VECTOR_MATRIX_MULTIPLY;
+    SLANG_RETURN_ON_FAIL(m_device->CheckFeatureSupport(
+        D3D12_FEATURE_LINEAR_ALGEBRA_OPERATION_ENUMERATION,
+        &enumeration,
+        sizeof(enumeration)
+    ));
+    std::vector<D3D12_LINEAR_ALGEBRA_THREAD_VECTOR_MATRIX_MULTIPLY_ENUMERATION_ENTRY> entries(enumeration.NumEntries);
+    if (entries.empty())
+        return SLANG_OK;
+    enumeration.ThreadVectorMatrixMultiply = entries.data();
+    SLANG_RETURN_ON_FAIL(m_device->CheckFeatureSupport(
+        D3D12_FEATURE_LINEAR_ALGEBRA_OPERATION_ENUMERATION,
+        &enumeration,
+        sizeof(enumeration)
+    ));
+    entries.resize(enumeration.NumEntries);
+
+    for (const auto& entry : entries)
+    {
+        // VectorInputType is the interpretation of the input vector. Shaders can supply it either as a
+        // vector of that type or reinterpret/convert another vector to it, so report it as both the
+        // input type and the input interpretation.
+        // Entries using types we cannot express (for example BFLOAT16) are skipped.
+        CooperativeVectorProperties props = {};
+        if (!translateLinearAlgebraDataType(entry.VectorInputType, props.inputType) ||
+            !translateLinearAlgebraDataType(entry.MatrixInputType, props.matrixInterpretation) ||
+            !translateLinearAlgebraDataType(entry.BiasInputType, props.biasInterpretation) ||
+            !translateLinearAlgebraDataType(entry.VectorResultType, props.resultType))
+        {
+            continue;
+        }
+        props.inputInterpretation = props.inputType;
+        props.transpose = (entry.SupportFlags & D3D12_LINEAR_ALGEBRA_MULTIPLICATION_SUPPORT_FLAG_TRANSPOSE) != 0;
+        m_cooperativeVectorProperties.push_back(props);
+    }
+    return SLANG_OK;
+}
+
+Result DeviceImpl::getCooperativeVectorMatrixSizeNative(
+    uint32_t rowCount,
+    uint32_t colCount,
+    CooperativeVectorComponentType componentType,
+    CooperativeVectorMatrixLayout layout,
+    size_t rowColumnStride,
+    size_t* outSize
+)
+{
+    D3D12_LINEAR_ALGEBRA_DATATYPE dataType = translateLinearAlgebraDataType(componentType);
+    if (dataType == D3D12_LINEAR_ALGEBRA_DATATYPE_NONE)
+        return SLANG_E_INVALID_ARG;
+
+    D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_DEST_INFO destInfo = {};
+    destInfo.DestLayout = translateLinearAlgebraMatrixLayout(layout);
+    destInfo.DestStride = (UINT)rowColumnStride;
+    destInfo.NumRows = rowCount;
+    destInfo.NumColumns = colCount;
+    destInfo.DestDataType = dataType;
+    m_device17->GetLinearAlgebraMatrixConversionDestinationInfo(&destInfo);
+    if (destInfo.DestSize == 0)
+        return SLANG_FAIL;
+    *outSize = destInfo.DestSize;
+    return SLANG_OK;
+}
+
+Result DeviceImpl::convertCooperativeVectorMatrixNative(
+    void* dstBuffer,
+    size_t dstBufferSize,
+    const CooperativeVectorMatrixDesc* dstDescs,
+    const void* srcBuffer,
+    size_t srcBufferSize,
+    const CooperativeVectorMatrixDesc* srcDescs,
+    uint32_t matrixCount
+)
+{
+    for (uint32_t i = 0; i < matrixCount; ++i)
+    {
+        SLANG_RETURN_ON_FAIL(validateCooperativeVectorMatrixConversionNative(dstDescs[i], srcDescs[i]));
+    }
+
+    // D3D12 only converts matrices on the GPU, so upload the source, convert on the GPU and read the result back.
+    // The destination buffer is uploaded as well, so that bytes outside of the converted matrices are preserved.
+    ComPtr<IBuffer> srcGpuBuffer;
+    {
+        BufferDesc bufferDesc = {};
+        bufferDesc.size = srcBufferSize;
+        bufferDesc.usage = BufferUsage::ShaderResource | BufferUsage::CopyDestination;
+        bufferDesc.defaultState = ResourceState::ShaderResource;
+        bufferDesc.label = "cooperative vector matrix conversion source";
+        SLANG_RETURN_ON_FAIL(createBuffer(bufferDesc, srcBuffer, srcGpuBuffer.writeRef()));
+    }
+    ComPtr<IBuffer> dstGpuBuffer;
+    {
+        BufferDesc bufferDesc = {};
+        bufferDesc.size = dstBufferSize;
+        bufferDesc.usage = BufferUsage::UnorderedAccess | BufferUsage::ShaderResource | BufferUsage::CopySource |
+                           BufferUsage::CopyDestination;
+        bufferDesc.defaultState = ResourceState::UnorderedAccess;
+        bufferDesc.label = "cooperative vector matrix conversion destination";
+        SLANG_RETURN_ON_FAIL(createBuffer(bufferDesc, dstBuffer, dstGpuBuffer.writeRef()));
+    }
+
+    ComPtr<ICommandEncoder> commandEncoder;
+    SLANG_RETURN_ON_FAIL(m_queue->createCommandEncoder(CommandEncoderDesc{}, commandEncoder.writeRef()));
+    commandEncoder->convertCooperativeVectorMatrix(dstGpuBuffer, dstDescs, srcGpuBuffer, srcDescs, matrixCount);
+    SLANG_RETURN_ON_FAIL(m_queue->submitInternal(commandEncoder->finish()));
+    SLANG_RETURN_ON_FAIL(m_queue->waitOnHost());
+
+    return readBuffer(dstGpuBuffer, 0, dstBufferSize, dstBuffer);
+}
+
+#endif // SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+
+#if SLANG_RHI_ENABLE_NVAPI
+
+Result DeviceImpl::getCooperativeVectorPropertiesNVAPI()
+{
+    NvU32 nvPropertyCount = 0;
+    SLANG_RHI_NVAPI_RETURN_ON_FAIL(
+        NvAPI_D3D12_GetPhysicalDeviceCooperativeVectorProperties(m_device, &nvPropertyCount, nullptr)
+    );
+    std::vector<NVAPI_COOPERATIVE_VECTOR_PROPERTIES> nvProperties(nvPropertyCount);
+    SLANG_RHI_NVAPI_RETURN_ON_FAIL(
+        NvAPI_D3D12_GetPhysicalDeviceCooperativeVectorProperties(m_device, &nvPropertyCount, nvProperties.data())
+    );
+    for (const auto& nvProps : nvProperties)
+    {
+        CooperativeVectorProperties props;
+        props.inputType = translateCooperativeVectorComponentType(nvProps.inputType);
+        props.inputInterpretation = translateCooperativeVectorComponentType(nvProps.inputInterpretation);
+        props.matrixInterpretation = translateCooperativeVectorComponentType(nvProps.matrixInterpretation);
+        props.biasInterpretation = translateCooperativeVectorComponentType(nvProps.biasInterpretation);
+        props.resultType = translateCooperativeVectorComponentType(nvProps.resultType);
+        props.transpose = nvProps.transpose;
+        m_cooperativeVectorProperties.push_back(props);
+    }
+    return SLANG_OK;
+}
+
+Result DeviceImpl::getCooperativeVectorMatrixSizeNVAPI(
+    uint32_t rowCount,
+    uint32_t colCount,
+    CooperativeVectorComponentType componentType,
+    CooperativeVectorMatrixLayout layout,
+    size_t rowColumnStride,
+    size_t* outSize
+)
+{
     NVAPI_CONVERT_COOPERATIVE_VECTOR_MATRIX_DESC nvDesc = {};
     nvDesc.version = NVAPI_CONVERT_COOPERATIVE_VECTOR_MATRIX_DESC_VER1;
     nvDesc.pDstSize = outSize;
@@ -2406,22 +2670,16 @@ Result DeviceImpl::getCooperativeVectorMatrixSize(
     nvDesc.dstStride = rowColumnStride;
     SLANG_RHI_NVAPI_RETURN_ON_FAIL(NvAPI_D3D12_ConvertCooperativeVectorMatrix(m_device, nullptr, &nvDesc));
     return SLANG_OK;
-#else
-    return SLANG_E_NOT_AVAILABLE;
-#endif
 }
 
-Result DeviceImpl::convertCooperativeVectorMatrix(
+Result DeviceImpl::convertCooperativeVectorMatrixNVAPI(
     void* dstBuffer,
-    size_t dstBufferSize,
     const CooperativeVectorMatrixDesc* dstDescs,
     const void* srcBuffer,
-    size_t srcBufferSize,
     const CooperativeVectorMatrixDesc* srcDescs,
     uint32_t matrixCount
 )
 {
-#if SLANG_RHI_ENABLE_NVAPI
     short_vector<NVAPI_CONVERT_COOPERATIVE_VECTOR_MATRIX_DESC> nvDescs;
     for (uint32_t i = 0; i < matrixCount; ++i)
     {
@@ -2447,10 +2705,9 @@ Result DeviceImpl::convertCooperativeVectorMatrix(
         NvAPI_D3D12_ConvertCooperativeVectorMatrixMultiple(m_device, nullptr, nvDescs.data(), (NvU32)nvDescs.size())
     );
     return SLANG_OK;
-#else
-    return SLANG_E_NOT_AVAILABLE;
-#endif
 }
+
+#endif // SLANG_RHI_ENABLE_NVAPI
 
 void* DeviceImpl::loadProc(SharedLibraryHandle module, const char* name)
 {
