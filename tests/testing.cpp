@@ -941,6 +941,7 @@ DeviceAvailabilityResult checkDeviceTypeAvailable(DeviceType deviceType)
 #if SLANG_RHI_ENABLE_OPTIX
     // Configure the OptiX headers like test devices do: with OptiX cooperative vector support, Slang needs them to
     // compile any CUDA shader, including the one below.
+    // TODO: Remove once https://github.com/shader-slang/slang/issues/14896 is fixed.
     std::string optixHeaderRoot;
     if (deviceType == DeviceType::CUDA)
     {

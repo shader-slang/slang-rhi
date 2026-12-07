@@ -871,7 +871,8 @@ inline void testCooperativeVectorMulAdd(IDevice* device, CooperativeVectorMatrix
 // D3D12 test devices are capped at a lower shader model by default, so create a device that allows Shader Model 6.10.
 // Below Shader Model 6.10 cooperative vector shaders cannot be compiled for D3D12: DXC 1.10 removed the preview
 // API used by Shader Model 6.9.
-// TODO: Enable CUDA once OptiX cooperative vectors compile for compute shaders (OptixCoopVec is undefined).
+// TODO: Enable CUDA once we ship the OptiX 9.1 headers. The OptiX 9.0 headers disable cooperative vectors by default
+// when compiling with NVRTC, so OptixCoopVec is undefined.
 inline ComPtr<IDevice> createCooperativeVectorMulAddDevice(GpuTestContext* ctx)
 {
     DeviceExtraOptions extraOptions;
