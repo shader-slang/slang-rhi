@@ -1241,10 +1241,27 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
         addFeature(Feature::ShaderExecutionReordering);
     }
 
-    // Cooperative vectors depend on the shader model Slang compiles for: the explicit profile, or the highest one.
-    D3D_SHADER_MODEL compileShaderModel =
-        userSpecifiedShaderModel > 0 ? D3D_SHADER_MODEL(userSpecifiedShaderModel) : shaderModelData.HighestShaderModel;
-    initCooperativeVectorSupport(compileShaderModel);
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+    // Cooperative vectors use the native linear algebra API. Slang only emits the matching shader code (dx::linalg)
+    // when the shader model it compiles for (the explicit profile, or the highest one) is 6.10 or newer.
+    {
+        D3D_SHADER_MODEL compileShaderModel = userSpecifiedShaderModel > 0 ? D3D_SHADER_MODEL(userSpecifiedShaderModel)
+                                                                           : shaderModelData.HighestShaderModel;
+        D3D12_FEATURE_DATA_LINEAR_ALGEBRA_SUPPORT linearAlgebraSupport = {};
+        if (compileShaderModel >= D3D_SHADER_MODEL(0x6a) &&
+            SLANG_SUCCEEDED(checkFeatureSupport(
+                D3D12_FEATURE_LINEAR_ALGEBRA_SUPPORT,
+                &linearAlgebraSupport,
+                sizeof(linearAlgebraSupport)
+            )) &&
+            linearAlgebraSupport.LinearAlgebraTier >= D3D12_LINEAR_ALGEBRA_TIER_1_0 &&
+            SLANG_SUCCEEDED(m_device->QueryInterface(m_device17.writeRef())))
+        {
+            addFeature(Feature::LinearAlgebra1);
+            addFeature(Feature::CooperativeVector);
+        }
+    }
+#endif
 
     // Initialize slang context.
     SLANG_RETURN_ON_FAIL(m_slangContext.initialize(
@@ -2356,31 +2373,6 @@ HRESULT DeviceImpl::checkFeatureSupport(D3D12_FEATURE feature, void* featureSupp
     }
 #endif
     return m_device->CheckFeatureSupport(feature, featureSupportData, featureSupportDataSize);
-}
-
-void DeviceImpl::initCooperativeVectorSupport(D3D_SHADER_MODEL shaderModel)
-{
-#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
-    // Cooperative vectors use the native linear algebra API (Shader Model 6.10). Slang only emits the matching
-    // shader code (dx::linalg) when compiling for Shader Model 6.10 or newer.
-    if (shaderModel < D3D_SHADER_MODEL(0x6a))
-        return;
-
-    D3D12_FEATURE_DATA_LINEAR_ALGEBRA_SUPPORT linearAlgebraSupport = {};
-    if (SLANG_SUCCEEDED(checkFeatureSupport(
-            D3D12_FEATURE_LINEAR_ALGEBRA_SUPPORT,
-            &linearAlgebraSupport,
-            sizeof(linearAlgebraSupport)
-        )) &&
-        linearAlgebraSupport.LinearAlgebraTier >= D3D12_LINEAR_ALGEBRA_TIER_1_0 &&
-        SLANG_SUCCEEDED(m_device->QueryInterface(m_device17.writeRef())))
-    {
-        addFeature(Feature::LinearAlgebra1);
-        addFeature(Feature::CooperativeVector);
-    }
-#else
-    SLANG_UNUSED(shaderModel);
-#endif
 }
 
 #if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA

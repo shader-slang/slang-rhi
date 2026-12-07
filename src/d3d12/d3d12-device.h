@@ -274,9 +274,6 @@ public:
         uint32_t matrixCount
     ) override;
 
-private:
-    void initCooperativeVectorSupport(D3D_SHADER_MODEL shaderModel);
-
 public:
     /// Queries feature support, using CheckFeatureSupport1 if the runtime supports it.
     /// The legacy CheckFeatureSupport is deprecated and does not report capability tiers added after it.
