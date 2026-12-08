@@ -1,6 +1,7 @@
 #include "shader.h"
 
 #include "core/sha1.h"
+#include "core/task-pool.h"
 #include "rhi-shared.h"
 #include "synthetic-resource-bindings.h"
 
@@ -141,12 +142,30 @@ Result ShaderProgram::compileShaders(Device* device)
 
     std::vector<CompiledEntryPoint> entryPoints;
     SLANG_RETURN_ON_FAIL(prepareEntryPointCompilation(device, entryPoints));
-    for (auto& entryPoint : entryPoints)
+
+    // Generate code for each entry point in parallel (e.g. the raygen, miss and hit shaders of a ray-tracing program).
+    // Slang only exposes cumulative global compiler timing, so per-entry-point compiler time can only be measured
+    // when entry points compile serially, which parallelFor does for a single entry point or a task pool without
+    // workers.
+    ITaskPool* taskPool = globalTaskPool();
+    bool measureCompilerTime = entryPoints.size() <= 1 || taskPool->getWorkerCount() == 0;
+    parallelFor(
+        taskPool,
+        entryPoints.size(),
+        [&](size_t i)
+        {
+            entryPoints[i].result = compileEntryPoint(device, entryPoints[i], measureCompilerTime);
+        }
+    );
+
+    Result firstFailure = SLANG_OK;
+    for (const auto& entryPoint : entryPoints)
     {
-        entryPoint.result = compileEntryPoint(device, entryPoint, true);
         reportEntryPointCompilation(device, entryPoint);
-        SLANG_RETURN_ON_FAIL(entryPoint.result);
+        if (SLANG_FAILED(entryPoint.result) && SLANG_SUCCEEDED(firstFailure))
+            firstFailure = entryPoint.result;
     }
+    SLANG_RETURN_ON_FAIL(firstFailure);
 
     SLANG_RETURN_ON_FAIL(installCompiledEntryPoints(entryPoints));
     return SLANG_OK;

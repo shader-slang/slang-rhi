@@ -13,42 +13,6 @@ namespace rhi {
 
 namespace {
 
-class TaskBatch
-{
-public:
-    explicit TaskBatch(ITaskPool* taskPool)
-        : m_taskPool(taskPool)
-    {
-    }
-
-    ~TaskBatch() { wait(); }
-
-    Result submit(void (*func)(void*), void* payload, void (*payloadDeleter)(void*))
-    {
-        auto handle = m_taskPool->submitTask(func, payload, payloadDeleter);
-        SLANG_RHI_ASSERT(handle);
-        if (!handle)
-        {
-            if (payloadDeleter)
-                payloadDeleter(payload);
-            return SLANG_FAIL;
-        }
-        m_handles.push_back(handle);
-        return SLANG_OK;
-    }
-
-    void wait()
-    {
-        for (auto handle : m_handles)
-            m_taskPool->waitAndReleaseTask(handle);
-        m_handles.clear();
-    }
-
-private:
-    ITaskPool* m_taskPool;
-    std::vector<ITaskPool::TaskHandle> m_handles;
-};
-
 struct PipelineKeyHasher
 {
     size_t operator()(const PipelineKey& key) const { return key.hash; }
@@ -293,55 +257,30 @@ private:
 
     Result compilePrograms()
     {
-        size_t entryPointCount = 0;
-        for (const auto& program : m_programs)
-            entryPointCount += program.entryPoints.size();
-
-        if (entryPointCount > 1)
+        struct EntryPointWork
         {
-            struct Payload
-            {
-                Device* device;
-                ShaderProgram* program;
-                CompiledEntryPoint* entryPoint;
-            };
+            ShaderProgram* program;
+            CompiledEntryPoint* entryPoint;
+        };
+        std::vector<EntryPointWork> work;
+        for (auto& program : m_programs)
+            for (auto& entryPoint : program.entryPoints)
+                work.push_back({program.program, &entryPoint});
 
-            TaskBatch batch(globalTaskPool());
-            for (auto& program : m_programs)
+        // TODO: Slang exposes only cumulative global compiler timing, so compiler time can only be attributed
+        // to individual compilation reports when entry points compile serially, which parallelFor does for a
+        // single entry point or a task pool without workers.
+        ITaskPool* taskPool = globalTaskPool();
+        bool measureCompilerTime = work.size() <= 1 || taskPool->getWorkerCount() == 0;
+        parallelFor(
+            taskPool,
+            work.size(),
+            [&](size_t i)
             {
-                for (auto& entryPoint : program.entryPoints)
-                {
-                    auto* payload = new Payload{m_device, program.program, &entryPoint};
-                    SLANG_RETURN_ON_FAIL(batch.submit(
-                        [](void* data)
-                        {
-                            auto* payload = static_cast<Payload*>(data);
-                            // TODO: Slang exposes only cumulative global compiler timing. Parallel
-                            // entry-point compilation therefore cannot currently attribute compiler
-                            // time accurately to individual compilation reports.
-                            payload->entryPoint->result =
-                                payload->program->compileEntryPoint(payload->device, *payload->entryPoint, false);
-                        },
-                        payload,
-                        [](void* data)
-                        {
-                            delete static_cast<Payload*>(data);
-                        }
-                    ));
-                }
+                work[i].entryPoint->result =
+                    work[i].program->compileEntryPoint(m_device, *work[i].entryPoint, measureCompilerTime);
             }
-            batch.wait();
-        }
-        else
-        {
-            for (auto& program : m_programs)
-            {
-                for (auto& entryPoint : program.entryPoints)
-                {
-                    entryPoint.result = program.program->compileEntryPoint(m_device, entryPoint, true);
-                }
-            }
-        }
+        );
 
         Result firstFailure = SLANG_OK;
         for (auto& program : m_programs)
@@ -365,12 +304,9 @@ private:
         return SLANG_OK;
     }
 
-    static void createPipelineTask(void* data)
+    static void createPipeline(Device* device, PipelineRequest* request)
     {
-        auto* payload = static_cast<std::pair<Device*, PipelineRequest*>*>(data);
-        Device* device = payload->first;
-        PipelineRequest* request = payload->second;
-
+        request->created = true;
         request->result = device->pushCudaContext();
         if (SLANG_FAILED(request->result))
             return;
@@ -397,42 +333,18 @@ private:
             }
         }
 
-        if (workerRequests.size() > 1)
-        {
-            TaskBatch batch(globalTaskPool());
-            for (PipelineRequest* request : workerRequests)
+        parallelFor(
+            globalTaskPool(),
+            workerRequests.size(),
+            [&](size_t i)
             {
-                request->created = true;
-                auto* payload = new std::pair<Device*, PipelineRequest*>(m_device, request);
-                SLANG_RETURN_ON_FAIL(batch.submit(
-                    createPipelineTask,
-                    payload,
-                    [](void* data)
-                    {
-                        delete static_cast<std::pair<Device*, PipelineRequest*>*>(data);
-                    }
-                ));
+                createPipeline(m_device, workerRequests[i]);
             }
-            batch.wait();
-        }
-        else
-        {
-            for (PipelineRequest* request : workerRequests)
-            {
-                request->created = true;
-                std::pair<Device*, PipelineRequest*> payload(m_device, request);
-                createPipelineTask(&payload);
-            }
-        }
+        );
 
-        // Caller-only requests run after task-pool work completes. In particular, this
-        // prevents CUDA ray-tracing pipeline workers from blocking the same pool used by OptiX.
+        // Caller-only requests run on the calling thread after task-pool work completes.
         for (PipelineRequest* request : callerRequests)
-        {
-            request->created = true;
-            std::pair<Device*, PipelineRequest*> payload(m_device, request);
-            createPipelineTask(&payload);
-        }
+            createPipeline(m_device, request);
 
         for (const auto& request : m_requests)
             SLANG_RETURN_ON_FAIL(request.result);
