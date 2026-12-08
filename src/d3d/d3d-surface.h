@@ -8,6 +8,7 @@
 #include "core/short_vector.h"
 
 #include <dxgi1_4.h>
+#include <dxgi1_5.h>
 
 namespace rhi {
 
@@ -62,6 +63,13 @@ public:
         {
             swapChainDesc.Flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
         }
+        // Without tearing, a windowed flip-model swapchain is still composed by DWM and presents are
+        // throttled to the display refresh rate even with a sync interval of 0.
+        m_allowTearing = !m_config.vsync && isFlipModel() && isTearingSupported();
+        if (m_allowTearing)
+        {
+            swapChainDesc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+        }
 
         // Swap chain needs the queue so that it can force a flush on it.
         ComPtr<IDXGIFactory2> dxgiFactory2;
@@ -95,11 +103,35 @@ public:
                 nullptr,
                 swapChain1.writeRef()
             ));
+            // Presenting with DXGI_PRESENT_ALLOW_TEARING is invalid in exclusive fullscreen, so keep
+            // Alt+Enter from switching a tearing swapchain into that mode.
+            if (m_allowTearing)
+            {
+                SLANG_D3D_RETURN_ON_FAIL(dxgiFactory2->MakeWindowAssociation(m_windowHandle, DXGI_MWA_NO_ALT_ENTER));
+            }
             SLANG_D3D_RETURN_ON_FAIL(swapChain1->QueryInterface(m_swapChain.writeRef()));
         }
 
         createSwapchainTextures(m_config.desiredImageCount);
         return SLANG_OK;
+    }
+
+    bool isFlipModel() const
+    {
+        return m_swapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD || m_swapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    }
+
+    bool isTearingSupported()
+    {
+        ComPtr<IDXGIFactory5> factory5;
+        if (FAILED(getDXGIFactory()->QueryInterface(IID_PPV_ARGS(factory5.writeRef()))))
+            return false;
+        BOOL allowTearing = FALSE;
+        if (FAILED(
+                factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowTearing, sizeof(allowTearing))
+            ))
+            return false;
+        return allowTearing == TRUE;
     }
 
     void destroySwapchain()
@@ -165,7 +197,7 @@ public:
             return SLANG_FAIL;
         }
 
-        const auto res = m_swapChain->Present(m_config.vsync ? 1 : 0, 0);
+        const auto res = m_swapChain->Present(m_config.vsync ? 1 : 0, m_allowTearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
 
 #if SLANG_RHI_ENABLE_AFTERMATH
         // We may want to wait for crash dump completion for some kinds of debugging scenarios
@@ -184,6 +216,7 @@ public:
     virtual IUnknown* getOwningDevice() = 0;
     HWND m_windowHandle;
     DXGI_SWAP_EFFECT m_swapEffect;
+    bool m_allowTearing = false;
     ComPtr<IDXGISwapChain2> m_swapChain;
     short_vector<RefPtr<Texture>> m_textures;
 };
