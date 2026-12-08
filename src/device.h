@@ -16,6 +16,7 @@
 #include <map>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace rhi {
 
@@ -234,6 +235,11 @@ public:
     virtual SLANG_NO_THROW Result SLANG_MCALL createRayTracingPipeline(
         const RayTracingPipelineDesc& desc,
         IRayTracingPipeline** outPipeline
+    ) override;
+
+    virtual SLANG_NO_THROW Result SLANG_MCALL preparePipelines(
+        uint32_t pipelineCount,
+        IPipeline* const* pipelines
     ) override;
 
     virtual SLANG_NO_THROW Result SLANG_MCALL getCompilationReportList(ISlangBlob** outReportListBlob) override;
@@ -482,6 +488,11 @@ public:
 
     Result createConcretePipeline(Pipeline* pipeline, ShaderProgram* program, RefPtr<Pipeline>& outPipeline);
 
+    /// Track a virtual pipeline that can be prepared by preparePipelines(). Called by the pipeline's constructor.
+    void trackPendingPipeline(Pipeline* pipeline);
+    /// Stop tracking a virtual pipeline. Called by the pipeline's destructor.
+    void untrackPendingPipeline(Pipeline* pipeline);
+
     /// Backends opt individual pipelines into creation on the global task pool.
     /// Pipeline creation may submit nested work to the same pool (e.g. OptiX module compilation or
     /// Vulkan deferred host operations), provided it waits through a task group, which lets the waiting
@@ -531,6 +542,12 @@ protected:
 
 public:
     DeviceInfo m_info;
+
+    /// Live virtual pipelines that do not require specialization, used by preparePipelines() to find pending
+    /// pipelines. The set does not own its entries: pipelines remove themselves on destruction while holding
+    /// m_pendingPipelinesMutex. Declared early so it outlives other members that may release pipelines.
+    std::mutex m_pendingPipelinesMutex;
+    std::unordered_set<Pipeline*> m_pendingPipelines;
 
     SlangContext m_slangContext;
     ShaderCache m_shaderCache;

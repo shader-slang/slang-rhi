@@ -4178,6 +4178,25 @@ public:
         return pipeline;
     }
 
+    /// Compile pipelines whose compilation was deferred, ahead of their first use by a command encoder.
+    ///
+    /// A pipeline is pending when it was created with `PipelineCompilationPolicy::Deferred`, or with
+    /// `PipelineCompilationPolicy::Default` on a device using `PipelineCompilationMode::Parallel`, and has not
+    /// been compiled yet. Pipelines that are already compiled are ignored. Pipelines whose program requires
+    /// specialization are skipped, since their specialization arguments are only known once shader objects are
+    /// bound; they continue to be compiled when a command encoder using them is finished.
+    ///
+    /// Pipelines are compiled according to the device's `PipelineCompilationMode`: concurrently on the task
+    /// pool in `Parallel` mode, one after another in `Serial` mode. This call blocks until compilation completes.
+    ///
+    /// \param pipelineCount Number of pipelines in `pipelines`. Pass 0 to prepare all pending pipelines.
+    /// \param pipelines Pipelines to prepare. Ignored if `pipelineCount` is 0.
+    /// \return SLANG_OK if all pipelines were prepared, or the first error encountered.
+    virtual SLANG_NO_THROW Result SLANG_MCALL preparePipelines(
+        uint32_t pipelineCount = 0,
+        IPipeline* const* pipelines = nullptr
+    ) = 0;
+
     virtual SLANG_NO_THROW Result SLANG_MCALL getCompilationReportList(ISlangBlob** outReportListBlob) = 0;
 
     /// Read back texture resource and stores the result in `outData`.

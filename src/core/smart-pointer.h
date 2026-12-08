@@ -165,6 +165,24 @@ public:
         return uint32_t(totalCount(counts) + 1);
     }
 
+    /// Add an internal reference only if the object has not started destruction (total count is non-zero).
+    /// Intended for non-owning registries that track raw pointers: the object must remove itself from the
+    /// registry in its destructor while holding the registry's lock, and callers must hold that same lock
+    /// when calling this method. Release a successfully added reference with releaseInternalReference(),
+    /// after dropping the registry lock.
+    bool tryAddInternalReference()
+    {
+        uint64_t counts = m_referenceCounts.load();
+        do
+        {
+            if (totalCount(counts) == 0)
+                return false;
+            SLANG_RHI_ASSERT(internalCount(counts) < UINT32_MAX);
+        }
+        while (!m_referenceCounts.compare_exchange_weak(counts, counts + kInternalReference));
+        return true;
+    }
+
     virtual uint32_t releaseInternalReference()
     {
         uint64_t counts = m_referenceCounts.fetch_sub(kInternalReference);

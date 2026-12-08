@@ -5,6 +5,7 @@
 #include "heap.h"
 #include "resource-heap.h"
 #include "debug-layer/debug-device.h"
+#include "pipeline-resolver.h"
 
 #include <algorithm>
 #include <cstdarg>
@@ -667,6 +668,7 @@ Result Device::createRenderPipeline(const RenderPipelineDesc& desc, IRenderPipel
     if (createVirtual)
     {
         RefPtr<VirtualRenderPipeline> pipeline = new VirtualRenderPipeline(this, desc);
+        pipeline->trackAsPending();
         returnComPtr(outPipeline, pipeline);
         return SLANG_OK;
     }
@@ -684,6 +686,7 @@ Result Device::createComputePipeline(const ComputePipelineDesc& desc, IComputePi
     if (createVirtual)
     {
         RefPtr<VirtualComputePipeline> pipeline = new VirtualComputePipeline(this, desc);
+        pipeline->trackAsPending();
         returnComPtr(outPipeline, pipeline);
         return SLANG_OK;
     }
@@ -701,6 +704,7 @@ Result Device::createRayTracingPipeline(const RayTracingPipelineDesc& desc, IRay
     if (createVirtual)
     {
         RefPtr<VirtualRayTracingPipeline> pipeline = new VirtualRayTracingPipeline(this, desc);
+        pipeline->trackAsPending();
         returnComPtr(outPipeline, pipeline);
         return SLANG_OK;
     }
@@ -709,6 +713,68 @@ Result Device::createRayTracingPipeline(const RayTracingPipelineDesc& desc, IRay
         SLANG_RETURN_ON_FAIL(program->compileShaders(this));
         return createRayTracingPipeline2(desc, outPipeline);
     }
+}
+
+void Device::trackPendingPipeline(Pipeline* pipeline)
+{
+    std::lock_guard<std::mutex> lock(m_pendingPipelinesMutex);
+    m_pendingPipelines.insert(pipeline);
+}
+
+void Device::untrackPendingPipeline(Pipeline* pipeline)
+{
+    std::lock_guard<std::mutex> lock(m_pendingPipelinesMutex);
+    m_pendingPipelines.erase(pipeline);
+}
+
+Result Device::preparePipelines(uint32_t pipelineCount, IPipeline* const* pipelines)
+{
+    if (pipelineCount > 0 && !pipelines)
+        return SLANG_E_INVALID_ARG;
+
+    // Keep the pipelines alive while they are prepared, even if the application releases them concurrently.
+    std::vector<InternalRefPtr<Pipeline>> retainedPipelines;
+    if (pipelineCount == 0)
+    {
+        std::vector<Pipeline*> candidates;
+        {
+            std::lock_guard<std::mutex> lock(m_pendingPipelinesMutex);
+            candidates.reserve(m_pendingPipelines.size());
+            for (Pipeline* pipeline : m_pendingPipelines)
+            {
+                // Skip pipelines whose destruction has started; they untrack themselves under this lock.
+                if (pipeline->tryAddInternalReference())
+                    candidates.push_back(pipeline);
+            }
+        }
+        retainedPipelines.reserve(candidates.size());
+        for (Pipeline* pipeline : candidates)
+        {
+            retainedPipelines.push_back(InternalRefPtr<Pipeline>(pipeline));
+            pipeline->releaseInternalReference();
+        }
+    }
+    else
+    {
+        retainedPipelines.reserve(pipelineCount);
+        for (uint32_t i = 0; i < pipelineCount; i++)
+        {
+            Pipeline* pipeline = Pipeline::fromInterface(pipelines[i]);
+            if (!pipeline)
+                return SLANG_E_INVALID_ARG;
+            retainedPipelines.push_back(InternalRefPtr<Pipeline>(pipeline));
+        }
+    }
+
+    std::vector<Pipeline*> pipelineList;
+    pipelineList.reserve(retainedPipelines.size());
+    for (const auto& pipeline : retainedPipelines)
+        pipelineList.push_back(pipeline.get());
+
+    SLANG_RETURN_ON_FAIL(pushCudaContext());
+    Result result = rhi::preparePipelines(this, pipelineList);
+    Result popResult = popCudaContext();
+    return SLANG_SUCCEEDED(result) ? popResult : result;
 }
 
 Result Device::getCompilationReportList(ISlangBlob** outReportListBlob)

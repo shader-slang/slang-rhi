@@ -24,6 +24,7 @@ public:
     InternalRefPtr<ShaderProgram> m_program;
 
     Pipeline(Device* device);
+    virtual ~Pipeline();
     Pipeline(const Pipeline&) = delete;
     Pipeline& operator=(const Pipeline&) = delete;
 
@@ -36,8 +37,23 @@ public:
     virtual Pipeline* getConcretePipeline() const { return nullptr; }
     virtual void setConcretePipeline(Pipeline* pipeline) {}
 
+    /// Get the IPipeline interface of this pipeline.
+    virtual IPipeline* getPipelineInterface() = 0;
+
+    /// Convert an IPipeline interface to its implementation. Returns nullptr if `pipeline` is not a Pipeline.
+    static Pipeline* fromInterface(IPipeline* pipeline);
+
+    /// Track this virtual pipeline in the device's set of pending pipelines (see IDevice::preparePipelines).
+    /// Called by the device after creating a virtual pipeline. Pipelines requiring specialization are not tracked.
+    void trackAsPending();
+
+protected:
+    /// Implements getNativeHandle for virtual pipelines: forwards to the concrete pipeline once it is created.
+    Result getVirtualNativeHandle(NativeHandle* outHandle);
+
 private:
     const uint64_t m_specializationCacheId;
+    bool m_trackedAsPending = false;
 };
 
 class RenderPipeline : public IRenderPipeline, public Pipeline
@@ -54,6 +70,7 @@ public:
     RenderPipeline(Device* device, const RenderPipelineDesc& desc);
 
     virtual PipelineType getType() const override { return PipelineType::Render; }
+    virtual IPipeline* getPipelineInterface() override { return static_cast<IRenderPipeline*>(this); }
 
     // IPipeline interface
     virtual SLANG_NO_THROW const RenderPipelineDesc& SLANG_MCALL getDesc() override { return m_desc; }
@@ -88,6 +105,7 @@ public:
     ComputePipeline(Device* device, const ComputePipelineDesc& desc);
 
     virtual PipelineType getType() const override { return PipelineType::Compute; }
+    virtual IPipeline* getPipelineInterface() override { return static_cast<IComputePipeline*>(this); }
 
     // IPipeline interface
     virtual SLANG_NO_THROW const ComputePipelineDesc& SLANG_MCALL getDesc() override { return m_desc; }
@@ -122,6 +140,7 @@ public:
     RayTracingPipeline(Device* device, const RayTracingPipelineDesc& desc);
 
     virtual PipelineType getType() const override { return PipelineType::RayTracing; }
+    virtual IPipeline* getPipelineInterface() override { return static_cast<IRayTracingPipeline*>(this); }
 
     // IPipeline interface
     virtual SLANG_NO_THROW const RayTracingPipelineDesc& SLANG_MCALL getDesc() override { return m_desc; }

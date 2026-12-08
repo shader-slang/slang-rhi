@@ -17,6 +17,53 @@ Pipeline::Pipeline(Device* device)
     SLANG_RHI_ASSERT(m_specializationCacheId != 0);
 }
 
+Pipeline::~Pipeline()
+{
+    if (m_trackedAsPending)
+        m_device->untrackPendingPipeline(this);
+}
+
+Pipeline* Pipeline::fromInterface(IPipeline* pipeline)
+{
+    if (!pipeline)
+        return nullptr;
+    ComPtr<IRenderPipeline> renderPipeline;
+    if (SLANG_SUCCEEDED(pipeline->queryInterface(IRenderPipeline::getTypeGuid(), (void**)renderPipeline.writeRef())))
+        return checked_cast<RenderPipeline*>(renderPipeline.get());
+    ComPtr<IComputePipeline> computePipeline;
+    if (SLANG_SUCCEEDED(pipeline->queryInterface(IComputePipeline::getTypeGuid(), (void**)computePipeline.writeRef())))
+        return checked_cast<ComputePipeline*>(computePipeline.get());
+    ComPtr<IRayTracingPipeline> rayTracingPipeline;
+    if (SLANG_SUCCEEDED(
+            pipeline->queryInterface(IRayTracingPipeline::getTypeGuid(), (void**)rayTracingPipeline.writeRef())
+        ))
+        return checked_cast<RayTracingPipeline*>(rayTracingPipeline.get());
+    return nullptr;
+}
+
+void Pipeline::trackAsPending()
+{
+    // Pipelines requiring specialization cannot be prepared ahead of use.
+    if (m_program->isSpecializable())
+        return;
+    m_device->trackPendingPipeline(this);
+    m_trackedAsPending = true;
+}
+
+Result Pipeline::getVirtualNativeHandle(NativeHandle* outHandle)
+{
+    *outHandle = {};
+    InternalRefPtr<Pipeline> concretePipeline;
+    {
+        // Concrete pipelines are published under the resolution mutex.
+        std::lock_guard<std::mutex> lock(m_device->m_pipelineResolutionMutex);
+        concretePipeline = getConcretePipeline();
+    }
+    if (!concretePipeline)
+        return SLANG_E_NOT_AVAILABLE;
+    return concretePipeline->getPipelineInterface()->getNativeHandle(outHandle);
+}
+
 // ----------------------------------------------------------------------------
 // RenderPipeline
 // ----------------------------------------------------------------------------
@@ -50,8 +97,7 @@ VirtualRenderPipeline::VirtualRenderPipeline(Device* device, const RenderPipelin
 
 Result VirtualRenderPipeline::getNativeHandle(NativeHandle* outHandle)
 {
-    *outHandle = {};
-    return SLANG_E_NOT_AVAILABLE;
+    return getVirtualNativeHandle(outHandle);
 }
 
 // ----------------------------------------------------------------------------
@@ -86,8 +132,7 @@ VirtualComputePipeline::VirtualComputePipeline(Device* device, const ComputePipe
 
 Result VirtualComputePipeline::getNativeHandle(NativeHandle* outHandle)
 {
-    *outHandle = {};
-    return SLANG_E_NOT_AVAILABLE;
+    return getVirtualNativeHandle(outHandle);
 }
 
 // ----------------------------------------------------------------------------
@@ -141,8 +186,7 @@ VirtualRayTracingPipeline::VirtualRayTracingPipeline(Device* device, const RayTr
 
 Result VirtualRayTracingPipeline::getNativeHandle(NativeHandle* outHandle)
 {
-    *outHandle = {};
-    return SLANG_E_NOT_AVAILABLE;
+    return getVirtualNativeHandle(outHandle);
 }
 
 } // namespace rhi

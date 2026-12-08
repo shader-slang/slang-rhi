@@ -52,9 +52,18 @@ struct ProgramWork
 class PipelineResolver
 {
 public:
+    /// Resolve the virtual pipelines referenced by a command list and patch its commands.
     PipelineResolver(Device* device, CommandList* commandList)
         : m_device(device)
         , m_commandList(commandList)
+    {
+    }
+
+    /// Resolve a list of pipelines ahead of use. Pipelines that are not virtual or that
+    /// require specialization are ignored.
+    PipelineResolver(Device* device, std::span<Pipeline* const> pipelines)
+        : m_device(device)
+        , m_pipelines(pipelines)
     {
     }
 
@@ -65,10 +74,10 @@ public:
         if (m_device->m_pipelineCompilationMode == PipelineCompilationMode::Serial ||
             m_device->getInfo().deviceType == DeviceType::CPU)
         {
-            return resolveSerial();
+            return m_commandList ? resolveSerial() : resolveListSerial();
         }
 
-        SLANG_RETURN_ON_FAIL(collectRequests());
+        SLANG_RETURN_ON_FAIL(m_commandList ? collectRequests() : collectListRequests());
         SLANG_RETURN_ON_FAIL(preparePrograms());
         SLANG_RETURN_ON_FAIL(compilePrograms());
         SLANG_RETURN_ON_FAIL(createPipelines());
@@ -165,6 +174,67 @@ private:
         return SLANG_OK;
     }
 
+    /// Prepared pipelines are only resolved when they are virtual and do not require specialization.
+    static bool isPreparable(Pipeline* pipeline)
+    {
+        return pipeline && pipeline->isVirtual() && !pipeline->m_program->isSpecializable();
+    }
+
+    Result resolveListSerial()
+    {
+        for (Pipeline* pipeline : m_pipelines)
+        {
+            if (!isPreparable(pipeline))
+                continue;
+            Pipeline* concretePipeline = nullptr;
+            SLANG_RETURN_ON_FAIL(m_device->getConcretePipeline(pipeline, nullptr, concretePipeline));
+        }
+        return SLANG_OK;
+    }
+
+    /// Add a request for a virtual pipeline, deduplicating by pipeline key.
+    /// `command` is the command to patch once resolved, or nullptr when preparing pipelines ahead of use.
+    Result addRequest(
+        std::unordered_map<PipelineKey, size_t, PipelineKeyHasher>& requestMap,
+        Pipeline* pipeline,
+        ExtendedShaderObjectTypeListObject* specializationArgs,
+        const CommandList::CommandSlot* command
+    )
+    {
+        PipelineKey key(pipeline);
+        if (pipeline->m_program->isSpecializable())
+        {
+            if (!specializationArgs)
+                return SLANG_FAIL;
+            for (ShaderComponentID componentID : specializationArgs->componentIDs)
+                key.specializationArgs.push_back(componentID);
+        }
+        key.updateHash();
+
+        auto [it, inserted] = requestMap.emplace(key, m_requests.size());
+        if (inserted)
+        {
+            PipelineRequest request;
+            request.key = key;
+            request.pipeline = pipeline;
+            request.specializationArgs = specializationArgs;
+            if (command)
+                request.commands.push_back(command);
+
+            if (pipeline->m_program->isSpecializable())
+                request.concretePipeline = m_device->m_shaderCache.getSpecializedPipeline(key);
+            else
+                request.concretePipeline = pipeline->getConcretePipeline();
+
+            m_requests.push_back(std::move(request));
+        }
+        else if (command)
+        {
+            m_requests[it->second].commands.push_back(command);
+        }
+        return SLANG_OK;
+    }
+
     Result collectRequests()
     {
         std::unordered_map<PipelineKey, size_t, PipelineKeyHasher> requestMap;
@@ -183,36 +253,20 @@ private:
                 continue;
             }
 
-            PipelineKey key(pipeline);
-            if (pipeline->m_program->isSpecializable())
-            {
-                if (!specializationArgs)
-                    return SLANG_FAIL;
-                for (ShaderComponentID componentID : specializationArgs->componentIDs)
-                    key.specializationArgs.push_back(componentID);
-            }
-            key.updateHash();
+            SLANG_RETURN_ON_FAIL(addRequest(requestMap, pipeline, specializationArgs, command));
+        }
+        return SLANG_OK;
+    }
 
-            auto [it, inserted] = requestMap.emplace(key, m_requests.size());
-            if (inserted)
-            {
-                PipelineRequest request;
-                request.key = key;
-                request.pipeline = pipeline;
-                request.specializationArgs = specializationArgs;
-                request.commands.push_back(command);
+    Result collectListRequests()
+    {
+        std::unordered_map<PipelineKey, size_t, PipelineKeyHasher> requestMap;
 
-                if (pipeline->m_program->isSpecializable())
-                    request.concretePipeline = m_device->m_shaderCache.getSpecializedPipeline(key);
-                else
-                    request.concretePipeline = pipeline->getConcretePipeline();
-
-                m_requests.push_back(std::move(request));
-            }
-            else
-            {
-                m_requests[it->second].commands.push_back(command);
-            }
+        for (Pipeline* pipeline : m_pipelines)
+        {
+            if (!isPreparable(pipeline))
+                continue;
+            SLANG_RETURN_ON_FAIL(addRequest(requestMap, pipeline, nullptr, nullptr));
         }
         return SLANG_OK;
     }
@@ -373,7 +427,8 @@ private:
     }
 
     Device* m_device;
-    CommandList* m_commandList;
+    CommandList* m_commandList = nullptr;
+    std::span<Pipeline* const> m_pipelines;
     std::vector<PipelineRequest> m_requests;
     std::vector<ProgramWork> m_programs;
 };
@@ -383,6 +438,12 @@ private:
 Result resolvePipelines(Device* device, CommandList* commandList)
 {
     PipelineResolver resolver(device, commandList);
+    return resolver.resolve();
+}
+
+Result preparePipelines(Device* device, std::span<Pipeline* const> pipelines)
+{
+    PipelineResolver resolver(device, pipelines);
     return resolver.resolve();
 }
 

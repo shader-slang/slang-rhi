@@ -1253,6 +1253,30 @@ Result DebugDevice::createRayTracingPipeline(const RayTracingPipelineDesc& desc,
     return baseObject->createRayTracingPipeline(patchedDesc, outPipeline);
 }
 
+Result DebugDevice::preparePipelines(uint32_t pipelineCount, IPipeline* const* pipelines)
+{
+    SLANG_RHI_DEBUG_API(IDevice, preparePipelines);
+
+    if (pipelineCount > 0)
+    {
+        if (!pipelines)
+        {
+            RHI_VALIDATION_ERROR("'pipelines' must not be null when 'pipelineCount' is not 0.");
+            return SLANG_E_INVALID_ARG;
+        }
+        for (uint32_t i = 0; i < pipelineCount; i++)
+        {
+            if (!pipelines[i])
+            {
+                RHI_VALIDATION_ERROR_FORMAT("'pipelines[%u]' must not be null.", i);
+                return SLANG_E_INVALID_ARG;
+            }
+        }
+    }
+
+    return baseObject->preparePipelines(pipelineCount, pipelines);
+}
+
 Result DebugDevice::getCompilationReportList(ISlangBlob** outReportListBlob)
 {
     SLANG_RHI_DEBUG_API(IDevice, getCompilationReportList);
