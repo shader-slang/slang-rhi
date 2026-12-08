@@ -13,6 +13,7 @@
 
 #include <climits>
 
+#include <shared_mutex>
 #include <string>
 
 namespace rhi::d3d12 {
@@ -20,9 +21,10 @@ namespace rhi::d3d12 {
 #if SLANG_RHI_ENABLE_NVAPI
 // NvAPI_D3D12_SetCreatePipelineStateOptions affects subsequent pipeline creations for
 // a native device. Use a process-wide lock because multiple RHI devices can wrap the
-// same ID3D12Device5.
+// same ID3D12Device5. Pipelines setting the options take the lock exclusively; all other
+// ray-tracing pipelines take it shared so they can be created concurrently.
 SLANG_RHI_STATIC_MUTEX_BEGIN
-static std::mutex s_nvapiRayTracingPipelineCreationMutex;
+static std::shared_mutex s_nvapiPipelineStateOptionsMutex;
 SLANG_RHI_STATIC_MUTEX_END
 #endif
 
@@ -712,7 +714,21 @@ Result DeviceImpl::createRayTracingPipeline2(const RayTracingPipelineDesc& desc,
 
 #if SLANG_RHI_ENABLE_NVAPI
     {
-        std::lock_guard<std::mutex> lock(s_nvapiRayTracingPipelineCreationMutex);
+        bool setPipelineStateOptions =
+            m_nvapiShaderExtension && (is_set(desc.flags, RayTracingPipelineFlags::EnableLinearSweptSpheres) ||
+                                       is_set(desc.flags, RayTracingPipelineFlags::EnableSpheres) ||
+                                       is_set(desc.flags, RayTracingPipelineFlags::EnableClusters));
+
+        // Pipelines that change the device-wide creation options need exclusive access. All other
+        // pipelines only need to avoid observing those temporary options and can be created concurrently.
+        // The locks are declared before the deferred reset below so that the reset runs while still locked.
+        std::unique_lock<std::shared_mutex> exclusiveLock(s_nvapiPipelineStateOptionsMutex, std::defer_lock);
+        std::shared_lock<std::shared_mutex> sharedLock(s_nvapiPipelineStateOptionsMutex, std::defer_lock);
+        if (setPipelineStateOptions)
+            exclusiveLock.lock();
+        else
+            sharedLock.lock();
+
         bool resetShaderExtensionSlot = false;
         bool resetPipelineStateOptions = false;
         SLANG_RHI_DEFERRED({
@@ -730,6 +746,7 @@ Result DeviceImpl::createRayTracingPipeline2(const RayTracingPipelineDesc& desc,
 
         if (m_nvapiShaderExtension)
         {
+            // The shader extension slot is thread-local state and does not require the lock.
             resetShaderExtensionSlot = true;
             SLANG_RHI_NVAPI_RETURN_ON_FAIL(NvAPI_D3D12_SetNvShaderExtnSlotSpaceLocalThread(
                 m_device,
@@ -737,9 +754,7 @@ Result DeviceImpl::createRayTracingPipeline2(const RayTracingPipelineDesc& desc,
                 m_nvapiShaderExtension.registerSpace
             ));
 
-            if (is_set(desc.flags, RayTracingPipelineFlags::EnableLinearSweptSpheres) ||
-                is_set(desc.flags, RayTracingPipelineFlags::EnableSpheres) ||
-                is_set(desc.flags, RayTracingPipelineFlags::EnableClusters))
+            if (setPipelineStateOptions)
             {
                 NVAPI_D3D12_SET_CREATE_PIPELINE_STATE_OPTIONS_PARAMS params = {};
                 params.version = NVAPI_D3D12_SET_CREATE_PIPELINE_STATE_OPTIONS_PARAMS_VER;
