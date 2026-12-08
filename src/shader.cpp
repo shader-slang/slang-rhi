@@ -143,20 +143,29 @@ Result ShaderProgram::compileShaders(Device* device)
     std::vector<CompiledEntryPoint> entryPoints;
     SLANG_RETURN_ON_FAIL(prepareEntryPointCompilation(device, entryPoints));
 
-    // Generate code for each entry point in parallel (e.g. the raygen, miss and hit shaders of a ray-tracing program).
-    // Slang only exposes cumulative global compiler timing, so per-entry-point compiler time can only be measured
-    // when entry points compile serially, which parallelFor does for a single entry point or a task pool without
-    // workers.
+    // In Parallel mode, generate code for each entry point in parallel (e.g. the raygen, miss and hit shaders of a
+    // ray-tracing program). Slang only exposes cumulative global compiler timing, so per-entry-point compiler time
+    // can only be measured when entry points compile serially. Serial mode therefore keeps compiling serially, so
+    // compilation reports include compiler time.
     ITaskPool* taskPool = globalTaskPool();
-    bool measureCompilerTime = entryPoints.size() <= 1 || taskPool->getWorkerCount() == 0;
-    parallelFor(
-        taskPool,
-        entryPoints.size(),
-        [&](size_t i)
-        {
-            entryPoints[i].result = compileEntryPoint(device, entryPoints[i], measureCompilerTime);
-        }
-    );
+    bool compileInParallel = device->m_pipelineCompilationMode == PipelineCompilationMode::Parallel &&
+                             entryPoints.size() > 1 && taskPool->getWorkerCount() > 0;
+    if (compileInParallel)
+    {
+        parallelFor(
+            taskPool,
+            entryPoints.size(),
+            [&](size_t i)
+            {
+                entryPoints[i].result = compileEntryPoint(device, entryPoints[i], false);
+            }
+        );
+    }
+    else
+    {
+        for (auto& entryPoint : entryPoints)
+            entryPoint.result = compileEntryPoint(device, entryPoint, true);
+    }
 
     Result firstFailure = SLANG_OK;
     for (const auto& entryPoint : entryPoints)

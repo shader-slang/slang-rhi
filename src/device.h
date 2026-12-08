@@ -610,6 +610,11 @@ public:
     /// Serializes resolution/publication across command encoders. Work within one resolver may still run concurrently.
     std::mutex m_pipelineResolutionMutex;
 
+    /// Guards the concrete pipeline of virtual pipelines. Held only briefly, never across compilation, so that
+    /// readers outside pipeline resolution (e.g. getNativeHandle) do not wait for a resolution in progress.
+    /// Writers also hold m_pipelineResolutionMutex, so code holding that mutex may read without this lock.
+    std::mutex m_concretePipelineMutex;
+
     LiveDeviceTracker m_liveDeviceTracker;
 };
 

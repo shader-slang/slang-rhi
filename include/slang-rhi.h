@@ -4191,7 +4191,8 @@ public:
     ///
     /// \param pipelineCount Number of pipelines in `pipelines`. Pass 0 to prepare all pending pipelines.
     /// \param pipelines Pipelines to prepare. Ignored if `pipelineCount` is 0.
-    /// \return SLANG_OK if all pipelines were prepared, or the first error encountered.
+    /// \return SLANG_OK if all pipelines were prepared, or the first error encountered. A pipeline that fails to
+    /// compile does not prevent the other pipelines from being prepared.
     virtual SLANG_NO_THROW Result SLANG_MCALL preparePipelines(
         uint32_t pipelineCount = 0,
         IPipeline* const* pipelines = nullptr

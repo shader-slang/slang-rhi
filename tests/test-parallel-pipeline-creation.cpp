@@ -433,3 +433,56 @@ GPU_TEST_CASE("prepare-pipelines-released", D3D12 | Vulkan | DontCreateDevice)
     REQUIRE_CALL(device->preparePipelines());
     checkPipelinePrepared(device, keptPipeline, true);
 }
+
+GPU_TEST_CASE("prepare-pipelines-other-device", D3D12 | Vulkan | DontCreateDevice)
+{
+    // Pipelines created by another device are rejected, with and without the debug layer.
+    struct DebugCallback : IDebugCallback
+    {
+        std::string error;
+
+        void SLANG_MCALL handleMessage(DebugMessageType type, DebugMessageSource source, const char* message) override
+        {
+            if (type == DebugMessageType::Error)
+            {
+                CHECK(source == DebugMessageSource::Layer);
+                error = message;
+            }
+        }
+    } callback;
+
+    DeviceExtraOptions options;
+    options.pipelineCompilationMode = PipelineCompilationMode::Parallel;
+    ComPtr<IDevice> otherDevice = createTestingDevice(ctx, ctx->deviceType, false, &options);
+    REQUIRE(otherDevice);
+
+    ComPtr<IShaderProgram> program;
+    REQUIRE_CALL(loadProgram(otherDevice, "test-parallel-pipeline-creation", "computeAdd", program.writeRef()));
+    ComputePipelineDesc desc = {};
+    desc.program = program;
+    desc.compilationPolicy = PipelineCompilationPolicy::Deferred;
+    ComPtr<IComputePipeline> pipeline;
+    REQUIRE_CALL(otherDevice->createComputePipeline(desc, pipeline.writeRef()));
+    IPipeline* pipelines[] = {pipeline};
+
+    for (bool enableValidation : {false, true})
+    {
+        callback.error.clear();
+        DeviceDesc deviceDesc = {};
+        deviceDesc.deviceType = ctx->deviceType;
+        deviceDesc.adapter = getSelectedDeviceAdapter(ctx->deviceType);
+        deviceDesc.enableValidation = enableValidation;
+        deviceDesc.debugCallback = &callback;
+        deviceDesc.slang.slangGlobalSession = ctx->slangGlobalSession;
+        ComPtr<IDevice> testDevice;
+        REQUIRE_CALL(getRHI()->createDevice(deviceDesc, testDevice.writeRef()));
+
+        CHECK(testDevice->preparePipelines(1, pipelines) == SLANG_E_INVALID_ARG);
+        CHECK(callback.error.empty() == !enableValidation);
+    }
+
+    // The pipeline is still pending on its own device.
+    checkPipelinePrepared(otherDevice, pipeline, false);
+    REQUIRE_CALL(otherDevice->preparePipelines(1, pipelines));
+    checkPipelinePrepared(otherDevice, pipeline, true);
+}

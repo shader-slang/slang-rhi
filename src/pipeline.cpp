@@ -55,8 +55,7 @@ Result Pipeline::getVirtualNativeHandle(NativeHandle* outHandle)
     *outHandle = {};
     InternalRefPtr<Pipeline> concretePipeline;
     {
-        // Concrete pipelines are published under the resolution mutex.
-        std::lock_guard<std::mutex> lock(m_device->m_pipelineResolutionMutex);
+        std::lock_guard<std::mutex> lock(m_device->m_concretePipelineMutex);
         concretePipeline = getConcretePipeline();
     }
     if (!concretePipeline)
@@ -100,6 +99,12 @@ Result VirtualRenderPipeline::getNativeHandle(NativeHandle* outHandle)
     return getVirtualNativeHandle(outHandle);
 }
 
+void VirtualRenderPipeline::setConcretePipeline(Pipeline* pipeline)
+{
+    std::lock_guard<std::mutex> lock(m_device->m_concretePipelineMutex);
+    m_concretePipeline = pipeline;
+}
+
 // ----------------------------------------------------------------------------
 // ComputePipeline
 // ----------------------------------------------------------------------------
@@ -133,6 +138,12 @@ VirtualComputePipeline::VirtualComputePipeline(Device* device, const ComputePipe
 Result VirtualComputePipeline::getNativeHandle(NativeHandle* outHandle)
 {
     return getVirtualNativeHandle(outHandle);
+}
+
+void VirtualComputePipeline::setConcretePipeline(Pipeline* pipeline)
+{
+    std::lock_guard<std::mutex> lock(m_device->m_concretePipelineMutex);
+    m_concretePipeline = pipeline;
 }
 
 // ----------------------------------------------------------------------------
@@ -187,6 +198,12 @@ VirtualRayTracingPipeline::VirtualRayTracingPipeline(Device* device, const RayTr
 Result VirtualRayTracingPipeline::getNativeHandle(NativeHandle* outHandle)
 {
     return getVirtualNativeHandle(outHandle);
+}
+
+void VirtualRayTracingPipeline::setConcretePipeline(Pipeline* pipeline)
+{
+    std::lock_guard<std::mutex> lock(m_device->m_concretePipelineMutex);
+    m_concretePipeline = pipeline;
 }
 
 } // namespace rhi

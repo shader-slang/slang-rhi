@@ -7,6 +7,7 @@
 #include "shader.h"
 #include "shader-object.h"
 
+#include <cstdint>
 #include <unordered_map>
 
 namespace rhi {
@@ -26,6 +27,8 @@ struct PipelineRequest
     std::vector<const CommandList::CommandSlot*> commands;
 
     RefPtr<ShaderProgram> program;
+    /// Index into PipelineResolver::m_programs, or SIZE_MAX if no program needs to be compiled.
+    size_t programIndex = SIZE_MAX;
     RefPtr<Pipeline> concretePipeline;
     Result result = SLANG_OK;
     bool created = false;
@@ -36,6 +39,7 @@ struct ProgramWork
     RefPtr<ShaderProgram> program;
     std::unique_lock<std::mutex> compileLock;
     std::vector<CompiledEntryPoint> entryPoints;
+    Result result = SLANG_OK;
 
     explicit ProgramWork(ShaderProgram* program_)
         : program(program_)
@@ -78,10 +82,16 @@ public:
         }
 
         SLANG_RETURN_ON_FAIL(m_commandList ? collectRequests() : collectListRequests());
-        SLANG_RETURN_ON_FAIL(preparePrograms());
-        SLANG_RETURN_ON_FAIL(compilePrograms());
-        SLANG_RETURN_ON_FAIL(createPipelines());
+
+        // A failure only affects the requests that depend on the failing program or pipeline. All other
+        // requests are still compiled and published, then the first failure is returned.
+        preparePrograms();
+        compilePrograms();
+        createPipelines();
         finalize();
+
+        for (const auto& request : m_requests)
+            SLANG_RETURN_ON_FAIL(request.result);
         return SLANG_OK;
     }
 
@@ -182,14 +192,18 @@ private:
 
     Result resolveListSerial()
     {
+        // Keep preparing the remaining pipelines after a failure, then return the first failure.
+        Result firstFailure = SLANG_OK;
         for (Pipeline* pipeline : m_pipelines)
         {
             if (!isPreparable(pipeline))
                 continue;
             Pipeline* concretePipeline = nullptr;
-            SLANG_RETURN_ON_FAIL(m_device->getConcretePipeline(pipeline, nullptr, concretePipeline));
+            Result result = m_device->getConcretePipeline(pipeline, nullptr, concretePipeline);
+            if (SLANG_FAILED(result) && SLANG_SUCCEEDED(firstFailure))
+                firstFailure = result;
         }
-        return SLANG_OK;
+        return firstFailure;
     }
 
     /// Add a request for a virtual pipeline, deduplicating by pipeline key.
@@ -271,7 +285,8 @@ private:
         return SLANG_OK;
     }
 
-    Result preparePrograms()
+    /// Collect the programs to compile. Failures are recorded in the affected requests and programs.
+    void preparePrograms()
     {
         std::unordered_map<ShaderProgram*, size_t> programMap;
 
@@ -284,32 +299,35 @@ private:
             if (request.program->isSpecializable())
             {
                 RefPtr<ShaderProgram> specializedProgram;
-                SLANG_RETURN_ON_FAIL(m_device->getSpecializedProgram(
+                request.result = m_device->getSpecializedProgram(
                     request.program,
                     *request.specializationArgs,
                     specializedProgram.writeRef()
-                ));
+                );
+                if (SLANG_FAILED(request.result))
+                    continue;
                 request.program = specializedProgram;
             }
 
-            if (programMap.find(request.program) == programMap.end())
+            auto [it, inserted] = programMap.emplace(request.program, m_programs.size());
+            if (inserted)
             {
-                size_t index = m_programs.size();
-                programMap.emplace(request.program, index);
                 m_programs.emplace_back(request.program);
                 ProgramWork& programWork = m_programs.back();
                 if (!programWork.program->m_compiledShaders)
                 {
-                    SLANG_RETURN_ON_FAIL(
-                        programWork.program->prepareEntryPointCompilation(m_device, programWork.entryPoints)
-                    );
+                    programWork.result =
+                        programWork.program->prepareEntryPointCompilation(m_device, programWork.entryPoints);
+                    if (SLANG_FAILED(programWork.result))
+                        programWork.entryPoints.clear();
                 }
             }
+            request.programIndex = it->second;
         }
-        return SLANG_OK;
     }
 
-    Result compilePrograms()
+    /// Compile the collected programs. Failures are recorded in the affected programs and requests.
+    void compilePrograms()
     {
         struct EntryPointWork
         {
@@ -318,8 +336,9 @@ private:
         };
         std::vector<EntryPointWork> work;
         for (auto& program : m_programs)
-            for (auto& entryPoint : program.entryPoints)
-                work.push_back({program.program, &entryPoint});
+            if (SLANG_SUCCEEDED(program.result))
+                for (auto& entryPoint : program.entryPoints)
+                    work.push_back({program.program, &entryPoint});
 
         // TODO: Slang exposes only cumulative global compiler timing, so compiler time can only be attributed
         // to individual compilation reports when entry points compile serially, which parallelFor does for a
@@ -336,26 +355,32 @@ private:
             }
         );
 
-        Result firstFailure = SLANG_OK;
         for (auto& program : m_programs)
         {
+            if (SLANG_FAILED(program.result))
+                continue;
             for (const auto& entryPoint : program.entryPoints)
             {
                 program.program->reportEntryPointCompilation(m_device, entryPoint);
-                if (SLANG_FAILED(entryPoint.result) && SLANG_SUCCEEDED(firstFailure))
-                    firstFailure = entryPoint.result;
+                if (SLANG_FAILED(entryPoint.result) && SLANG_SUCCEEDED(program.result))
+                    program.result = entryPoint.result;
             }
         }
-        SLANG_RETURN_ON_FAIL(firstFailure);
 
         // Backend module containers are populated serially. Pipeline workers only read them afterwards.
+        // Programs with a failed entry point are not installed, so they are compiled again on their next use.
         for (auto& program : m_programs)
         {
-            if (!program.entryPoints.empty())
-                SLANG_RETURN_ON_FAIL(program.program->installCompiledEntryPoints(program.entryPoints));
+            if (SLANG_SUCCEEDED(program.result) && !program.entryPoints.empty())
+                program.result = program.program->installCompiledEntryPoints(program.entryPoints);
             program.compileLock.unlock();
         }
-        return SLANG_OK;
+
+        for (auto& request : m_requests)
+        {
+            if (request.programIndex != SIZE_MAX && SLANG_FAILED(m_programs[request.programIndex].result))
+                request.result = m_programs[request.programIndex].result;
+        }
     }
 
     static void createPipeline(Device* device, PipelineRequest* request)
@@ -372,13 +397,14 @@ private:
             request->result = popResult;
     }
 
-    Result createPipelines()
+    /// Create the concrete pipelines. Failures are recorded in the affected requests.
+    void createPipelines()
     {
         std::vector<PipelineRequest*> workerRequests;
         std::vector<PipelineRequest*> callerRequests;
         for (auto& request : m_requests)
         {
-            if (!request.concretePipeline)
+            if (!request.concretePipeline && SLANG_SUCCEEDED(request.result))
             {
                 if (m_device->canCreatePipelineOnTaskPool(request.pipeline))
                     workerRequests.push_back(&request);
@@ -399,16 +425,15 @@ private:
         // Caller-only requests run on the calling thread after task-pool work completes.
         for (PipelineRequest* request : callerRequests)
             createPipeline(m_device, request);
-
-        for (const auto& request : m_requests)
-            SLANG_RETURN_ON_FAIL(request.result);
-        return SLANG_OK;
     }
 
     void finalize()
     {
         for (auto& request : m_requests)
         {
+            if (SLANG_FAILED(request.result) || !request.concretePipeline)
+                continue;
+
             if (request.created)
             {
                 if (request.pipeline->m_program->isSpecializable())

@@ -760,7 +760,8 @@ Result Device::preparePipelines(uint32_t pipelineCount, IPipeline* const* pipeli
         for (uint32_t i = 0; i < pipelineCount; i++)
         {
             Pipeline* pipeline = Pipeline::fromInterface(pipelines[i]);
-            if (!pipeline)
+            // Pipelines are compiled with and published by their owning device only.
+            if (!pipeline || pipeline->getDevice() != this)
                 return SLANG_E_INVALID_ARG;
             retainedPipelines.push_back(InternalRefPtr<Pipeline>(pipeline));
         }
