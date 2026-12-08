@@ -21,6 +21,14 @@ GPU_TEST_CASE("device-from-handle", D3D12 | Vulkan | CUDA)
     auto searchPaths = getSlangSearchPaths();
     newDeviceDesc.slang.searchPaths = searchPaths.data();
     newDeviceDesc.slang.searchPathCount = searchPaths.size();
+    // Use the same OptiX version as the testing device.
+    if (newDeviceDesc.deviceType == DeviceType::CUDA)
+        newDeviceDesc.requiredOptixVersion = options().optixVersion;
+    // With OptiX cooperative vector support, Slang needs the OptiX headers to compile any CUDA shader.
+    // TODO: Remove once https://github.com/shader-slang/slang/issues/14896 is fixed.
+    std::string optixHeaderRoot = findOptixDeviceHeaderRoot();
+    if (newDeviceDesc.deviceType == DeviceType::CUDA && !optixHeaderRoot.empty())
+        newDeviceDesc.optixDeviceHeaderRoot = optixHeaderRoot.c_str();
     CHECK_CALL(getRHI()->createDevice(newDeviceDesc, newDevice.writeRef()));
 
     ComPtr<IShaderProgram> shaderProgram;

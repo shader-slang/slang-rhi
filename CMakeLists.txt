@@ -196,7 +196,7 @@ endif()
 
 # Fetch slang options
 option(SLANG_RHI_FETCH_SLANG "Fetch slang" ON)
-set(SLANG_RHI_FETCH_SLANG_VERSION "2026.22" CACHE STRING "Slang version to fetch")
+set(SLANG_RHI_FETCH_SLANG_VERSION "2026.23.1" CACHE STRING "Slang version to fetch")
 option(SLANG_RHI_FETCH_DXC "Fetch DirectXShaderCompiler for the D3D12 backend" ON)
 
 # slang-rhi depends on a few external libraries.
@@ -208,8 +208,17 @@ option(SLANG_RHI_FETCH_DXC "Fetch DirectXShaderCompiler for the D3D12 backend" O
 
 # DirectXShaderCompiler
 if(NOT DEFINED SLANG_RHI_DXC_URL)
-    set(SLANG_RHI_DXC_URL "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602/dxc_2026_02_20.zip")
-    set(SLANG_RHI_DXC_URL_HASH "SHA256=a1e89031421cf3c1fca6627766ab3020ca4f962ac7e2caa7fab2b33a8436151e")
+    set(SLANG_RHI_DXC_URL "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.10.2611/dxc_2026_11_26.zip")
+    set(SLANG_RHI_DXC_URL_HASH "SHA256=c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113")
+endif()
+# DXC's linear algebra HLSL header (dx/linalg.h), matching the DXC version above.
+# DXC builds its HLSL headers into the compiler, but only resolves them for `#include <dx/linalg.h>`, not for the
+# `#include "dx/linalg.h"` that Slang emits for Shader Model 6.10 cooperative vectors and matrices.
+# The tests add a copy of the header to DXC's include path.
+# TODO: Remove once Slang emits `#include <dx/linalg.h>`: https://github.com/shader-slang/slang/issues/14894
+if(NOT DEFINED SLANG_RHI_DXC_LINALG_HEADER_URL)
+    set(SLANG_RHI_DXC_LINALG_HEADER_URL "https://raw.githubusercontent.com/microsoft/DirectXShaderCompiler/v1.10.2611/tools/clang/lib/Headers/hlsl/dx/linalg.h")
+    set(SLANG_RHI_DXC_LINALG_HEADER_URL_HASH "SHA256=63011ffc8263422af3ae7a9e72da9a9a179506ad8f5b66facc3fa6abad773755")
 endif()
 
 # WinPixEventRuntime
@@ -220,8 +229,8 @@ endif()
 
 # Agility SDK
 if(NOT DEFINED SLANG_RHI_AGILITY_SDK_URL)
-    set(SLANG_RHI_AGILITY_SDK_URL "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.D3D12/1.619.1")
-    set(SLANG_RHI_AGILITY_SDK_URL_HASH "SHA256=9073a264301e93183844026239c9081717d52d13fb71aae68a0555c576b8de44")
+    set(SLANG_RHI_AGILITY_SDK_URL "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.D3D12/1.621.0")
+    set(SLANG_RHI_AGILITY_SDK_URL_HASH "SHA256=560fb6b1904812529fb505a71840674ec1f34bbe48fba47729170370cdaf0141")
 endif()
 # If using a preview version of Agility SDK, set this to D3D12_PREVIEW_SDK_VERSION
 if(NOT DEFINED SLANG_RHI_AGILITY_SDK_VERSION)
@@ -355,18 +364,18 @@ if(SLANG_RHI_FETCH_SLANG)
     set(SLANG_VERSION ${SLANG_RHI_FETCH_SLANG_VERSION})
     set(SLANG_URL "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}")
     # Version string for which bundled hashes are provided; update together with the hashes below.
-    set(SLANG_HASH_VERSION "2026.22")
+    set(SLANG_HASH_VERSION "2026.23.1")
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
         if(SLANG_RHI_ARCHITECTURE MATCHES "x86_64")
             set(SLANG_URL "${SLANG_URL}-windows-x86_64.zip")
             if(SLANG_VERSION STREQUAL SLANG_HASH_VERSION)
-                set(SLANG_RHI_SLANG_URL_HASH "SHA256=dd0c4a86bd44cdb7e9cf712af0c8ebf2fff1bba19fa5e3c128ff87384e8ff17b")
+                set(SLANG_RHI_SLANG_URL_HASH "SHA256=88957ecbd51e0c45f6eab1c884138dc8a8f77a7f6b8963c9f01931a12e2eca43")
             endif()
         elseif(SLANG_RHI_ARCHITECTURE MATCHES "aarch64|arm64")
             set(SLANG_URL "${SLANG_URL}-windows-aarch64.zip")
             if(SLANG_VERSION STREQUAL SLANG_HASH_VERSION)
-                set(SLANG_RHI_SLANG_URL_HASH "SHA256=3b74b69e1924d359d3626949b3cde0f6e65068a7b5eb2457e83a351697fe4e71")
+                set(SLANG_RHI_SLANG_URL_HASH "SHA256=4107778886d39bea591dcb11cb74a2cb9ad85416fd76511489fa1c4d7b359c6a")
             endif()
         else()
             message(FATAL_ERROR "Unsupported processor architecture (${SLANG_RHI_ARCHITECTURE}) for fetched Slang binaries")
@@ -375,12 +384,12 @@ if(SLANG_RHI_FETCH_SLANG)
         if(SLANG_RHI_ARCHITECTURE MATCHES "x86_64")
             set(SLANG_URL "${SLANG_URL}-linux-x86_64.tar.gz")
             if(SLANG_VERSION STREQUAL SLANG_HASH_VERSION)
-                set(SLANG_RHI_SLANG_URL_HASH "SHA256=a877b75c6ec515f5d8bf66ea4bae4f0a5ba85050b9540c2046670285808347e6")
+                set(SLANG_RHI_SLANG_URL_HASH "SHA256=2f62c0dec237609f810f9a0cdec8c1ee70e84c272a98d51f351773ff0657fdea")
             endif()
         elseif(SLANG_RHI_ARCHITECTURE MATCHES "aarch64|arm64")
             set(SLANG_URL "${SLANG_URL}-linux-aarch64.tar.gz")
             if(SLANG_VERSION STREQUAL SLANG_HASH_VERSION)
-                set(SLANG_RHI_SLANG_URL_HASH "SHA256=b7d03e99de10caff973d45439159300d569d4220d2364eec34ffa7ef2a5baddd")
+                set(SLANG_RHI_SLANG_URL_HASH "SHA256=a639419b4b4c3ec37e33841384f608a37967f2085b94d473ddbe41b7d77c7444")
             endif()
         else()
             message(FATAL_ERROR "Unsupported processor architecture (${SLANG_RHI_ARCHITECTURE}) for fetched Slang binaries")
@@ -389,12 +398,12 @@ if(SLANG_RHI_FETCH_SLANG)
         if(SLANG_RHI_ARCHITECTURE MATCHES "x86_64")
             set(SLANG_URL "${SLANG_URL}-macos-x86_64.zip")
             if(SLANG_VERSION STREQUAL SLANG_HASH_VERSION)
-                set(SLANG_RHI_SLANG_URL_HASH "SHA256=b6f87466bbdf1dff19f1b03107ac82cd018eadaaa1b5a20f035fdcea10330096")
+                set(SLANG_RHI_SLANG_URL_HASH "SHA256=ec73be75a4614d205aa5bb560cbf3d6b3e7bb6fe4e53e068ffa08248192a2c5f")
             endif()
         elseif(SLANG_RHI_ARCHITECTURE MATCHES "aarch64|arm64")
             set(SLANG_URL "${SLANG_URL}-macos-aarch64.zip")
             if(SLANG_VERSION STREQUAL SLANG_HASH_VERSION)
-                set(SLANG_RHI_SLANG_URL_HASH "SHA256=f6d6fe9cace17ee74836805786163d63ddf29ff1ff6c516b7eae59855af61cc3")
+                set(SLANG_RHI_SLANG_URL_HASH "SHA256=eceb103a4529412e15ac6ed4aa1c1134f925e3e185a41a6e9d420e1197096e9c")
             endif()
         else()
             message(FATAL_ERROR "Unsupported processor architecture (${SLANG_RHI_ARCHITECTURE}) for fetched Slang binaries")
@@ -402,7 +411,7 @@ if(SLANG_RHI_FETCH_SLANG)
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
         set(SLANG_URL "${SLANG_URL}-wasm-libs.zip")
         if(SLANG_VERSION STREQUAL SLANG_HASH_VERSION)
-            set(SLANG_RHI_SLANG_URL_HASH "SHA256=c7423d2f5154ebf0cda12313aa8f33d9e6ea06cb195a7cb869253b1caa59a12c")
+            set(SLANG_RHI_SLANG_URL_HASH "SHA256=d3d0aacc4c94ae439abd2db8e79fc2a285fb2eb93121d07b232284414603cd2c")
         endif()
     endif()
 
@@ -547,6 +556,15 @@ if(SLANG_RHI_ENABLE_D3D12 AND (CMAKE_SYSTEM_NAME STREQUAL "Windows"))
             copy_file(${dxc_SOURCE_DIR}/bin/arm64/dxil.dll .)
         endif()
     endif()
+    # See SLANG_RHI_DXC_LINALG_HEADER_URL. Also needed when using an external DXC.
+    if(SLANG_RHI_BUILD_TESTS)
+        set(SLANG_RHI_DXC_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/_deps/dxc-include)
+        file(
+            DOWNLOAD "${SLANG_RHI_DXC_LINALG_HEADER_URL}" "${SLANG_RHI_DXC_INCLUDE_DIR}/dx/linalg.h"
+            EXPECTED_HASH "${SLANG_RHI_DXC_LINALG_HEADER_URL_HASH}"
+            TLS_VERIFY ON
+        )
+    endif()
 endif()
 
 # Fetch & setup WinPixEventRuntime
@@ -574,6 +592,10 @@ if(SLANG_RHI_ENABLE_AGILITY_SDK AND (CMAKE_SYSTEM_NAME STREQUAL "Windows"))
     add_library(slang-rhi-agility-sdk INTERFACE)
     target_include_directories(slang-rhi-agility-sdk INTERFACE ${agility_sdk_SOURCE_DIR}/build/native/include)
     target_link_libraries(slang-rhi PUBLIC slang-rhi-agility-sdk)
+    # D3D12MA must be compiled against the same D3D12 headers as slang-rhi.
+    if(TARGET slang-rhi-d3d12ma)
+        target_link_libraries(slang-rhi-d3d12ma PRIVATE slang-rhi-agility-sdk)
+    endif()
 endif()
 
 # Fetch & setup Aftermath
@@ -1194,6 +1216,7 @@ if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
         SLANG_RHI_DEBUG=$<BOOL:$<CONFIG:Debug>>
         SLANG_RHI_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests"
         SLANG_RHI_NVAPI_INCLUDE_DIR="${SLANG_RHI_NVAPI_INCLUDE_DIR}"
+        SLANG_RHI_DXC_INCLUDE_DIR="${SLANG_RHI_DXC_INCLUDE_DIR}"
         SLANG_RHI_OPTIX_DEVICE_HEADER_INCLUDE_DIR="${SLANG_RHI_OPTIX_DEVICE_HEADER_INCLUDE_DIR}"
         SLANG_RHI_BUILD_TESTS_WITH_GLFW=$<BOOL:${SLANG_RHI_BUILD_TESTS_WITH_GLFW}>
         $<$<PLATFORM_ID:Windows>:NOMINMAX> # do not define min/max macros

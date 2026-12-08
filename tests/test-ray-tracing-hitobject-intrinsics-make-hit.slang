@@ -79,7 +79,9 @@ void rayGenShaderMakeQueryInvokeHit()
     resultBuffer[0].invokeWasSuccess = payloadHit.invokeWasSuccess;
 }
 
-#ifndef __CUDA__
+// HitObject.TraceMotionRay is not available on the HLSL target. Slang rejects the whole module if
+// any entry point in it uses unavailable features, so exclude this entry point on D3D12.
+#if !defined(__CUDA__) && !defined(__D3D12__)
 [shader("raygeneration")]
 void rayGenShaderMakeMotionHit()
 {
@@ -108,4 +110,4 @@ void rayGenShaderMakeMotionHit()
     // HitObject.Invoke(sceneBVH, hitObjectFromMake, payload);
     // resultBuffer[0].invokeWasSuccess = payload.invokeWasSuccess;
 }
-#endif // __CUDA__
+#endif

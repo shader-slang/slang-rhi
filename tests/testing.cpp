@@ -592,6 +592,23 @@ Result tryToChangeCurrentDebugLayerStateAndOptions(DebugLayerOptions targetDebug
     return getRHI()->setDebugLayerOptions(targetDebugLayerOptions);
 }
 
+/// Locates the OptiX device headers, or returns an empty string if they are not found. Search order:
+/// - SLANG_RHI_OPTIX_DEVICE_HEADER_INCLUDE_DIR (set at cmake configure time)
+/// - <exe path>/optix (where exe path is the directory containing the test executable)
+/// - ./optix (current working directory)
+std::string findOptixDeviceHeaderRoot()
+{
+    std::vector<std::filesystem::path> candidatePaths{
+        SLANG_RHI_OPTIX_DEVICE_HEADER_INCLUDE_DIR,
+        std::filesystem::path(exePath()).parent_path() / "optix",
+        std::filesystem::current_path() / "optix",
+    };
+    for (const auto& path : candidatePaths)
+        if (std::filesystem::is_directory(path))
+            return path.string();
+    return {};
+}
+
 ComPtr<IDevice> createTestingDevice(
     GpuTestContext* ctx,
     DeviceType deviceType,
@@ -698,6 +715,18 @@ ComPtr<IDevice> createTestingDevice(
         compilerOptions.push_back(nvapiSearchPath);
     }
 #endif
+    // Slang emits `#include "dx/linalg.h"` for Shader Model 6.10 cooperative vectors and matrices, which DXC does not
+    // resolve to its built-in copy of the header, so add a copy of the header to DXC's include path.
+    // TODO: Remove once https://github.com/shader-slang/slang/issues/14894 is fixed.
+    if (deviceType == DeviceType::D3D12 && SLANG_RHI_DXC_INCLUDE_DIR[0] != '\0')
+    {
+        slang::CompilerOptionEntry dxcSearchPath = {};
+        dxcSearchPath.name = slang::CompilerOptionName::DownstreamArgs;
+        dxcSearchPath.value.kind = slang::CompilerOptionValueKind::String;
+        dxcSearchPath.value.stringValue0 = "dxc";
+        dxcSearchPath.value.stringValue1 = "-I" SLANG_RHI_DXC_INCLUDE_DIR;
+        compilerOptions.push_back(dxcSearchPath);
+    }
 
     // Set SLANG_RHI_TEST_D3D12_NATIVE_HIT_OBJECT if NVAPI is disabled explicitly or unavailable in this build.
 #if SLANG_RHI_ENABLE_NVAPI
@@ -717,30 +746,11 @@ ComPtr<IDevice> createTestingDevice(
     {
         deviceDesc.requiredOptixVersion = options().optixVersion;
 
-        // Try to locate OptiX headers from the following locations:
-        // - SLANG_RHI_OPTIX_DEVICE_HEADER_INCLUDE_DIR (set at cmake configure time)
-        // - <exe path>/optix (where exe path is the directory containing the test executable)
-        // - ./optix (current working directory)
-        auto findOptixDir = []() -> std::filesystem::path
-        {
-            std::vector<std::filesystem::path> candidatePaths{
-                SLANG_RHI_OPTIX_DEVICE_HEADER_INCLUDE_DIR,
-                std::filesystem::path(exePath()).parent_path() / "optix",
-                std::filesystem::current_path() / "optix",
-            };
-            for (const auto& path : candidatePaths)
-                if (std::filesystem::is_directory(path))
-                    return path;
-            return {};
-        };
-
-        std::filesystem::path optixDir = findOptixDir();
-        if (optixDir.empty())
+        optixHeaderRoot = findOptixDeviceHeaderRoot();
+        if (optixHeaderRoot.empty())
         {
             FAIL("OptiX headers not found");
         }
-
-        optixHeaderRoot = optixDir.string();
         deviceDesc.optixDeviceHeaderRoot = optixHeaderRoot.c_str();
     }
 #endif
@@ -781,15 +791,8 @@ ComPtr<IDevice> createTestingDevice(
             extDesc.highestShaderModel = options().d3d12ShaderModel;
             requireSpecificD3D12ShaderModel = true;
         }
-        else
-        {
-            // TODO: Slang current emits invalid HitObject code when D3D12 SM 6.9 and NVAPI are enabled.
-            // https://github.com/shader-slang/slang/issues/11903
-            // We currently default testing to cap at SM 6.8 to avoid this issue,
-            // but ideally we should be able to test SM 6.9 with NVAPI enabled.
-            // We can test SM 6.9 with/without NVAPI using -d3d12-shader-model and -d3d12-disable-nvapi cli options.
-            extDesc.highestShaderModel = 0x68;
-        }
+        // Otherwise use the highest shader model the device supports. Tests that need a lower one set
+        // DeviceExtraOptions::d3d12HighestShaderModel.
         deviceDesc.next = &extDesc;
     }
 
@@ -929,9 +932,16 @@ DeviceAvailabilityResult checkDeviceTypeAvailable(DeviceType deviceType)
     }
 #endif
 #if SLANG_RHI_ENABLE_OPTIX
+    // Configure the OptiX headers like test devices do: with OptiX cooperative vector support, Slang needs them to
+    // compile any CUDA shader, including the one below.
+    // TODO: Remove once https://github.com/shader-slang/slang/issues/14896 is fixed.
+    std::string optixHeaderRoot;
     if (deviceType == DeviceType::CUDA)
     {
         desc.requiredOptixVersion = options().optixVersion;
+        optixHeaderRoot = findOptixDeviceHeaderRoot();
+        if (!optixHeaderRoot.empty())
+            desc.optixDeviceHeaderRoot = optixHeaderRoot.c_str();
     }
 #endif
 

@@ -37,6 +37,9 @@ public:
     ComPtr<ID3D12GraphicsCommandList1> m_cmdList1;
     ComPtr<ID3D12GraphicsCommandList4> m_cmdList4;
     ComPtr<ID3D12GraphicsCommandList6> m_cmdList6;
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+    ComPtr<ID3D12GraphicsCommandList13> m_cmdList13;
+#endif
 
     GPUDescriptorArena* m_cbvSrvUavArena = nullptr;
     GPUDescriptorArena* m_samplerArena = nullptr;
@@ -153,6 +156,9 @@ Result CommandRecorder::record(CommandBufferImpl* commandBuffer)
     m_cmdList->QueryInterface<ID3D12GraphicsCommandList1>(m_cmdList1.writeRef());
     m_cmdList->QueryInterface<ID3D12GraphicsCommandList4>(m_cmdList4.writeRef());
     m_cmdList->QueryInterface<ID3D12GraphicsCommandList6>(m_cmdList6.writeRef());
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+    m_cmdList->QueryInterface<ID3D12GraphicsCommandList13>(m_cmdList13.writeRef());
+#endif
     m_cbvSrvUavArena = &commandBuffer->m_cbvSrvUavArena;
     m_samplerArena = &commandBuffer->m_samplerArena;
 
@@ -1576,48 +1582,56 @@ void CommandRecorder::cmdExecuteClusterOperation(const commands::ExecuteClusterO
 
 void CommandRecorder::cmdConvertCooperativeVectorMatrix(const commands::ConvertCooperativeVectorMatrix& cmd)
 {
-#if SLANG_RHI_ENABLE_NVAPI
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+    if (!m_device->hasFeature(Feature::CooperativeVector))
+    {
+        NOT_SUPPORTED(ICommandEncoder, convertCooperativeVectorMatrix);
+        return;
+    }
+
     BufferImpl* dstBuffer = checked_cast<BufferImpl*>(cmd.dstBuffer);
     BufferImpl* srcBuffer = checked_cast<BufferImpl*>(cmd.srcBuffer);
+
+    // Cooperative vectors are only reported when the runtime supports linear algebra.
+    SLANG_RHI_ASSERT(m_cmdList13);
+
+    short_vector<D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_INFO> infos;
+    for (uint32_t i = 0; i < cmd.matrixCount; i++)
+    {
+        const CooperativeVectorMatrixDesc& dstDesc = cmd.dstDescs[i];
+        const CooperativeVectorMatrixDesc& srcDesc = cmd.srcDescs[i];
+
+        if (SLANG_FAILED(m_device->validateCooperativeVectorMatrixConversion(dstDesc, srcDesc)))
+            return;
+        D3D12_LINEAR_ALGEBRA_DATATYPE dataType = translateLinearAlgebraDataType(srcDesc.componentType);
+
+        D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_INFO info = {};
+        info.DestInfo.DestSize = (UINT)dstDesc.size;
+        info.DestInfo.DestLayout = translateLinearAlgebraMatrixLayout(dstDesc.layout);
+        info.DestInfo.DestStride = (UINT)dstDesc.rowColumnStride;
+        info.DestInfo.NumRows = dstDesc.rowCount;
+        info.DestInfo.NumColumns = dstDesc.colCount;
+        info.DestInfo.DestDataType = dataType;
+        info.SrcInfo.SrcSize = (UINT)srcDesc.size;
+        info.SrcInfo.SrcDataType = dataType;
+        info.SrcInfo.SrcLayout = translateLinearAlgebraMatrixLayout(srcDesc.layout);
+        info.SrcInfo.SrcStride = (UINT)srcDesc.rowColumnStride;
+        info.DataDesc.DestVA = dstBuffer->getDeviceAddress() + dstDesc.offset;
+        info.DataDesc.SrcVA = srcBuffer->getDeviceAddress() + srcDesc.offset;
+        infos.push_back(info);
+    }
 
     requireBufferState(dstBuffer, ResourceState::UnorderedAccess);
     requireBufferState(srcBuffer, ResourceState::ShaderResource);
     commitBarriers();
 
-    short_vector<NVAPI_CONVERT_COOPERATIVE_VECTOR_MATRIX_DESC> nvDescs;
-    for (uint32_t i = 0; i < cmd.matrixCount; i++)
-    {
-        const CooperativeVectorMatrixDesc& dstDesc = cmd.dstDescs[i];
-        const CooperativeVectorMatrixDesc& srcDesc = cmd.srcDescs[i];
-        NVAPI_CONVERT_COOPERATIVE_VECTOR_MATRIX_DESC nvDesc = {};
-        nvDesc.version = NVAPI_CONVERT_COOPERATIVE_VECTOR_MATRIX_DESC_VER1;
-        nvDesc.srcSize = srcDesc.size;
-        nvDesc.srcData.bIsDeviceAlloc = true;
-        nvDesc.srcData.deviceAddress = srcBuffer->getDeviceAddress() + srcDesc.offset;
-        nvDesc.pDstSize = (size_t*)&dstDesc.size;
-        nvDesc.dstData.bIsDeviceAlloc = true;
-        nvDesc.dstData.deviceAddress = dstBuffer->getDeviceAddress() + dstDesc.offset;
-        nvDesc.srcComponentType = translateCooperativeVectorComponentType(srcDesc.componentType);
-        nvDesc.dstComponentType = translateCooperativeVectorComponentType(dstDesc.componentType);
-        nvDesc.numRows = srcDesc.rowCount;
-        nvDesc.numColumns = srcDesc.colCount;
-        nvDesc.srcLayout = translateCooperativeVectorMatrixLayout(srcDesc.layout);
-        nvDesc.srcStride = srcDesc.rowColumnStride;
-        nvDesc.dstLayout = translateCooperativeVectorMatrixLayout(dstDesc.layout);
-        nvDesc.dstStride = dstDesc.rowColumnStride;
-        nvDescs.push_back(nvDesc);
-    }
-    SLANG_RHI_NVAPI_CHECK(NvAPI_D3D12_ConvertCooperativeVectorMatrixMultiple(
-        m_device->m_device,
-        m_cmdList,
-        nvDescs.data(),
-        (NvU32)nvDescs.size()
-    ));
+    m_cmdList13->ConvertLinearAlgebraMatrix(infos.data(), (UINT)infos.size());
 
     requireBufferState(dstBuffer, ResourceState::ShaderResource);
     commitBarriers();
 #else
     SLANG_UNUSED(cmd);
+    NOT_SUPPORTED(ICommandEncoder, convertCooperativeVectorMatrix);
 #endif
 }
 

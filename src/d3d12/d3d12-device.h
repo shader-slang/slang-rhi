@@ -48,10 +48,16 @@ public:
     ComPtr<IDXGIAdapter> m_dxgiAdapter;
     ComPtr<ID3D12Device> m_device;
     ComPtr<ID3D12Device5> m_device5;
+#if SLANG_RHI_D3D12_HAS_CHECK_FEATURE_SUPPORT1
+    ComPtr<ID3D12Device16> m_device16;
+    /// SDK version passed to CheckFeatureSupport1. It must not be newer than the runtime the application selected.
+    UINT m_featureSupportSDKVersion = 0;
+#endif
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+    ComPtr<ID3D12Device17> m_device17;
+#endif
 
     ComPtr<D3D12MA::Allocator> m_allocator;
-
-    D3D12_RESOURCE_HEAP_TIER m_resourceHeapTier = D3D12_RESOURCE_HEAP_TIER_1;
 
     InternalRefPtr<CommandQueueImpl> m_queue;
 
@@ -71,6 +77,8 @@ public:
     PFN_BeginEventOnCommandList m_BeginEventOnCommandList = nullptr;
     PFN_EndEventOnCommandList m_EndEventOnCommandList = nullptr;
     PFN_SetMarkerOnCommandList m_SetMarkerOnCommandList = nullptr;
+
+    D3D12_RESOURCE_HEAP_TIER m_resourceHeapTier = D3D12_RESOURCE_HEAP_TIER_1;
 
 #if SLANG_RHI_ENABLE_NVAPI
     bool m_nvapiEnabled = false;
@@ -267,6 +275,18 @@ public:
     ) override;
 
 public:
+    /// Queries feature support, using CheckFeatureSupport1 if the runtime supports it.
+    /// The legacy CheckFeatureSupport is deprecated and does not report capability tiers added after it.
+    HRESULT checkFeatureSupport(D3D12_FEATURE feature, void* featureSupportData, UINT featureSupportDataSize);
+
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+    /// Checks that ConvertLinearAlgebraMatrix supports a matrix conversion and reports an error if not.
+    Result validateCooperativeVectorMatrixConversion(
+        const CooperativeVectorMatrixDesc& dstDesc,
+        const CooperativeVectorMatrixDesc& srcDesc
+    );
+#endif
+
     static void* loadProc(SharedLibraryHandle module, const char* name);
 
     Result createBuffer(

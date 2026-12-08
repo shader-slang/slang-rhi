@@ -629,122 +629,100 @@ void translatePostBuildInfoDescs(
     }
 }
 
-#if SLANG_RHI_ENABLE_NVAPI
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
 
-NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE translateCooperativeVectorComponentType(CooperativeVectorComponentType type)
+D3D12_LINEAR_ALGEBRA_DATATYPE translateLinearAlgebraDataType(CooperativeVectorComponentType type)
 {
     switch (type)
     {
     case CooperativeVectorComponentType::Float16:
-        return NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_FLOAT16;
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT16;
     case CooperativeVectorComponentType::Float32:
-        return NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_FLOAT32;
-    case CooperativeVectorComponentType::Float64:
-        return NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_FLOAT64;
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT32;
     case CooperativeVectorComponentType::Sint8:
-        return NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_SINT8;
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_SINT8;
     case CooperativeVectorComponentType::Sint16:
-        return NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_SINT16;
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_SINT16;
     case CooperativeVectorComponentType::Sint32:
-        return NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_SINT32;
-    case CooperativeVectorComponentType::Sint64:
-        return NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_SINT64;
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_SINT32;
     case CooperativeVectorComponentType::Uint8:
-        return NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_UINT8;
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_UINT8;
     case CooperativeVectorComponentType::Uint16:
-        return NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_UINT16;
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_UINT16;
     case CooperativeVectorComponentType::Uint32:
-        return NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_UINT32;
-    case CooperativeVectorComponentType::Uint64:
-        return NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_UINT64;
-    case CooperativeVectorComponentType::Sint8Packed:
-        return NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_SINT8_PACKED;
-    case CooperativeVectorComponentType::Uint8Packed:
-        return NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_UINT8_PACKED;
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_UINT32;
     case CooperativeVectorComponentType::FloatE4M3:
-        return NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_FLOAT_E4M3;
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT8_E4M3FN;
     case CooperativeVectorComponentType::FloatE5M2:
-        return NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_FLOAT_E5M2;
+        return D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT8_E5M2;
+    // No native equivalent.
+    case CooperativeVectorComponentType::Float64:
+    case CooperativeVectorComponentType::Sint64:
+    case CooperativeVectorComponentType::Uint64:
+    case CooperativeVectorComponentType::Sint8Packed:
+    case CooperativeVectorComponentType::Uint8Packed:
+        break;
     }
-    SLANG_RHI_ASSERT_FAILURE("Invalid CooperativeVectorComponentType value");
-    return NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE(0);
+    return D3D12_LINEAR_ALGEBRA_DATATYPE_NONE;
 }
 
-CooperativeVectorComponentType translateCooperativeVectorComponentType(NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE type)
+bool translateLinearAlgebraDataType(D3D12_LINEAR_ALGEBRA_DATATYPE type, CooperativeVectorComponentType& outType)
 {
     switch (type)
     {
-    case NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_FLOAT16:
-        return CooperativeVectorComponentType::Float16;
-    case NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_FLOAT32:
-        return CooperativeVectorComponentType::Float32;
-    case NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_FLOAT64:
-        return CooperativeVectorComponentType::Float64;
-    case NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_SINT8:
-        return CooperativeVectorComponentType::Sint8;
-    case NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_SINT16:
-        return CooperativeVectorComponentType::Sint16;
-    case NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_SINT32:
-        return CooperativeVectorComponentType::Sint32;
-    case NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_SINT64:
-        return CooperativeVectorComponentType::Sint64;
-    case NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_UINT8:
-        return CooperativeVectorComponentType::Uint8;
-    case NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_UINT16:
-        return CooperativeVectorComponentType::Uint16;
-    case NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_UINT32:
-        return CooperativeVectorComponentType::Uint32;
-    case NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_UINT64:
-        return CooperativeVectorComponentType::Uint64;
-    case NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_SINT8_PACKED:
-        return CooperativeVectorComponentType::Sint8Packed;
-    case NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_UINT8_PACKED:
-        return CooperativeVectorComponentType::Uint8Packed;
-    case NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_FLOAT_E4M3:
-        return CooperativeVectorComponentType::FloatE4M3;
-    case NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE_FLOAT_E5M2:
-        return CooperativeVectorComponentType::FloatE5M2;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT16:
+        outType = CooperativeVectorComponentType::Float16;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT32:
+        outType = CooperativeVectorComponentType::Float32;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_SINT8:
+        outType = CooperativeVectorComponentType::Sint8;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_SINT16:
+        outType = CooperativeVectorComponentType::Sint16;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_SINT32:
+        outType = CooperativeVectorComponentType::Sint32;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_UINT8:
+        outType = CooperativeVectorComponentType::Uint8;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_UINT16:
+        outType = CooperativeVectorComponentType::Uint16;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_UINT32:
+        outType = CooperativeVectorComponentType::Uint32;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT8_E4M3FN:
+        outType = CooperativeVectorComponentType::FloatE4M3;
+        return true;
+    case D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT8_E5M2:
+        outType = CooperativeVectorComponentType::FloatE5M2;
+        return true;
     default:
-        SLANG_RHI_ASSERT_FAILURE("Unsupported NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE value");
-        return CooperativeVectorComponentType(0);
+        // NONE and BFLOAT16 have no CooperativeVectorComponentType equivalent.
+        return false;
     }
 }
 
-NVAPI_COOPERATIVE_VECTOR_MATRIX_LAYOUT translateCooperativeVectorMatrixLayout(CooperativeVectorMatrixLayout layout)
+D3D12_LINEAR_ALGEBRA_MATRIX_LAYOUT translateLinearAlgebraMatrixLayout(CooperativeVectorMatrixLayout layout)
 {
     switch (layout)
     {
     case CooperativeVectorMatrixLayout::RowMajor:
-        return NVAPI_COOPERATIVE_VECTOR_MATRIX_LAYOUT_ROW_MAJOR;
+        return D3D12_LINEAR_ALGEBRA_MATRIX_LAYOUT_ROW_MAJOR;
     case CooperativeVectorMatrixLayout::ColumnMajor:
-        return NVAPI_COOPERATIVE_VECTOR_MATRIX_LAYOUT_COLUMN_MAJOR;
+        return D3D12_LINEAR_ALGEBRA_MATRIX_LAYOUT_COLUMN_MAJOR;
     case CooperativeVectorMatrixLayout::InferencingOptimal:
-        return NVAPI_COOPERATIVE_VECTOR_MATRIX_LAYOUT_INFERENCING_OPTIMAL;
+        return D3D12_LINEAR_ALGEBRA_MATRIX_LAYOUT_MUL_OPTIMAL;
     case CooperativeVectorMatrixLayout::TrainingOptimal:
-        return NVAPI_COOPERATIVE_VECTOR_MATRIX_LAYOUT_TRAINING_OPTIMAL;
+        return D3D12_LINEAR_ALGEBRA_MATRIX_LAYOUT_OUTER_PRODUCT_OPTIMAL;
     }
     SLANG_RHI_ASSERT_FAILURE("Invalid CooperativeVectorMatrixLayout value");
-    return NVAPI_COOPERATIVE_VECTOR_MATRIX_LAYOUT(0);
+    return D3D12_LINEAR_ALGEBRA_MATRIX_LAYOUT(0);
 }
 
-CooperativeVectorMatrixLayout translateCooperativeVectorMatrixLayout(NVAPI_COOPERATIVE_VECTOR_MATRIX_LAYOUT layout)
-{
-    switch (layout)
-    {
-    case NVAPI_COOPERATIVE_VECTOR_MATRIX_LAYOUT_ROW_MAJOR:
-        return CooperativeVectorMatrixLayout::RowMajor;
-    case NVAPI_COOPERATIVE_VECTOR_MATRIX_LAYOUT_COLUMN_MAJOR:
-        return CooperativeVectorMatrixLayout::ColumnMajor;
-    case NVAPI_COOPERATIVE_VECTOR_MATRIX_LAYOUT_INFERENCING_OPTIMAL:
-        return CooperativeVectorMatrixLayout::InferencingOptimal;
-    case NVAPI_COOPERATIVE_VECTOR_MATRIX_LAYOUT_TRAINING_OPTIMAL:
-        return CooperativeVectorMatrixLayout::TrainingOptimal;
-    default:
-        SLANG_RHI_ASSERT_FAILURE("Unsupported NVAPI_COOPERATIVE_VECTOR_MATRIX_LAYOUT value");
-        return CooperativeVectorMatrixLayout(0);
-    }
-}
-
-#endif // SLANG_RHI_ENABLE_NVAPI
+#endif // SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
 
 } // namespace rhi::d3d12
