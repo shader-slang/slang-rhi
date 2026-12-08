@@ -7,9 +7,12 @@
 
 #include "core/static_vector.h"
 #include "core/sha1.h"
+#include "core/task-pool.h"
 
+#include <algorithm>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace rhi::vk {
@@ -932,6 +935,111 @@ inline uint32_t findEntryPointIndexByName(
 }
 
 
+/// Join a deferred operation until it completes.
+/// VK_THREAD_IDLE_KHR means more work may become available later, so keep joining.
+/// VK_THREAD_DONE_KHR means other threads will complete the operation.
+static void joinDeferredOperationOnThread(DeviceImpl* device, VkDeferredOperationKHR operation)
+{
+    for (;;)
+    {
+        VkResult result = device->m_api.vkDeferredOperationJoinKHR(device->m_device, operation);
+        if (result != VK_THREAD_IDLE_KHR)
+            break;
+        std::this_thread::yield();
+    }
+}
+
+/// Execute a deferred operation using the calling thread and available task-pool workers.
+/// Returns the result of the deferred command.
+static VkResult executeDeferredOperation(DeviceImpl* device, VkDeferredOperationKHR operation)
+{
+    auto& api = device->m_api;
+
+    ITaskPool* taskPool = globalTaskPool();
+    uint32_t maxConcurrency = api.vkGetDeferredOperationMaxConcurrencyKHR(device->m_device, operation);
+    // The calling thread always joins, so only request additional helpers from the pool.
+    uint32_t helperCount = maxConcurrency > 1 ? std::min(maxConcurrency - 1, taskPool->getWorkerCount()) : 0;
+
+    ITaskPool::TaskGroupHandle group = nullptr;
+    if (helperCount > 0)
+    {
+        struct Payload
+        {
+            DeviceImpl* device;
+            VkDeferredOperationKHR operation;
+        };
+
+        group = taskPool->createTaskGroup();
+        for (uint32_t i = 0; i < helperCount; ++i)
+        {
+            ITaskPool::TaskHandle handle = taskPool->submitTask(
+                [](void* data)
+                {
+                    auto* payload = static_cast<Payload*>(data);
+                    joinDeferredOperationOnThread(payload->device, payload->operation);
+                },
+                new Payload{device, operation},
+                [](void* data)
+                {
+                    delete static_cast<Payload*>(data);
+                },
+                group
+            );
+            taskPool->releaseTask(handle);
+        }
+    }
+
+    joinDeferredOperationOnThread(device, operation);
+
+    // Helpers may still be running (e.g. returned VK_THREAD_DONE_KHR while another thread finishes).
+    // The operation must not be destroyed until every joining thread has returned.
+    if (group)
+        taskPool->waitAndReleaseTaskGroup(group);
+
+    return api.vkGetDeferredOperationResultKHR(device->m_device, operation);
+}
+
+/// Create a ray-tracing pipeline, distributing the driver's compilation work across the task pool
+/// using VK_KHR_deferred_host_operations when available.
+static VkResult createRayTracingPipelineWithDeferredOperation(
+    DeviceImpl* device,
+    VkRayTracingPipelineCreateInfoKHR* createInfo,
+    VkPipeline* outPipeline
+)
+{
+    auto& api = device->m_api;
+
+    VkDeferredOperationKHR operation = VK_NULL_HANDLE;
+    if (device->m_hasDeferredHostOperations && api.vkCreateDeferredOperationKHR && api.vkDestroyDeferredOperationKHR &&
+        api.vkGetDeferredOperationMaxConcurrencyKHR && api.vkGetDeferredOperationResultKHR &&
+        api.vkDeferredOperationJoinKHR)
+    {
+        if (api.vkCreateDeferredOperationKHR(device->m_device, nullptr, &operation) != VK_SUCCESS)
+            operation = VK_NULL_HANDLE;
+    }
+
+    VkResult result = api.vkCreateRayTracingPipelinesKHR(
+        device->m_device,
+        operation,
+        VK_NULL_HANDLE,
+        1,
+        createInfo,
+        nullptr,
+        outPipeline
+    );
+
+    if (operation != VK_NULL_HANDLE)
+    {
+        if (result == VK_OPERATION_DEFERRED_KHR)
+            result = executeDeferredOperation(device, operation);
+        else if (result == VK_OPERATION_NOT_DEFERRED_KHR)
+            result = VK_SUCCESS;
+        api.vkDestroyDeferredOperationKHR(device->m_device, operation, nullptr);
+    }
+
+    return result;
+}
+
 Result DeviceImpl::createRayTracingPipeline2(const RayTracingPipelineDesc& desc, IRayTracingPipeline** outPipeline)
 {
     TimePoint startTime = Timer::now();
@@ -1048,18 +1156,7 @@ Result DeviceImpl::createRayTracingPipeline2(const RayTracingPipelineDesc& desc,
         createPipelineWithCache<VkRayTracingPipelineCreateInfoKHR>(
             this,
             &createInfo,
-            [](DeviceImpl* device, VkRayTracingPipelineCreateInfoKHR* createInfo2, VkPipeline* pipeline) -> VkResult
-            {
-                return device->m_api.vkCreateRayTracingPipelinesKHR(
-                    device->m_device,
-                    VK_NULL_HANDLE,
-                    VK_NULL_HANDLE,
-                    1,
-                    createInfo2,
-                    nullptr,
-                    pipeline
-                );
-            },
+            createRayTracingPipelineWithDeferredOperation,
             &vkPipeline,
             cached,
             cacheSize,

@@ -483,7 +483,9 @@ public:
     Result createConcretePipeline(Pipeline* pipeline, ShaderProgram* program, RefPtr<Pipeline>& outPipeline);
 
     /// Backends opt individual pipelines into creation on the global task pool.
-    /// Pipelines that perform nested work on that pool must return false.
+    /// Pipeline creation may submit nested work to the same pool (e.g. OptiX module compilation or
+    /// Vulkan deferred host operations), provided it waits through a task group, which lets the waiting
+    /// task execute the group's work instead of blocking a worker.
     virtual bool canCreatePipelineOnTaskPool(const Pipeline* pipeline) const
     {
         SLANG_UNUSED(pipeline);

@@ -995,6 +995,7 @@ Result DeviceImpl::initVulkanDevice(
             deviceCreateInfo.pNext = &extendedFeatures.accelerationStructureFeatures;
             deviceExtensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
             deviceExtensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+            m_hasDeferredHostOperations = true;
             availableFeatures.push_back(Feature::AccelerationStructure);
             EXTEND_DESC_CHAIN(extendedProps, m_api.m_accelerationStructureProperties);
 

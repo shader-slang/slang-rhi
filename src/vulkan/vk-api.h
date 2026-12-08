@@ -323,6 +323,11 @@ protected:
     x(vkCmdSetCheckpointNV) \
     x(vkGetCalibratedTimestampsKHR) \
     x(vkGetCalibratedTimestampsEXT) \
+    x(vkCreateDeferredOperationKHR) \
+    x(vkDestroyDeferredOperationKHR) \
+    x(vkGetDeferredOperationMaxConcurrencyKHR) \
+    x(vkGetDeferredOperationResultKHR) \
+    x(vkDeferredOperationJoinKHR) \
     /* */
 
 #define VK_API_ALL_GLOBAL_PROCS(x) \
