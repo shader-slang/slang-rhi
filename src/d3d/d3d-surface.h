@@ -103,6 +103,12 @@ public:
                 nullptr,
                 swapChain1.writeRef()
             ));
+            // Presenting with DXGI_PRESENT_ALLOW_TEARING is invalid in exclusive fullscreen, so keep
+            // Alt+Enter from switching a tearing swapchain into that mode.
+            if (m_allowTearing)
+            {
+                SLANG_D3D_RETURN_ON_FAIL(dxgiFactory2->MakeWindowAssociation(m_windowHandle, DXGI_MWA_NO_ALT_ENTER));
+            }
             SLANG_D3D_RETURN_ON_FAIL(swapChain1->QueryInterface(m_swapChain.writeRef()));
         }
 
