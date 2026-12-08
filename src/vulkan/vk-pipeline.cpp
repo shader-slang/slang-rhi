@@ -935,10 +935,20 @@ inline uint32_t findEntryPointIndexByName(
 }
 
 
-/// Join a deferred operation until it completes.
+/// Join a deferred operation on a task-pool helper thread.
+/// The helper returns as soon as the driver has no work for it (VK_THREAD_IDLE_KHR) or the operation is
+/// done (VK_THREAD_DONE_KHR, VK_SUCCESS or an error), so it never occupies a worker while waiting.
+/// The owning thread keeps joining until the operation completes, so work that becomes available later
+/// is still picked up.
+static void joinDeferredOperationOnHelper(DeviceImpl* device, VkDeferredOperationKHR operation)
+{
+    device->m_api.vkDeferredOperationJoinKHR(device->m_device, operation);
+}
+
+/// Join a deferred operation on the owning thread until it completes.
 /// VK_THREAD_IDLE_KHR means more work may become available later, so keep joining.
 /// VK_THREAD_DONE_KHR means other threads will complete the operation.
-static void joinDeferredOperationOnThread(DeviceImpl* device, VkDeferredOperationKHR operation)
+static void joinDeferredOperationOnOwner(DeviceImpl* device, VkDeferredOperationKHR operation)
 {
     for (;;)
     {
@@ -972,24 +982,31 @@ static VkResult executeDeferredOperation(DeviceImpl* device, VkDeferredOperation
         group = taskPool->createTaskGroup();
         for (uint32_t i = 0; i < helperCount; ++i)
         {
+            auto* payload = new Payload{device, operation};
             ITaskPool::TaskHandle handle = taskPool->submitTask(
                 [](void* data)
                 {
-                    auto* payload = static_cast<Payload*>(data);
-                    joinDeferredOperationOnThread(payload->device, payload->operation);
+                    auto* p = static_cast<Payload*>(data);
+                    joinDeferredOperationOnHelper(p->device, p->operation);
                 },
-                new Payload{device, operation},
+                payload,
                 [](void* data)
                 {
                     delete static_cast<Payload*>(data);
                 },
                 group
             );
+            if (!handle)
+            {
+                // Helpers are optional: the owning thread completes the operation on its own.
+                delete payload;
+                break;
+            }
             taskPool->releaseTask(handle);
         }
     }
 
-    joinDeferredOperationOnThread(device, operation);
+    joinDeferredOperationOnOwner(device, operation);
 
     // Helpers may still be running (e.g. returned VK_THREAD_DONE_KHR while another thread finishes).
     // The operation must not be destroyed until every joining thread has returned.
