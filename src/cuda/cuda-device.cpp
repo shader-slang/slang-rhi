@@ -14,6 +14,7 @@
 #include "cuda-shader-table.h"
 #include "cuda-utils.h"
 #include "cuda-heap.h"
+#include "cuda-nvrtc.h"
 #include "synthetic-resource-bindings.h"
 
 #include "core/platform.h"
@@ -356,6 +357,23 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
         compilerOptions.push_back(option);
     }
 
+    // Slang compiles shaders with NVRTC, which, unlike nvcc, doesn't search the CCCL headers directory
+    // of CUDA 13.0 and later. Add it, so shaders can include CUDA headers that need CCCL, such as
+    // <cooperative_groups.h>. Slang adds the toolkit's include directory itself.
+    NVRTC nvrtc;
+    SLANG_RETURN_ON_FAIL(nvrtc.initialize(m_debugCallback));
+    std::string ccclIncludeArg;
+    if (!nvrtc.getCCCLIncludePath().empty())
+    {
+        ccclIncludeArg = "-I" + nvrtc.getCCCLIncludePath();
+        slang::CompilerOptionEntry option = {};
+        option.name = slang::CompilerOptionName::DownstreamArgs;
+        option.value.kind = slang::CompilerOptionValueKind::String;
+        option.value.stringValue0 = "nvrtc";
+        option.value.stringValue1 = ccclIncludeArg.c_str();
+        compilerOptions.push_back(option);
+    }
+
     // Initialize slang context
     SLANG_RETURN_ON_FAIL(m_slangContext.initialize(
         desc.slang,
@@ -407,7 +425,7 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     m_globalHeaps.push_back(m_hostMemHeap);
     m_globalHeaps.push_back(m_deviceMemHeap);
 
-    SLANG_RETURN_ON_FAIL(m_clearEngine.initialize(this));
+    SLANG_RETURN_ON_FAIL(m_clearEngine.initialize(this, nvrtc));
 
     SLANG_RETURN_ON_FAIL(checkRequiredFeatures(desc));
 
