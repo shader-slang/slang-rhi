@@ -247,7 +247,6 @@ GPU_TEST_CASE("ray-tracing-lss-intrinsics-hit-object", ALL)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("Shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingLssIntrinsicsTest test;
     test.init(device);

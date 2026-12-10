@@ -592,19 +592,6 @@ inline bool isAffectedArm64Warp(IDevice* device)
     }                                                                                                                  \
     while (0)
 
-// TODO: Slang current emits invalid HitObject code when D3D12 SM 6.9 and NVAPI are enabled.
-// https://github.com/shader-slang/slang/issues/11903
-#define SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device)                                                                        \
-    do                                                                                                                 \
-    {                                                                                                                  \
-        if (device && device->getDeviceType() == ::rhi::DeviceType::D3D12 &&                                           \
-            device->hasFeature(::rhi::Feature::SM_6_9) && device->hasCapability(::rhi::Capability::hlsl_nvapi))        \
-        {                                                                                                              \
-            SKIP("Slang generates invalid HitObject code when D3D12 SM 6.9 and NVAPI are enabled");                    \
-        }                                                                                                              \
-    }                                                                                                                  \
-    while (0)
-
 namespace rhi {
 inline doctest::String toString(Format value)
 {
