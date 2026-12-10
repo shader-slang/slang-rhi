@@ -424,7 +424,9 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-hit-kind-custom", ALL)
 }
 
 // CUDA/OptiX is disabled because it only supports getting the ray origin in world space.
-// D3D12 is disabled due to https://github.com/shader-slang/slang/issues/8615
+// D3D12 is disabled because NVAPI's NvHitObject has no GetObjectRayOrigin(). The Slang fix for
+// https://github.com/shader-slang/slang/issues/8615 only covers the native DXR 1.3 HitObject (works with
+// -d3d12-disable-nvapi). See https://github.com/shader-slang/slang/issues/7292.
 GPU_TEST_CASE("ray-tracing-hitobject-query-hit-ray-object-origin", ALL & ~CUDA & ~D3D12)
 {
     if (!device->hasFeature(Feature::RayTracing))
@@ -451,7 +453,10 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-hit-ray-object-origin", ALL & ~CUDA &
     CHECK_EQ(result->rayOrigin[2], 0.1f);
 }
 
-// Disabled under CUDA/OptiX and D3D12 due to https://github.com/shader-slang/slang/issues/8615
+// CUDA/OptiX is disabled because it only supports getting the ray direction in world space.
+// D3D12 is disabled because NVAPI's NvHitObject has no GetObjectRayDirection(). The Slang fix for
+// https://github.com/shader-slang/slang/issues/8615 only covers the native DXR 1.3 HitObject (works with
+// -d3d12-disable-nvapi). See https://github.com/shader-slang/slang/issues/7292.
 GPU_TEST_CASE("ray-tracing-hitobject-query-hit-ray-object-direction", ALL & ~CUDA & ~D3D12)
 {
     if (!device->hasFeature(Feature::RayTracing))
@@ -481,7 +486,7 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-hit-ray-object-direction", ALL & ~CUD
 GPU_TEST_CASE("ray-tracing-hitobject-make-hit", ALL | DontCreateDevice)
 {
     // Limit the shader model to SM 6.6 for this test, since the NVAPI headers don't support MakeHit
-    // for newer shader models.
+    // for newer shader models (https://github.com/NVIDIA/nvapi/issues/22).
     DeviceExtraOptions extraOptions;
     extraOptions.d3d12HighestShaderModel = 0x66; // SM 6.6
     device = createTestingDevice(ctx, ctx->deviceType, false, &extraOptions);
@@ -552,7 +557,7 @@ GPU_TEST_CASE("ray-tracing-hitobject-make-motion-miss", ALL)
 GPU_TEST_CASE("ray-tracing-hitobject-make-motion-hit", ALL | DontCreateDevice)
 {
     // Limit the shader model to SM 6.6 for this test, since the NVAPI headers don't support MakeHit
-    // for newer shader models.
+    // for newer shader models (https://github.com/NVIDIA/nvapi/issues/22).
     DeviceExtraOptions extraOptions;
     extraOptions.d3d12HighestShaderModel = 0x66; // SM 6.6
     device = createTestingDevice(ctx, ctx->deviceType, false, &extraOptions);
@@ -649,7 +654,11 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-instance-id", ALL)
 }
 
 // Not available in Vulkan
-// Disabled under D3D12 due to https://github.com/shader-slang/slang/issues/9509
+// Disabled under D3D12: NVAPI has no SetShaderTableIndex(), so since
+// https://github.com/shader-slang/slang/issues/9509 Slang only supports it with the native DXR 1.3 HitObject.
+// With native HitObject (-d3d12-disable-nvapi) it still fails with "__target_switch has no compatible target"
+// unless the ser_hlsl_native capability is passed explicitly.
+// See https://github.com/shader-slang/slang/issues/14988.
 GPU_TEST_CASE("ray-tracing-hitobject-set-and-get-shader-table-index", CUDA /*| D3D12*/)
 {
     if (!device->hasFeature(Feature::RayTracing))
