@@ -171,7 +171,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-invoke-nop-rg", ALL)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleTriangleTest test;
     test.init(device);
@@ -189,7 +188,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-invoke-nop-ch", ALL)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleTriangleTest test;
     test.init(device);
@@ -212,7 +210,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-invoke-nop-ms", ALL)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleTriangleTest test;
     test.init(device);
@@ -235,7 +232,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-invoke-miss-rg", ALL)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleTriangleTest test;
     test.init(device);
@@ -258,7 +254,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-invoke-miss-ch", ALL)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleTriangleTest test;
     test.init(device);
@@ -281,7 +276,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-invoke-miss-ms", ALL)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleTriangleTest test;
     test.init(device);
@@ -304,7 +298,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-invoke-hit-rg", ALL)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleTriangleTest test;
     test.init(device);
@@ -327,7 +320,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-invoke-hit-ch", ALL)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleTriangleTest test;
     test.init(device);
@@ -350,7 +342,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-invoke-hit-ms", ALL)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleTriangleTest test;
     test.init(device);
@@ -373,7 +364,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-hit-kind-front-face", ALL)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleTriangleTest test;
     test.init(device);
@@ -396,7 +386,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-hit-kind-back-face", ALL)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleTriangleTest test;
     test.init(device);
@@ -419,7 +408,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-hit-kind-custom", ALL)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleCustomGeometryTest test;
     test.init(device);
@@ -526,7 +514,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-make-miss", ALL)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleTriangleTest test;
     test.init(device);
@@ -546,7 +533,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-make-motion-miss", ALL)
     if (!device->hasFeature(Feature::RayTracingMotionBlur))
         SKIP("ray tracing motion blur not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleTriangleMotionTest test;
     test.init(device);
@@ -604,7 +590,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-trace-motion-ray", ALL)
     if (!device->hasFeature(Feature::RayTracingMotionBlur))
         SKIP("ray tracing motion blur not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleTriangleMotionTest test;
     test.init(device);
@@ -636,7 +621,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-ray-desc", ALL)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleTriangleTest test;
     test.init(device);
@@ -654,7 +638,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-instance-id", ALL)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleTriangleTest test;
     test.init(device);
@@ -699,7 +682,6 @@ GPU_TEST_CASE("ray-tracing-hitobject-load-local-root-table-constant", D3D12 | CU
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     RayTracingSingleTriangleTest test;
     test.init(device);
