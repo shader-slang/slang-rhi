@@ -67,9 +67,6 @@ public:
         IBuffer** outBuffer
     ) override;
 
-    /// Stage and submit initialization data for a newly created buffer.
-    Result uploadBufferInitData(IBuffer* buffer, Offset offset, Size size, const void* data);
-
     virtual SLANG_NO_THROW Result SLANG_MCALL createBufferFromNativeHandle(
         NativeHandle handle,
         const BufferDesc& desc,
@@ -144,13 +141,6 @@ public:
     ) override;
     Result checkTexturePlacementSupported(const TextureDesc& desc);
 
-    virtual SLANG_NO_THROW Result SLANG_MCALL readBuffer(
-        IBuffer* buffer,
-        Offset offset,
-        Size size,
-        void* outData
-    ) override;
-
     virtual SLANG_NO_THROW Result SLANG_MCALL getAccelerationStructureSizes(
         const AccelerationStructureBuildDesc& desc,
         AccelerationStructureSizes* outSizes
@@ -224,8 +214,6 @@ public:
         uint64_t timeout
     ) override;
 
-    void waitForGpu();
-
     virtual SLANG_NO_THROW Result SLANG_MCALL getNativeDeviceHandles(DeviceNativeHandles* outHandles) override;
 
     DeviceImpl();
@@ -272,7 +260,6 @@ public:
     VulkanModule m_module;
     VulkanApi m_api;
 
-    VulkanDeviceQueue m_deviceQueue;
     uint32_t m_queueFamilyIndex;
 
     struct CooperativeMatrixFlexibleProperty

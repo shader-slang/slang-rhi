@@ -199,13 +199,6 @@ public:
         uint64_t timeout
     ) override;
 
-    virtual SLANG_NO_THROW Result SLANG_MCALL readBuffer(
-        IBuffer* buffer,
-        Offset offset,
-        Size size,
-        void* outData
-    ) override;
-
     virtual SLANG_NO_THROW Result SLANG_MCALL getNativeDeviceHandles(DeviceNativeHandles* outHandles) override;
 
     virtual SLANG_NO_THROW Result SLANG_MCALL createResourceHeap(
@@ -291,23 +284,11 @@ public:
 
     Result createBuffer(
         const D3D12_RESOURCE_DESC& resourceDesc,
-        const void* srcData,
-        Size srcDataSize,
         D3D12_RESOURCE_STATES finalState,
         D3D12Resource& resourceOut,
         bool isShared,
         MemoryType access = MemoryType::DeviceLocal
     );
-
-    struct
-    {
-        std::mutex mutex;
-        ComPtr<ID3D12CommandAllocator> commandAllocator;
-        ComPtr<ID3D12GraphicsCommandList> commandList;
-    } m_immediateCommandList;
-
-    ID3D12GraphicsCommandList* beginImmediateCommandList();
-    void endImmediateCommandList();
 
     void flushValidationMessages();
 

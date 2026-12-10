@@ -8,6 +8,75 @@
 namespace rhi {
 
 // ----------------------------------------------------------------------------
+// CommandQueue
+// ----------------------------------------------------------------------------
+
+Result CommandQueue::encodeDeferred(const std::function<Result(CommandEncoder*)>& func)
+{
+    std::lock_guard<std::mutex> lock(m_deferredMutex);
+    if (!m_deferredEncoder)
+    {
+        ComPtr<ICommandEncoder> encoder;
+        SLANG_RETURN_ON_FAIL(createCommandEncoder(CommandEncoderDesc{}, encoder.writeRef()));
+        m_deferredEncoder = checked_cast<CommandEncoder*>(encoder.get());
+    }
+    return func(m_deferredEncoder.get());
+}
+
+Result CommandQueue::finishDeferred(ComPtr<ICommandBuffer>& outCommandBuffer)
+{
+    outCommandBuffer = nullptr;
+    // Take the encoder and finish it outside the lock, so finishing may encode new deferred work.
+    InternalRefPtr<CommandEncoder> encoder;
+    {
+        std::lock_guard<std::mutex> lock(m_deferredMutex);
+        encoder = std::move(m_deferredEncoder);
+    }
+    if (!encoder)
+        return SLANG_OK;
+    return encoder->finish(CommandBufferDesc{}, outCommandBuffer.writeRef());
+}
+
+Result CommandQueue::flushDeferred()
+{
+    // The deferred encoder has been taken from the queue at this point, so a failure drops its work for
+    // good: the resources it initializes are left uninitialized (and on Vulkan, textures are left in the
+    // undefined layout while state tracking assumes their default state). Report it so this is diagnosable.
+    ComPtr<ICommandBuffer> commandBuffer;
+    Result result = finishDeferred(commandBuffer);
+    if (SLANG_FAILED(result))
+    {
+        getDevice()->printError(
+            "Failed to finish deferred resource initialization work (0x%08x); affected resources are left "
+            "uninitialized.\n",
+            unsigned(result)
+        );
+        return result;
+    }
+    if (!commandBuffer)
+        return SLANG_OK;
+    result = submitInternal(commandBuffer);
+    if (SLANG_FAILED(result))
+    {
+        getDevice()->printError(
+            "Failed to submit deferred resource initialization work (0x%08x); affected resources are left "
+            "uninitialized.\n",
+            unsigned(result)
+        );
+    }
+    return result;
+}
+
+void CommandQueue::discardDeferred()
+{
+    InternalRefPtr<CommandEncoder> encoder;
+    {
+        std::lock_guard<std::mutex> lock(m_deferredMutex);
+        encoder = std::move(m_deferredEncoder);
+    }
+}
+
+// ----------------------------------------------------------------------------
 // RenderPassEncoder
 // ----------------------------------------------------------------------------
 

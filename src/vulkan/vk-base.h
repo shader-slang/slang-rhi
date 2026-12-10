@@ -3,7 +3,6 @@
 #include "../rhi-shared.h"
 #include "vk-api.h"
 #include "vk-descriptor-allocator.h"
-#include "vk-device-queue.h"
 
 #include "aftermath.h"
 
