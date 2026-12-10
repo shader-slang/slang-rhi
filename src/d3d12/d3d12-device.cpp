@@ -1457,6 +1457,24 @@ static D3D12_RESOURCE_STATES getPlacedResourceInitialState(MemoryType memoryType
     }
 }
 
+// Buffers are always created in the COMMON state, except in upload and readback heaps, which require GENERIC_READ and
+// COPY_DEST, and acceleration structure buffers, which must be created in RAYTRACING_ACCELERATION_STRUCTURE.
+// D3D12 ignores any other initial state for buffers (and the debug layer warns about it). Buffers are implicitly
+// promoted from COMMON on first use, so this matches the committed buffers created in createBuffer().
+static D3D12_RESOURCE_STATES getPlacedBufferInitialState(MemoryType memoryType, D3D12_RESOURCE_STATES defaultState)
+{
+    switch (memoryType)
+    {
+    case MemoryType::Upload:
+        return D3D12_RESOURCE_STATE_GENERIC_READ;
+    case MemoryType::ReadBack:
+        return D3D12_RESOURCE_STATE_COPY_DEST;
+    default:
+        return defaultState == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE ? defaultState
+                                                                                      : D3D12_RESOURCE_STATE_COMMON;
+    }
+}
+
 Result DeviceImpl::createResourceHeap(const ResourceHeapDesc& desc, IResourceHeap** outHeap)
 {
     SLANG_RETURN_ON_FAIL(validateResourceHeapDesc(this, desc));
@@ -1709,10 +1727,7 @@ Result DeviceImpl::createBuffer(const BufferDesc& desc_, const void* initData, I
         SLANG_RETURN_ON_FAIL(validateResourcePlacement(this, desc.heap, desc.heapOffset, requirements));
 
         ResourceHeapImpl* heap = checked_cast<ResourceHeapImpl*>(desc.heap);
-        const D3D12_RESOURCE_STATES placedInitialState =
-            initData && desc.memoryType == MemoryType::DeviceLocal
-                ? D3D12_RESOURCE_STATE_COPY_DEST
-                : getPlacedResourceInitialState(desc.memoryType, initialState);
+        const D3D12_RESOURCE_STATES placedInitialState = getPlacedBufferInitialState(desc.memoryType, initialState);
         SLANG_RETURN_ON_FAIL(
             buffer->m_resource
                 .initPlaced(m_device, heap->m_heap, desc.heapOffset, bufferDesc, placedInitialState, nullptr)
@@ -1746,18 +1761,10 @@ Result DeviceImpl::createBuffer(const BufferDesc& desc_, const void* initData, I
                 ::memcpy(dstData, initData, desc.size);
                 uploadResource.getResource()->Unmap(0, nullptr);
 
+                // The buffer is implicitly promoted to COPY_DEST for the copy and decays back to COMMON
+                // afterwards, matching committed buffers created in createBuffer().
                 ID3D12GraphicsCommandList* commandList = beginImmediateCommandList();
                 commandList->CopyBufferRegion(buffer->m_resource, 0, uploadResource, 0, desc.size);
-                if (initialState != D3D12_RESOURCE_STATE_COPY_DEST)
-                {
-                    D3D12_RESOURCE_BARRIER barrier = {};
-                    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-                    barrier.Transition.pResource = buffer->m_resource;
-                    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-                    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-                    barrier.Transition.StateAfter = initialState;
-                    commandList->ResourceBarrier(1, &barrier);
-                }
                 endImmediateCommandList();
             }
             else
