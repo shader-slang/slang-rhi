@@ -1,5 +1,7 @@
 #include "testing.h"
 #include "shader-cache.h"
+#include "device.h"
+#include "debug-layer/debug-device.h"
 
 using namespace rhi;
 using namespace rhi::testing;
@@ -485,4 +487,46 @@ GPU_TEST_CASE("prepare-pipelines-other-device", D3D12 | Vulkan | DontCreateDevic
     checkPipelinePrepared(otherDevice, pipeline, false);
     REQUIRE_CALL(otherDevice->preparePipelines(1, pipelines));
     checkPipelinePrepared(otherDevice, pipeline, true);
+}
+
+GPU_TEST_CASE("prepare-pipelines-prunes-pending", D3D12 | Vulkan | DontCreateDevice)
+{
+    // Pipelines leave the device's pending set once compiled, so preparing all pending pipelines does not
+    // revisit them.
+    for (PipelineCompilationMode mode : {PipelineCompilationMode::Parallel, PipelineCompilationMode::Serial})
+    {
+        DeviceExtraOptions options;
+        options.pipelineCompilationMode = mode;
+        ComPtr<IDevice> testDevice = createTestingDevice(ctx, ctx->deviceType, false, &options);
+        REQUIRE(testDevice);
+        IDevice* innerDevice = testDevice;
+#if SLANG_RHI_DEBUG
+        innerDevice = checked_cast<debug::DebugDevice*>(innerDevice)->baseObject;
+#endif
+        Device* devicePtr = checked_cast<Device*>(innerDevice);
+        auto pendingCount = [&]()
+        {
+            std::lock_guard<std::mutex> lock(devicePtr->m_pendingPipelinesMutex);
+            return devicePtr->m_pendingPipelines.size();
+        };
+
+        ComPtr<IShaderProgram> program;
+        REQUIRE_CALL(loadProgram(testDevice, "test-parallel-pipeline-creation", "computeAdd", program.writeRef()));
+        ComputePipelineDesc desc = {};
+        desc.program = program;
+        desc.compilationPolicy = PipelineCompilationPolicy::Deferred;
+        ComPtr<IComputePipeline> pipelines[3];
+        for (auto& pipeline : pipelines)
+            REQUIRE_CALL(testDevice->createComputePipeline(desc, pipeline.writeRef()));
+        CHECK(pendingCount() == 3);
+
+        IPipeline* first[] = {pipelines[0]};
+        REQUIRE_CALL(testDevice->preparePipelines(1, first));
+        CHECK(pendingCount() == 2);
+
+        REQUIRE_CALL(testDevice->preparePipelines());
+        CHECK(pendingCount() == 0);
+        for (auto& pipeline : pipelines)
+            checkPipelinePrepared(testDevice, pipeline, true);
+    }
 }

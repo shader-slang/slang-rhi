@@ -51,6 +51,10 @@ protected:
     /// Implements getNativeHandle for virtual pipelines: forwards to the concrete pipeline once it is created.
     Result getVirtualNativeHandle(NativeHandle* outHandle);
 
+    /// Remove this pipeline from the device's set of pending pipelines once its concrete pipeline is set.
+    /// Called with the device's pipeline resolution mutex held, which serializes it with other setters.
+    void untrackAsPending();
+
 private:
     const uint64_t m_specializationCacheId;
     bool m_trackedAsPending = false;

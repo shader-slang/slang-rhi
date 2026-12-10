@@ -50,6 +50,14 @@ void Pipeline::trackAsPending()
     m_trackedAsPending = true;
 }
 
+void Pipeline::untrackAsPending()
+{
+    if (!m_trackedAsPending)
+        return;
+    m_device->untrackPendingPipeline(this);
+    m_trackedAsPending = false;
+}
+
 Result Pipeline::getVirtualNativeHandle(NativeHandle* outHandle)
 {
     *outHandle = {};
@@ -101,8 +109,12 @@ Result VirtualRenderPipeline::getNativeHandle(NativeHandle* outHandle)
 
 void VirtualRenderPipeline::setConcretePipeline(Pipeline* pipeline)
 {
-    std::lock_guard<std::mutex> lock(m_device->m_concretePipelineMutex);
-    m_concretePipeline = pipeline;
+    {
+        std::lock_guard<std::mutex> lock(m_device->m_concretePipelineMutex);
+        m_concretePipeline = pipeline;
+    }
+    if (pipeline)
+        untrackAsPending();
 }
 
 // ----------------------------------------------------------------------------
@@ -142,8 +154,12 @@ Result VirtualComputePipeline::getNativeHandle(NativeHandle* outHandle)
 
 void VirtualComputePipeline::setConcretePipeline(Pipeline* pipeline)
 {
-    std::lock_guard<std::mutex> lock(m_device->m_concretePipelineMutex);
-    m_concretePipeline = pipeline;
+    {
+        std::lock_guard<std::mutex> lock(m_device->m_concretePipelineMutex);
+        m_concretePipeline = pipeline;
+    }
+    if (pipeline)
+        untrackAsPending();
 }
 
 // ----------------------------------------------------------------------------
@@ -202,8 +218,12 @@ Result VirtualRayTracingPipeline::getNativeHandle(NativeHandle* outHandle)
 
 void VirtualRayTracingPipeline::setConcretePipeline(Pipeline* pipeline)
 {
-    std::lock_guard<std::mutex> lock(m_device->m_concretePipelineMutex);
-    m_concretePipeline = pipeline;
+    {
+        std::lock_guard<std::mutex> lock(m_device->m_concretePipelineMutex);
+        m_concretePipeline = pipeline;
+    }
+    if (pipeline)
+        untrackAsPending();
 }
 
 } // namespace rhi

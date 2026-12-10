@@ -490,7 +490,7 @@ public:
 
     /// Track a virtual pipeline that can be prepared by preparePipelines(). Called by the pipeline's constructor.
     void trackPendingPipeline(Pipeline* pipeline);
-    /// Stop tracking a virtual pipeline. Called by the pipeline's destructor.
+    /// Stop tracking a virtual pipeline. Called once its concrete pipeline is set, or by its destructor.
     void untrackPendingPipeline(Pipeline* pipeline);
 
     /// Backends opt individual pipelines into creation on the global task pool.
@@ -543,9 +543,9 @@ protected:
 public:
     DeviceInfo m_info;
 
-    /// Live virtual pipelines that do not require specialization, used by preparePipelines() to find pending
-    /// pipelines. The set does not own its entries: pipelines remove themselves on destruction while holding
-    /// m_pendingPipelinesMutex. Declared early so it outlives other members that may release pipelines.
+    /// Live virtual pipelines that do not require specialization and have no concrete pipeline yet, used by
+    /// preparePipelines() to find pending pipelines. The set does not own its entries: pipelines remove themselves
+    /// once their concrete pipeline is set, or on destruction, while holding m_pendingPipelinesMutex. Declared early so it outlives other members that may release pipelines.
     std::mutex m_pendingPipelinesMutex;
     std::unordered_set<Pipeline*> m_pendingPipelines;
 
