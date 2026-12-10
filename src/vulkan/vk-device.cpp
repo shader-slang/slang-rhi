@@ -748,7 +748,9 @@ Result DeviceImpl::initVulkanInstance(
             );
             return SLANG_E_NOT_AVAILABLE;
         }
-        if (result != VK_SUCCESS)
+        if (result == VK_SUCCESS)
+            m_api.m_instanceApiVersion = applicationInfo.apiVersion;
+        else
             instance = VK_NULL_HANDLE;
     }
     else
@@ -870,17 +872,40 @@ Result DeviceImpl::initVulkanDevice(
 
     const bool importingDevice = bool(desc.existingDeviceHandles.handles[2]);
 
-    // Get the API version the device is used with. An imported device can be limited to a lower version than the
-    // physical device supports, by the API version of its instance.
-    uint32_t apiVersion = VK_MAKE_VERSION(
-        VK_VERSION_MAJOR(m_api.m_deviceProperties.apiVersion),
-        VK_VERSION_MINOR(m_api.m_deviceProperties.apiVersion),
-        0
-    );
+    // Get the API version the device is used with: the lower of the version the physical device supports and the
+    // version the instance was created with. The latter is only known if slang-rhi created the instance, or if the
+    // application provides it for an imported device.
+    const auto majorMinor = [](uint32_t version)
+    {
+        return VK_MAKE_VERSION(VK_VERSION_MAJOR(version), VK_VERSION_MINOR(version), 0);
+    };
+    uint32_t apiVersion = majorMinor(m_api.m_deviceProperties.apiVersion);
+    if (apiVersion < kMinVulkanApiVersion)
+    {
+        printError(
+            "Vulkan device '%s' supports Vulkan %u.%u, but Vulkan %u.%u or newer is required.\n",
+            m_api.m_deviceProperties.deviceName,
+            VK_VERSION_MAJOR(apiVersion),
+            VK_VERSION_MINOR(apiVersion),
+            VK_VERSION_MAJOR(kMinVulkanApiVersion),
+            VK_VERSION_MINOR(kMinVulkanApiVersion)
+        );
+        return SLANG_E_NOT_AVAILABLE;
+    }
+    if (m_api.m_instanceApiVersion != 0)
+        apiVersion = std::min(apiVersion, majorMinor(m_api.m_instanceApiVersion));
     if (importingDevice && extendedDesc && extendedDesc->existingDeviceApiVersion != 0)
     {
-        const uint32_t version = extendedDesc->existingDeviceApiVersion;
-        apiVersion = std::min(apiVersion, VK_MAKE_VERSION(VK_VERSION_MAJOR(version), VK_VERSION_MINOR(version), 0));
+        apiVersion = std::min(apiVersion, majorMinor(extendedDesc->existingDeviceApiVersion));
+        if (apiVersion < kMinVulkanApiVersion)
+        {
+            printError(
+                "The imported VkDevice must be used with Vulkan %u.%u or newer.\n",
+                VK_VERSION_MAJOR(kMinVulkanApiVersion),
+                VK_VERSION_MINOR(kMinVulkanApiVersion)
+            );
+            return SLANG_E_INVALID_ARG;
+        }
     }
 
     // When importing a device, Vulkan cannot tell which extensions and features were enabled on it.
@@ -900,13 +925,6 @@ Result DeviceImpl::initVulkanDevice(
             if (existingCreateInfo->sType != VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO)
             {
                 printError("VulkanDeviceExtendedDesc::existingDeviceCreateInfo must point to a VkDeviceCreateInfo.\n");
-                return SLANG_E_INVALID_ARG;
-            }
-            // slang-rhi relies on timeline semaphores, whose feature is only queried through
-            // VkPhysicalDeviceVulkan12Features.
-            if (apiVersion < VK_API_VERSION_1_2)
-            {
-                printError("Importing a VkDevice requires Vulkan 1.2.\n");
                 return SLANG_E_INVALID_ARG;
             }
 
@@ -994,36 +1012,6 @@ Result DeviceImpl::initVulkanDevice(
         }
     }
 
-    VkPhysicalDeviceProperties basicProps = {};
-    m_api.vkGetPhysicalDeviceProperties(m_api.m_physicalDevice, &basicProps);
-
-    // Check the API version
-    if (VK_MAKE_VERSION(VK_VERSION_MAJOR(basicProps.apiVersion), VK_VERSION_MINOR(basicProps.apiVersion), 0) <
-        kMinVulkanApiVersion)
-    {
-        printError(
-            "Vulkan device '%s' supports Vulkan %u.%u, but Vulkan %u.%u or newer is required.\n",
-            basicProps.deviceName,
-            VK_VERSION_MAJOR(basicProps.apiVersion),
-            VK_VERSION_MINOR(basicProps.apiVersion),
-            VK_VERSION_MAJOR(kMinVulkanApiVersion),
-            VK_VERSION_MINOR(kMinVulkanApiVersion)
-        );
-        return SLANG_E_NOT_AVAILABLE;
-    }
-    if (apiVersion < kMinVulkanApiVersion)
-    {
-        printError(
-            "The imported VkDevice must be used with Vulkan %u.%u or newer.\n",
-            VK_VERSION_MAJOR(kMinVulkanApiVersion),
-            VK_VERSION_MINOR(kMinVulkanApiVersion)
-        );
-        return SLANG_E_INVALID_ARG;
-    }
-
-    const uint32_t majorVersion = VK_VERSION_MAJOR(apiVersion);
-    const uint32_t minorVersion = VK_VERSION_MINOR(apiVersion);
-
     auto& extendedFeatures = m_api.m_extendedFeatures;
 
 #define EXTEND_DESC_CHAIN(head_, desc_)                                                                                \
@@ -1044,7 +1032,7 @@ Result DeviceImpl::initVulkanDevice(
         EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.vulkan12Features);
         EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.vulkan13Features);
 
-        if (VK_MAKE_VERSION(majorVersion, minorVersion, 0) >= VK_API_VERSION_1_4)
+        if (apiVersion >= VK_API_VERSION_1_4)
         {
             EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.vulkan14Features);
         }

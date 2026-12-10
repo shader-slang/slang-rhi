@@ -4619,14 +4619,14 @@ struct VulkanDeviceExtendedDesc
     /// needed for slang-rhi to only use, and only report, the extensions listed in `ppEnabledExtensionNames` and
     /// the features enabled through `pEnabledFeatures` or the feature structures in the `pNext` chain.
     /// slang-rhi also uses queue 0 of the first queue family in `pQueueCreateInfos` that supports both graphics and
-    /// compute. The device must use Vulkan 1.2 or later and have been created with the `timelineSemaphore` feature
-    /// enabled.
+    /// compute. The device must have been created with the `timelineSemaphore` feature enabled.
     /// The structure only needs to stay valid for the duration of `IRHI::createDevice`.
     /// If not set, slang-rhi assumes that all extensions and features supported by the physical device are enabled.
     const void* existingDeviceCreateInfo = nullptr;
     /// Vulkan API version that the imported `VkDevice` can be used with, that is, the lower of the
     /// `VkApplicationInfo::apiVersion` the instance was created with and the physical device's API version.
-    /// Ignored unless an existing `VkDevice` is imported. If 0, the physical device's API version is used.
+    /// Must be Vulkan 1.3 or newer. Ignored unless an existing `VkDevice` is imported. If 0, the physical device's API
+    /// version is used.
     uint32_t existingDeviceApiVersion = 0;
 };
 
