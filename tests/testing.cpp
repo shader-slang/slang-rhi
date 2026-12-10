@@ -272,6 +272,8 @@ static Result loadModuleFromSource(slang::ISession* slangSession, std::string_vi
     // For now we work around this by generating a unique module name for each load,
     // but ideally Slang should fail to reuse a module name if the source is different, instead of crashing.
     // Details in https://github.com/shader-slang/slang/issues/10957.
+    // The issue is closed, but with Slang 2026.23.1 the texture-view-load-ro-* tests still crash on D3D12 WARP
+    // without this workaround.
     std::string moduleName = "source_module_" + std::to_string(hash) + "_" + std::to_string(counter++);
     auto srcBlob = UnownedBlob::create(source.data(), source.size());
     ComPtr<slang::IBlob> diagnosticsBlob;

@@ -1165,7 +1165,7 @@ GPU_TEST_CASE("synthetic-resource-bindings-nested-parameter-block", Vulkan | Don
         ctx,
         4,
         "struct Inner { RWStructuredBuffer<uint> outBuffer; }; "
-        "struct Outer { uint padding; ParameterBlock<Inner> inner; }; ParameterBlock<Outer> params; uint "
+        "struct Outer { uint padding; ParameterBlock<Inner> inner; }; ParameterBlock<Outer> params; uniform uint "
         "globalPadding;",
         "params.inner.outBuffer"
     );
