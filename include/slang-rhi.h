@@ -3686,8 +3686,8 @@ struct DeviceDesc
     // NativeHandle for the ID3D12Device. For Vulkan, the first NativeHandle is the VkInstance, the second is the
     // VkPhysicalDevice, and the third is the VkDevice. The Vulkan backend requires Vulkan 1.3: the VkInstance
     // must be created with apiVersion 1.3 or newer, and the physical device must support Vulkan 1.3.
-    // When importing a VkDevice, use VulkanDeviceExtendedDesc::existingDeviceCreateInfo to describe the extensions and
-    // features it was created with.
+    // Importing a VkDevice requires VulkanDeviceExtendedDesc::existingDeviceCreateInfo, which describes the extensions
+    // and features it was created with.
     // For CUDA, this contains a handle for the device and/or a handle for the context. If context is provided,
     // device is ignored (and retreived from context). If only device is provided, a context is created for it.
     DeviceNativeHandles existingDeviceHandles;
@@ -4614,14 +4614,17 @@ struct VulkanDeviceExtendedDesc
     const char* const* deviceExtensions = nullptr;
 
     /// Pointer to the `VkDeviceCreateInfo` that was used to create the `VkDevice` passed in
-    /// `DeviceDesc::existingDeviceHandles`. Ignored unless an existing `VkDevice` is imported.
-    /// Vulkan cannot be queried for the extensions and features that were enabled on a device, so this is
-    /// needed for slang-rhi to only use, and only report, the extensions listed in `ppEnabledExtensionNames` and
-    /// the features enabled through `pEnabledFeatures` or the feature structures in the `pNext` chain.
-    /// slang-rhi also uses queue 0 of the first queue family in `pQueueCreateInfos` that supports both graphics and
-    /// compute. The device must have been created with the `timelineSemaphore` feature enabled.
+    /// `DeviceDesc::existingDeviceHandles`. Required when an existing `VkDevice` is imported, ignored otherwise.
+    /// Vulkan cannot be queried for the extensions and features that were enabled on a device, so slang-rhi uses
+    /// this to only use, and only report, the extensions listed in `ppEnabledExtensionNames` and the features
+    /// enabled through `pEnabledFeatures` or the feature structures in the `pNext` chain.
+    /// Device creation fails unless:
+    /// - the `timelineSemaphore` and `dynamicRendering` features are enabled, and
+    /// - `pQueueCreateInfos` contains a queue family that supports both graphics and compute (slang-rhi uses queue 0
+    ///   of the first such family).
+    /// All other extensions and features are optional: the matching `Feature`s and capabilities are only reported
+    /// if they are enabled.
     /// The structure only needs to stay valid for the duration of `IRHI::createDevice`.
-    /// If not set, slang-rhi assumes that all extensions and features supported by the physical device are enabled.
     const void* existingDeviceCreateInfo = nullptr;
     /// Vulkan API version that the imported `VkDevice` can be used with, that is, the lower of the
     /// `VkApplicationInfo::apiVersion` the instance was created with and the physical device's API version.

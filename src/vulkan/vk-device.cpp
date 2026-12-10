@@ -631,47 +631,52 @@ Result DeviceImpl::initVulkanDevice(
     VulkanDeviceProperties deviceProperties;
     querySupportedFeatures(m_api, apiVersion, available, deviceProperties);
 
-    // When importing a device, Vulkan cannot tell which extensions and features were enabled on it.
-    // If the application describes them, only use (and report) those. Otherwise assume that everything the
-    // physical device supports is enabled.
-    const VkDeviceCreateInfo* existingCreateInfo = nullptr;
+    // When importing a device, Vulkan cannot tell which extensions and features were enabled on it, so the
+    // application must describe them. Only those are used (and reported).
     int importedQueueFamilyIndex = -1;
     if (importingDevice)
     {
-        if (extendedDesc)
-            existingCreateInfo = static_cast<const VkDeviceCreateInfo*>(extendedDesc->existingDeviceCreateInfo);
-        if (existingCreateInfo)
+        const VkDeviceCreateInfo* existingCreateInfo =
+            extendedDesc ? static_cast<const VkDeviceCreateInfo*>(extendedDesc->existingDeviceCreateInfo) : nullptr;
+        if (!existingCreateInfo)
         {
-            // Validate everything about the imported device up front, before any features are detected.
-            if (existingCreateInfo->sType != VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO)
-            {
-                printError("VulkanDeviceExtendedDesc::existingDeviceCreateInfo must point to a VkDeviceCreateInfo.\n");
-                return SLANG_E_INVALID_ARG;
-            }
+            printError(
+                "Importing a VkDevice requires VulkanDeviceExtendedDesc::existingDeviceCreateInfo to describe the "
+                "extensions and features it was created with.\n"
+            );
+            return SLANG_E_INVALID_ARG;
+        }
+        if (existingCreateInfo->sType != VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO)
+        {
+            printError("VulkanDeviceExtendedDesc::existingDeviceCreateInfo must point to a VkDeviceCreateInfo.\n");
+            return SLANG_E_INVALID_ARG;
+        }
 
-            restrictToEnabledFeatures(available, *existingCreateInfo);
-            if (!available.extendedFeatures.vulkan12Features.timelineSemaphore)
+        restrictToEnabledFeatures(available, *existingCreateInfo);
+
+        // Features slang-rhi uses unconditionally.
+        const struct
+        {
+            VkBool32 enabled;
+            const char* name;
+        } requiredFeatures[] = {
+            {available.extendedFeatures.vulkan12Features.timelineSemaphore, "timelineSemaphore"},
+            {available.extendedFeatures.vulkan13Features.dynamicRendering, "dynamicRendering"},
+        };
+        for (const auto& feature : requiredFeatures)
+        {
+            if (!feature.enabled)
             {
-                printError("The imported VkDevice must be created with the timelineSemaphore feature enabled.\n");
-                return SLANG_E_INVALID_ARG;
-            }
-            importedQueueFamilyIndex = findImportedQueueFamily(m_api, *existingCreateInfo);
-            if (importedQueueFamilyIndex < 0)
-            {
-                printError("The imported VkDevice has no queue that supports both graphics and compute.\n");
+                printError("The imported VkDevice must be created with the %s feature enabled.\n", feature.name);
                 return SLANG_E_INVALID_ARG;
             }
         }
-        else
+
+        importedQueueFamilyIndex = findImportedQueueFamily(m_api, *existingCreateInfo);
+        if (importedQueueFamilyIndex < 0)
         {
-            printWarning(
-                "Importing a VkDevice without VulkanDeviceExtendedDesc::existingDeviceCreateInfo. Assuming that all "
-                "extensions and features supported by the physical device are enabled.\n"
-            );
-            // Except for these, which are only used if they are known to be enabled.
-            // multiViewport is only used to report Feature::ViewportArrayIndex.
-            available.features.multiViewport = VK_FALSE;
-            available.portabilitySubsetFeatures.imageView2DOn3DImage = VK_FALSE;
+            printError("The imported VkDevice has no queue that supports both graphics and compute.\n");
+            return SLANG_E_INVALID_ARG;
         }
     }
 
@@ -711,7 +716,7 @@ Result DeviceImpl::initVulkanDevice(
 
     // Use a queue that was created on an imported device.
     int queueFamilyIndex =
-        existingCreateInfo ? importedQueueFamilyIndex : m_api.findQueue(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT);
+        importingDevice ? importedQueueFamilyIndex : m_api.findQueue(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT);
     SLANG_RHI_ASSERT(queueFamilyIndex >= 0);
     m_queueFamilyIndex = queueFamilyIndex;
 

@@ -54,6 +54,31 @@ static void checkComputeTrivial(IDevice* device)
     compareComputeResult(device, buffer, makeArray<float>(1.0f, 2.0f, 3.0f, 4.0f));
 }
 
+#if SLANG_RHI_ENABLE_VULKAN
+// Clears a render target in a render pass (which uses dynamic rendering on Vulkan).
+static void checkRenderPassClear(IDevice* device)
+{
+    TextureDesc textureDesc = {};
+    textureDesc.size = {8, 8, 1};
+    textureDesc.format = Format::RGBA8Unorm;
+    textureDesc.usage = TextureUsage::RenderTarget;
+    ComPtr<ITexture> texture;
+    REQUIRE_CALL(device->createTexture(textureDesc, nullptr, texture.writeRef()));
+
+    auto queue = device->getQueue(QueueType::Graphics);
+    auto encoder = queue->createCommandEncoder();
+    RenderPassColorAttachment color = {};
+    color.view = texture->getDefaultView();
+    RenderPassDesc passDesc = {};
+    passDesc.colorAttachments = &color;
+    passDesc.colorAttachmentCount = 1;
+    auto pass = encoder->beginRenderPass(passDesc);
+    pass->end();
+    REQUIRE_CALL(queue->submit(encoder->finish()));
+    REQUIRE_CALL(queue->waitOnHost());
+}
+#endif
+
 GPU_TEST_CASE("device-from-handle", D3D12 | Vulkan | CUDA)
 {
     DeviceNativeHandles handles;
@@ -63,11 +88,10 @@ GPU_TEST_CASE("device-from-handle", D3D12 | Vulkan | CUDA)
     DeviceDesc newDeviceDesc = {};
     newDeviceDesc.deviceType = device->getDeviceType();
     newDeviceDesc.existingDeviceHandles.handles[0] = handles.handles[0];
+    // For Vulkan, only import the instance and physical device: importing a VkDevice requires the VkDeviceCreateInfo
+    // it was created with (see device-from-handle-vulkan-enabled-features).
     if (newDeviceDesc.deviceType == DeviceType::Vulkan)
-    {
         newDeviceDesc.existingDeviceHandles.handles[1] = handles.handles[1];
-        newDeviceDesc.existingDeviceHandles.handles[2] = handles.handles[2];
-    }
     newDeviceDesc.slang.slangGlobalSession = device->getSlangSession()->getGlobalSession();
     auto searchPaths = getSlangSearchPaths();
     newDeviceDesc.slang.searchPaths = searchPaths.data();
@@ -151,7 +175,8 @@ public:
     ComPtr<IDevice> createAndImport(
         const std::vector<const char*>& extensions,
         void* featureChain,
-        IDebugCallback* debugCallback
+        IDebugCallback* debugCallback,
+        bool passCreateInfo = true
     )
     {
         float queuePriority = 1.0f;
@@ -172,7 +197,7 @@ public:
         m_vkDevices.push_back(vkDevice);
 
         VulkanDeviceExtendedDesc extendedDesc = {};
-        extendedDesc.existingDeviceCreateInfo = &createInfo;
+        extendedDesc.existingDeviceCreateInfo = passCreateInfo ? &createInfo : nullptr;
         // The VkDevice is created on slang-rhi's instance, which targets at most Vulkan 1.3.
         extendedDesc.existingDeviceApiVersion = VK_API_VERSION_1_3;
 
@@ -212,23 +237,31 @@ GPU_TEST_CASE("device-from-handle-vulkan-enabled-features", Vulkan)
     REQUIRE_CALL(importer.init(device));
     vk::VulkanApi& api = importer.api;
 
-    if (api.m_deviceProperties.apiVersion < VK_API_VERSION_1_2)
-        SKIP("requires Vulkan 1.2");
+    if (api.m_deviceProperties.apiVersion < VK_API_VERSION_1_3)
+        SKIP("requires Vulkan 1.3");
 
+    VkPhysicalDeviceVulkan13Features supported13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features supported12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    supported12.pNext = &supported13;
     VkPhysicalDeviceFeatures2 supported = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     supported.pNext = &supported12;
     api.vkGetPhysicalDeviceFeatures2(api.m_physicalDevice, &supported);
     REQUIRE(supported12.timelineSemaphore);
+    REQUIRE(supported13.dynamicRendering);
+
+    // The features slang-rhi requires on an imported device.
+    VkPhysicalDeviceVulkan13Features required13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    required13.dynamicRendering = VK_TRUE;
 
     ErrorCollector errors;
     ComPtr<IDevice> imported;
 
     SUBCASE("minimal")
     {
-        // Only enable timeline semaphores, which slang-rhi requires.
+        // Only enable the features slang-rhi requires.
         VkPhysicalDeviceVulkan12Features enabled12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
         enabled12.timelineSemaphore = VK_TRUE;
+        enabled12.pNext = &required13;
         imported = importer.createAndImport({}, &enabled12, &errors);
         REQUIRE(imported);
 
@@ -267,13 +300,17 @@ GPU_TEST_CASE("device-from-handle-vulkan-enabled-features", Vulkan)
                  Capability::spvInt64Atomics,
                  Capability::spvPhysicalStorageBufferKHR,
                  Capability::spvRayQueryKHR,
+                 Capability::spvVariablePointersKHR,
+                 Capability::spvDemoteToHelperInvocation,
              })
         {
             CAPTURE(capability);
             CHECK_FALSE(imported->hasCapability(capability));
         }
 
+        // Uses descriptor pools sized for the enabled features only, which validation checks.
         checkComputeTrivial(imported);
+        checkRenderPassClear(imported);
     }
 
     SUBCASE("selected")
@@ -284,6 +321,7 @@ GPU_TEST_CASE("device-from-handle-vulkan-enabled-features", Vulkan)
         enabled12.shaderFloat16 = supported12.shaderFloat16;
         enabled12.shaderBufferInt64Atomics = supported12.shaderBufferInt64Atomics;
         enabled12.bufferDeviceAddress = supported12.bufferDeviceAddress;
+        enabled12.pNext = &required13;
         VkPhysicalDeviceFeatures2 enabled = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
         enabled.features.shaderInt64 = supported.features.shaderInt64;
         enabled.pNext = &enabled12;
@@ -329,12 +367,17 @@ GPU_TEST_CASE("device-from-handle-vulkan-enabled-features", Vulkan)
 
     SUBCASE("promoted-structures")
     {
-        // Enable features through the structures of the extensions that were promoted to Vulkan 1.2,
-        // instead of VkPhysicalDeviceVulkan12Features.
+        // Enable features through the structures of the extensions that were promoted to Vulkan 1.2 and 1.3,
+        // instead of VkPhysicalDeviceVulkan12Features and VkPhysicalDeviceVulkan13Features.
+        VkPhysicalDeviceDynamicRenderingFeatures dynamicRendering = {
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES
+        };
+        dynamicRendering.dynamicRendering = VK_TRUE;
         VkPhysicalDeviceTimelineSemaphoreFeatures timelineSemaphore = {
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES
         };
         timelineSemaphore.timelineSemaphore = VK_TRUE;
+        timelineSemaphore.pNext = &dynamicRendering;
         VkPhysicalDeviceShaderFloat16Int8Features float16Int8 = {
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES
         };
@@ -348,14 +391,38 @@ GPU_TEST_CASE("device-from-handle-vulkan-enabled-features", Vulkan)
         CHECK_FALSE(imported->hasFeature(Feature::AtomicInt64));
 
         checkComputeTrivial(imported);
+        checkRenderPassClear(imported);
     }
 
     SUBCASE("missing-timeline-semaphore")
     {
         // slang-rhi requires timeline semaphores, so importing a device without them must fail.
-        imported = importer.createAndImport({}, nullptr, &errors);
+        imported = importer.createAndImport({}, &required13, &errors);
         CHECK_FALSE(imported);
         CHECK(errors.contains("timelineSemaphore"));
+        errors.errors.clear();
+    }
+
+    SUBCASE("missing-dynamic-rendering")
+    {
+        // slang-rhi requires dynamic rendering, so importing a device without it must fail.
+        VkPhysicalDeviceVulkan12Features enabled12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        enabled12.timelineSemaphore = VK_TRUE;
+        imported = importer.createAndImport({}, &enabled12, &errors);
+        CHECK_FALSE(imported);
+        CHECK(errors.contains("dynamicRendering"));
+        errors.errors.clear();
+    }
+
+    SUBCASE("missing-create-info")
+    {
+        // Importing a VkDevice without describing how it was created must fail.
+        VkPhysicalDeviceVulkan12Features enabled12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        enabled12.timelineSemaphore = VK_TRUE;
+        enabled12.pNext = &required13;
+        imported = importer.createAndImport({}, &enabled12, &errors, false);
+        CHECK_FALSE(imported);
+        CHECK(errors.contains("existingDeviceCreateInfo"));
         errors.errors.clear();
     }
 
