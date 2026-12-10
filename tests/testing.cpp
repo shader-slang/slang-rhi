@@ -266,8 +266,13 @@ void diagnoseIfNeeded(slang::IBlob* diagnosticsBlob)
 
 static Result loadModuleFromSource(slang::ISession* slangSession, std::string_view source, slang::IModule** outModule)
 {
+    static uint64_t counter = 0;
     size_t hash = std::hash<std::string_view>()(source);
-    std::string moduleName = "source_module_" + std::to_string(hash);
+    // TODO: If loading the same module name twice, we sometimes get crashes in Slang.
+    // For now we work around this by generating a unique module name for each load,
+    // but ideally Slang should fail to reuse a module name if the source is different, instead of crashing.
+    // Details in https://github.com/shader-slang/slang/issues/10957.
+    std::string moduleName = "source_module_" + std::to_string(hash) + "_" + std::to_string(counter++);
     auto srcBlob = UnownedBlob::create(source.data(), source.size());
     ComPtr<slang::IBlob> diagnosticsBlob;
     *outModule =
