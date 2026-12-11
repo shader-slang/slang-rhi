@@ -1131,12 +1131,12 @@ if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
         tests/test-metal-buffer-address-map.cpp
         tests/test-native-handle.cpp
         tests/test-nested-parameter-block.cpp
-        tests/test-parameter-block-struct-array.cpp
         tests/test-null-views.cpp
         tests/test-nvrtc.cpp
         tests/test-nvapi.cpp
         tests/test-offset-allocator.cpp
         tests/test-parallel-pipeline-creation.cpp
+        tests/test-parameter-block-struct-array.cpp
         tests/test-pipeline-cache.cpp
         # tests/test-precompiled-module-cache.cpp
         tests/test-precompiled-module.cpp

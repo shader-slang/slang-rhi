@@ -255,11 +255,116 @@ Result ShaderObjectLayoutImpl::Builder::build(ShaderObjectLayoutImpl** outLayout
     return SLANG_OK;
 }
 
-slang::TypeLayoutReflection* ShaderObjectLayoutImpl::getParameterBlockTypeLayout()
+// Walks an argument buffer type layout and records, for every binding range, the byte offset of each
+// (flattened) binding in the argument buffer.
+static void collectArgumentBufferResourceOffsets(
+    slang::TypeLayoutReflection* typeLayout,
+    size_t byteOffset,
+    SlangInt bindingRangeIndex,
+    std::vector<std::vector<uint32_t>>& outOffsets
+)
+{
+    switch (typeLayout->getKind())
+    {
+    case slang::TypeReflection::Kind::Struct:
+        for (unsigned int i = 0; i < typeLayout->getFieldCount(); i++)
+        {
+            auto field = typeLayout->getFieldByIndex(i);
+            collectArgumentBufferResourceOffsets(
+                field->getTypeLayout(),
+                byteOffset + field->getOffset(),
+                bindingRangeIndex + typeLayout->getFieldBindingRangeOffset(i),
+                outOffsets
+            );
+        }
+        break;
+    case slang::TypeReflection::Kind::Array:
+    {
+        // Binding ranges of an array are the binding ranges of its element type, with all elements flattened
+        // in order. Unsized arrays have an element count of 0 and record nothing.
+        size_t count = typeLayout->getElementCount();
+        size_t stride = typeLayout->getElementStride(SLANG_PARAMETER_CATEGORY_UNIFORM);
+        for (size_t i = 0; i < count; i++)
+            collectArgumentBufferResourceOffsets(
+                typeLayout->getElementTypeLayout(),
+                byteOffset + i * stride,
+                bindingRangeIndex,
+                outOffsets
+            );
+        break;
+    }
+    default:
+        // Only leaves with a single binding range are recorded. Leaves with several binding ranges
+        // (e.g. interface types) don't have a known offset for each range and keep using the
+        // consecutive 8-byte slot layout.
+        if (typeLayout->getBindingRangeCount() == 1 && bindingRangeIndex >= 0 &&
+            size_t(bindingRangeIndex) < outOffsets.size())
+            outOffsets[bindingRangeIndex].push_back(uint32_t(byteOffset));
+        break;
+    }
+}
+
+void ShaderObjectLayoutImpl::initArgumentBufferLayout()
 {
     if (!m_parameterBlockTypeLayout)
         m_parameterBlockTypeLayout = _getParameterBlockTypeLayout(m_slangSession.get(), m_elementTypeLayout);
+
+    std::vector<std::vector<uint32_t>> offsets(m_bindingRanges.size());
+    if (m_parameterBlockTypeLayout)
+        collectArgumentBufferResourceOffsets(m_parameterBlockTypeLayout, 0, 0, offsets);
+
+    m_argumentBufferResourceOffsetStart.resize(m_bindingRanges.size() + 1);
+    m_argumentBufferResourceOffsets.clear();
+    for (size_t r = 0; r < m_bindingRanges.size(); r++)
+    {
+        m_argumentBufferResourceOffsetStart[r] = uint32_t(m_argumentBufferResourceOffsets.size());
+        // Either every binding of the range has an offset, or none does. Anything else means the
+        // walk above does not match the binding ranges, so fall back to the consecutive layout.
+        if (offsets[r].empty())
+            continue;
+        if (offsets[r].size() != m_bindingRanges[r].count)
+        {
+            SLANG_RHI_ASSERT_FAILURE("Argument buffer resource offsets do not match binding range count");
+            continue;
+        }
+        m_argumentBufferResourceOffsets
+            .insert(m_argumentBufferResourceOffsets.end(), offsets[r].begin(), offsets[r].end());
+    }
+    m_argumentBufferResourceOffsetStart[m_bindingRanges.size()] = uint32_t(m_argumentBufferResourceOffsets.size());
+}
+
+void ShaderObjectLayoutImpl::ensureArgumentBufferLayout()
+{
+    std::call_once(
+        m_argumentBufferLayoutOnce,
+        [this]
+        {
+            initArgumentBufferLayout();
+        }
+    );
+}
+
+slang::TypeLayoutReflection* ShaderObjectLayoutImpl::getParameterBlockTypeLayout()
+{
+    ensureArgumentBufferLayout();
     return m_parameterBlockTypeLayout;
+}
+
+bool ShaderObjectLayoutImpl::getArgumentBufferResourceOffset(
+    uint32_t bindingRangeIndex,
+    uint32_t index,
+    uint32_t& outOffset
+)
+{
+    ensureArgumentBufferLayout();
+    if (bindingRangeIndex >= m_bindingRanges.size())
+        return false;
+    uint32_t start = m_argumentBufferResourceOffsetStart[bindingRangeIndex];
+    uint32_t end = m_argumentBufferResourceOffsetStart[bindingRangeIndex + 1];
+    if (index >= end - start)
+        return false;
+    outOffset = m_argumentBufferResourceOffsets[start + index];
+    return true;
 }
 
 Result ShaderObjectLayoutImpl::createForElementType(

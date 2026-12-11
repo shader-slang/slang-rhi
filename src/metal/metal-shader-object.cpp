@@ -452,58 +452,21 @@ Result BindingDataBuilder::bindOrdinaryDataBufferIfNeeded(
 
 namespace {
 
-// Metal argument buffers interleave the resources (as 8-byte GPU addresses/IDs) with the ordinary data of
-// each struct. For arrays of such structs the resources of consecutive elements are therefore not 8 bytes
-// apart, but one element stride apart. This walks the argument buffer type layout and records, for every
-// binding range, the byte offset of each (flattened) element in the argument buffer.
-void collectResourceOffsets(
-    slang::TypeLayoutReflection* layout,
-    size_t byteOffset,
-    SlangInt rangeBase,
-    std::vector<std::vector<size_t>>& offsets
-)
-{
-    switch (layout->getKind())
-    {
-    case slang::TypeReflection::Kind::Struct:
-        for (unsigned int i = 0; i < layout->getFieldCount(); i++)
-        {
-            auto field = layout->getFieldByIndex(i);
-            collectResourceOffsets(
-                field->getTypeLayout(),
-                byteOffset + field->getOffset(),
-                rangeBase + layout->getFieldBindingRangeOffset(i),
-                offsets
-            );
-        }
-        break;
-    case slang::TypeReflection::Kind::Array:
-    {
-        size_t count = layout->getElementCount();
-        size_t stride = layout->getElementStride(SLANG_PARAMETER_CATEGORY_UNIFORM);
-        for (size_t i = 0; i < count; i++)
-            collectResourceOffsets(layout->getElementTypeLayout(), byteOffset + i * stride, rangeBase, offsets);
-        break;
-    }
-    default:
-        if (layout->getBindingRangeCount() > 0 && rangeBase >= 0 && size_t(rangeBase) < offsets.size())
-            offsets[rangeBase].push_back(byteOffset);
-        break;
-    }
-}
-
-uint8_t* resourceSlotPtr(
-    const std::vector<std::vector<size_t>>& rangeOffsets,
-    SlangInt bindingRangeIndex,
+// Returns the argument buffer address of binding `i` of a binding range. Uses the offset recorded in the layout
+// if there is one (resources of arrays of structs are interleaved with ordinary data), otherwise the bindings of
+// the range are consecutive 8-byte slots starting at `rangeBase`.
+uint8_t* getArgumentSlotPtr(
+    ShaderObjectLayoutImpl* layout,
+    uint32_t bindingRangeIndex,
     uint32_t i,
     uint8_t* argumentData,
-    uint8_t* fallbackBase
+    uint8_t* rangeBase
 )
 {
-    if (bindingRangeIndex >= 0 && size_t(bindingRangeIndex) < rangeOffsets.size() &&
-        i < rangeOffsets[bindingRangeIndex].size())
-        return argumentData + rangeOffsets[bindingRangeIndex][i];
-    return fallbackBase + i * sizeof(uint64_t);
+    uint32_t offset;
+    if (layout->getArgumentBufferResourceOffset(bindingRangeIndex, i, offset))
+        return argumentData + offset;
+    return rangeBase + i * sizeof(uint64_t);
 }
 
 } // namespace
@@ -550,9 +513,6 @@ Result BindingDataBuilder::writeArgumentBuffer(
         (uint8_t*)shaderObject->m_data.data()
     ));
 
-    std::vector<std::vector<size_t>> rangeOffsets(specializedLayout->getBindingRangeCount());
-    collectResourceOffsets(argumentBufferTypeLayout, 0, 0, rangeOffsets);
-
     for (uint32_t bindingRangeIndex = 0; bindingRangeIndex < specializedLayout->getBindingRangeCount();
          ++bindingRangeIndex)
     {
@@ -567,7 +527,7 @@ Result BindingDataBuilder::writeArgumentBuffer(
         uint8_t* argumentPtr = argumentData + argumentOffset;
         auto slotPtr = [&](uint32_t i) -> uint8_t*
         {
-            return resourceSlotPtr(rangeOffsets, bindingRangeIndex, i, argumentData, argumentPtr);
+            return getArgumentSlotPtr(specializedLayout, bindingRangeIndex, i, argumentData, argumentPtr);
         };
 
         switch (bindingRangeInfo.bindingType)
@@ -693,7 +653,13 @@ Result BindingDataBuilder::writeArgumentBuffer(
             uint8_t* argumentPtr = argumentData + argumentOffset;
             auto slotPtr = [&](uint32_t i) -> uint8_t*
             {
-                return resourceSlotPtr(rangeOffsets, subObjectRange.bindingRangeIndex, i, argumentData, argumentPtr);
+                return getArgumentSlotPtr(
+                    specializedLayout,
+                    subObjectRange.bindingRangeIndex,
+                    i,
+                    argumentData,
+                    argumentPtr
+                );
             };
 
             for (uint32_t i = 0; i < count; ++i)

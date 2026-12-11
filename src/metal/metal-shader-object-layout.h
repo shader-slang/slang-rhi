@@ -2,6 +2,7 @@
 
 #include "metal-base.h"
 
+#include <mutex>
 #include <vector>
 
 namespace rhi::metal {
@@ -127,9 +128,30 @@ public:
     std::vector<SubObjectRangeInfo> m_subObjectRanges;
     std::vector<PointerFieldInfo> m_pointerFields;
 
+    /// Byte offset of binding `index` of binding range `bindingRangeIndex` in the argument buffer.
+    /// Returns false if no offset is known for the binding range, in which case the bindings
+    /// of the range are laid out consecutively in 8-byte slots.
+    bool getArgumentBufferResourceOffset(uint32_t bindingRangeIndex, uint32_t index, uint32_t& outOffset);
+
+private:
+    /// Computes the parameter block type layout and the argument buffer resource offsets (once, thread-safe).
+    void ensureArgumentBufferLayout();
+    void initArgumentBufferLayout();
+
+    std::once_flag m_argumentBufferLayoutOnce;
+
     // The type layout to use when the shader object is bind as a parameter block.
     slang::TypeLayoutReflection* m_parameterBlockTypeLayout = nullptr;
 
+    // Byte offsets of the resources of each binding range in the argument buffer. The offsets of binding
+    // range `r` are the entries [start[r], start[r + 1]) of m_argumentBufferResourceOffsets, where start
+    // is m_argumentBufferResourceOffsetStart. Metal argument buffers interleave the resources of each struct
+    // with its ordinary data, so for arrays of structs the resources of consecutive elements are an element
+    // stride apart.
+    std::vector<uint32_t> m_argumentBufferResourceOffsetStart;
+    std::vector<uint32_t> m_argumentBufferResourceOffsets;
+
+public:
     static Result createForElementType(
         Device* device,
         slang::ISession* session,
