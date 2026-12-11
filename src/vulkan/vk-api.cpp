@@ -161,25 +161,25 @@ Result VulkanApi::initPhysicalDevice(VkPhysicalDevice physicalDevice)
 
 void VulkanApi::initDerivedDeviceProperties()
 {
-    m_supportedShaderStageFlags = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    m_supportedShaderStageFlags = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
 
     if (m_deviceFeatures.tessellationShader)
     {
-        m_supportedShaderStageFlags |=
-            VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT | VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT;
+        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_2_TESSELLATION_CONTROL_SHADER_BIT |
+                                       VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT;
     }
 
     if (m_deviceFeatures.geometryShader)
-        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT;
+        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT;
 
     if (m_extendedFeatures.rayTracingPipelineFeatures.rayTracingPipeline)
-        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
+        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
 
     if (m_extendedFeatures.meshShaderFeatures.taskShader)
-        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_TASK_SHADER_BIT_EXT;
+        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT;
     if (m_extendedFeatures.meshShaderFeatures.meshShader)
-        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT;
+        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT;
 }
 
 Result VulkanApi::initDeviceProcs(VkDevice device)

@@ -1194,20 +1194,13 @@ void CommandRecorder::cmdDispatchRays(const commands::DispatchRays& cmd)
         if (entryPointData.data && entryPointData.size > 0)
         {
             // Insert a barrier to ensure any shader reads of the SBT are finished before we update it.
-            VkMemoryBarrier preUpdateBarrier = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-            preUpdateBarrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
-            preUpdateBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            m_api.vkCmdPipelineBarrier(
+            cmdMemoryBarrier(
+                m_api,
                 m_cmdBuffer,
-                VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,
-                0,
-                1,
-                &preUpdateBarrier,
-                0,
-                nullptr,
-                0,
-                nullptr
+                VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
+                VK_ACCESS_2_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                VK_ACCESS_2_TRANSFER_WRITE_BIT
             );
 
             // Use vkCmdUpdateBuffer to copy entry point data to the SBT.
@@ -1223,20 +1216,13 @@ void CommandRecorder::cmdDispatchRays(const commands::DispatchRays& cmd)
             );
 
             // Insert a barrier to ensure the update is visible before tracing rays.
-            VkMemoryBarrier postUpdateBarrier = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-            postUpdateBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            postUpdateBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-            m_api.vkCmdPipelineBarrier(
+            cmdMemoryBarrier(
+                m_api,
                 m_cmdBuffer,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR,
-                0,
-                1,
-                &postUpdateBarrier,
-                0,
-                nullptr,
-                0,
-                nullptr
+                VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
+                VK_ACCESS_2_SHADER_READ_BIT
             );
         }
     }
@@ -1587,22 +1573,13 @@ void CommandRecorder::cmdAliasResources(const commands::AliasResources& cmd)
 {
     commitBarriers();
 
-    VkMemoryBarrier memoryBarrier = {};
-    memoryBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    memoryBarrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-    memoryBarrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-
-    m_api.vkCmdPipelineBarrier(
+    cmdMemoryBarrier(
+        m_api,
         m_cmdBuffer,
-        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-        VkDependencyFlags(0),
-        1,
-        &memoryBarrier,
-        0,
-        nullptr,
-        0,
-        nullptr
+        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+        VK_ACCESS_2_MEMORY_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+        VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT
     );
 
     m_stateTracking.deactivateAliases({cmd.after, cmd.afterCount}, false);
@@ -1628,22 +1605,13 @@ void CommandRecorder::cmdGlobalBarrier(const commands::GlobalBarrier& cmd)
     // - captures all stages both before and after the barrier
     // - ensures that all reads after the barrier see all writes before the barrier
 
-    VkMemoryBarrier memoryBarrier = {};
-    memoryBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    memoryBarrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-    memoryBarrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
-
-    m_api.vkCmdPipelineBarrier(
+    cmdMemoryBarrier(
+        m_api,
         m_cmdBuffer,
-        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-        VkDependencyFlags(0),
-        1,
-        &memoryBarrier,
-        0,
-        nullptr,
-        0,
-        nullptr
+        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+        VK_ACCESS_2_MEMORY_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+        VK_ACCESS_2_MEMORY_READ_BIT
     );
 }
 
@@ -1706,7 +1674,7 @@ void CommandRecorder::cmdWriteTimestamp(const commands::WriteTimestamp& cmd)
     // Render-pass queries are reset by the pre-pass scan, before rendering begins.
     if (!m_renderPassActive)
         m_api.vkCmdResetQueryPool(m_cmdBuffer, queryPool->m_pool, queryIndex, 1);
-    m_api.vkCmdWriteTimestamp(m_cmdBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queryPool->m_pool, queryIndex);
+    m_api.vkCmdWriteTimestamp2(m_cmdBuffer, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, queryPool->m_pool, queryIndex);
 }
 
 void CommandRecorder::cmdExecuteCallback(const commands::ExecuteCallback& cmd)
@@ -1792,102 +1760,42 @@ void CommandRecorder::commitBarriers()
     if (testing::gDebugDisableStateTracking)
         return;
 
-    short_vector<VkBufferMemoryBarrier, 16> bufferBarriers;
-    short_vector<VkImageMemoryBarrier, 16> imageBarriers;
-
-    VkPipelineStageFlags activeBeforeStageFlags = VkPipelineStageFlags(0);
-    VkPipelineStageFlags activeAfterStageFlags = VkPipelineStageFlags(0);
-
-    auto submitBufferBarriers = [&]()
-    {
-        m_api.vkCmdPipelineBarrier(
-            m_cmdBuffer,
-            activeBeforeStageFlags,
-            activeAfterStageFlags,
-            VkDependencyFlags(0),
-            0,
-            nullptr,
-            (uint32_t)bufferBarriers.size(),
-            bufferBarriers.data(),
-            0,
-            nullptr
-        );
-    };
-
-    auto submitImageBarriers = [&]()
-    {
-        m_api.vkCmdPipelineBarrier(
-            m_cmdBuffer,
-            activeBeforeStageFlags,
-            activeAfterStageFlags,
-            VkDependencyFlags(0),
-            0,
-            nullptr,
-            0,
-            nullptr,
-            (uint32_t)imageBarriers.size(),
-            imageBarriers.data()
-        );
-    };
+    // With synchronization2, each barrier carries its own stage masks, so all buffer and image
+    // barriers are recorded with a single vkCmdPipelineBarrier2 call.
+    short_vector<VkBufferMemoryBarrier2, 16> bufferBarriers;
+    short_vector<VkImageMemoryBarrier2, 16> imageBarriers;
 
     for (const auto& bufferBarrier : m_stateTracking.getBufferBarriers())
     {
         BufferImpl* buffer = checked_cast<BufferImpl*>(bufferBarrier.buffer);
 
-        VkPipelineStageFlags beforeStageFlags =
+        VkBufferMemoryBarrier2 barrier = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+        barrier.srcStageMask =
             calcPipelineStageFlags(m_api.m_supportedShaderStageFlags, bufferBarrier.stateBefore, true);
-        VkPipelineStageFlags afterStageFlags =
-            calcPipelineStageFlags(m_api.m_supportedShaderStageFlags, bufferBarrier.stateAfter, false);
-
-        if ((beforeStageFlags != activeBeforeStageFlags || afterStageFlags != activeAfterStageFlags) &&
-            !bufferBarriers.empty())
-        {
-            submitBufferBarriers();
-            bufferBarriers.clear();
-        }
-
-        activeBeforeStageFlags = beforeStageFlags;
-        activeAfterStageFlags = afterStageFlags;
-
-        VkBufferMemoryBarrier barrier = {};
-        barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
         barrier.srcAccessMask = calcAccessFlags(bufferBarrier.stateBefore);
+        barrier.dstStageMask =
+            calcPipelineStageFlags(m_api.m_supportedShaderStageFlags, bufferBarrier.stateAfter, false);
         barrier.dstAccessMask = calcAccessFlags(bufferBarrier.stateAfter);
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.buffer = buffer->m_buffer;
         barrier.offset = 0;
         barrier.size = buffer->m_desc.size;
 
         bufferBarriers.push_back(barrier);
     }
-    if (!bufferBarriers.empty())
-    {
-        submitBufferBarriers();
-    }
-
-    activeBeforeStageFlags = VkPipelineStageFlags(0);
-    activeAfterStageFlags = VkPipelineStageFlags(0);
 
     for (const auto& textureBarrier : m_stateTracking.getTextureBarriers())
     {
         TextureImpl* texture = checked_cast<TextureImpl*>(textureBarrier.texture);
 
-        VkPipelineStageFlags beforeStageFlags =
+        VkImageMemoryBarrier2 barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        barrier.srcStageMask =
             calcPipelineStageFlags(m_api.m_supportedShaderStageFlags, textureBarrier.stateBefore, true);
-        VkPipelineStageFlags afterStageFlags =
+        barrier.dstStageMask =
             calcPipelineStageFlags(m_api.m_supportedShaderStageFlags, textureBarrier.stateAfter, false);
-
-        if ((beforeStageFlags != activeBeforeStageFlags || afterStageFlags != activeAfterStageFlags) &&
-            !imageBarriers.empty())
-        {
-            submitImageBarriers();
-            imageBarriers.clear();
-        }
-
-        activeBeforeStageFlags = beforeStageFlags;
-        activeAfterStageFlags = afterStageFlags;
-
-        VkImageMemoryBarrier barrier = {};
-        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.image = texture->m_image;
         barrier.oldLayout = translateImageLayout(textureBarrier.stateBefore);
         // This is a bit of a hack.
@@ -1909,9 +1817,15 @@ void CommandRecorder::commitBarriers()
         barrier.dstAccessMask = calcAccessFlags(textureBarrier.stateAfter);
         imageBarriers.push_back(barrier);
     }
-    if (!imageBarriers.empty())
+
+    if (!bufferBarriers.empty() || !imageBarriers.empty())
     {
-        submitImageBarriers();
+        VkDependencyInfo dependencyInfo = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dependencyInfo.bufferMemoryBarrierCount = (uint32_t)bufferBarriers.size();
+        dependencyInfo.pBufferMemoryBarriers = bufferBarriers.data();
+        dependencyInfo.imageMemoryBarrierCount = (uint32_t)imageBarriers.size();
+        dependencyInfo.pImageMemoryBarriers = imageBarriers.data();
+        m_api.vkCmdPipelineBarrier2(m_cmdBuffer, &dependencyInfo);
     }
 
     m_stateTracking.clearBarriers();
@@ -2150,31 +2064,37 @@ Result CommandQueueImpl::submitImpl(const SubmitDesc& desc, bool useSurfaceSync)
     uint64_t submissionID = m_lastSubmittedID + 1;
 
     // Collect command buffers.
-    short_vector<VkCommandBuffer> vkCommandBuffers;
+    short_vector<VkCommandBufferSubmitInfo> commandBufferInfos;
     for (uint32_t i = 0; i < desc.commandBufferCount; i++)
     {
         CommandBufferImpl* commandBuffer = checked_cast<CommandBufferImpl*>(desc.commandBuffers[i]);
-        vkCommandBuffers.push_back(commandBuffer->m_commandBuffer);
+        VkCommandBufferSubmitInfo commandBufferInfo = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+        commandBufferInfo.commandBuffer = commandBuffer->m_commandBuffer;
+        commandBufferInfos.push_back(commandBufferInfo);
     }
 
-    // Setup wait semaphores.
-    short_vector<VkSemaphore> waitSemaphores;
-    short_vector<uint64_t> waitValues;
-    short_vector<VkPipelineStageFlags> waitStages;
-    auto addWaitSemaphore = [&waitSemaphores, &waitValues, &waitStages](
-                                VkSemaphore semaphore,
-                                uint64_t value,
-                                VkPipelineStageFlags stage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
-                            )
+    auto makeSemaphoreInfo = [](VkSemaphore semaphore, uint64_t value, VkPipelineStageFlags2 stageMask)
     {
-        waitSemaphores.push_back(semaphore);
-        waitValues.push_back(value);
-        waitStages.push_back(stage);
+        VkSemaphoreSubmitInfo info = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        info.semaphore = semaphore;
+        info.value = value;
+        info.stageMask = stageMask;
+        return info;
+    };
+
+    // Setup wait semaphores.
+    // Fence waits block all commands in the submission.
+    short_vector<VkSemaphoreSubmitInfo> waitSemaphoreInfos;
+    auto addWaitSemaphore = [&](VkSemaphore semaphore,
+                                uint64_t value,
+                                VkPipelineStageFlags2 stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT)
+    {
+        waitSemaphoreInfos.push_back(makeSemaphoreInfo(semaphore, value, stageMask));
     };
 
     if (useSurfaceSync && m_surfaceSync.imageAvailableSemaphore != VK_NULL_HANDLE)
     {
-        addWaitSemaphore(m_surfaceSync.imageAvailableSemaphore, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+        addWaitSemaphore(m_surfaceSync.imageAvailableSemaphore, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT);
     }
 
     for (uint32_t i = 0; i < desc.waitFenceCount; ++i)
@@ -2184,12 +2104,11 @@ Result CommandQueueImpl::submitImpl(const SubmitDesc& desc, bool useSurfaceSync)
     }
 
     // Setup signal semaphores.
-    short_vector<VkSemaphore> signalSemaphores;
-    short_vector<uint64_t> signalValues;
-    auto addSignalSemaphore = [&signalSemaphores, &signalValues](VkSemaphore semaphore, uint64_t value)
+    // Semaphores are signaled once all commands in the submission have completed.
+    short_vector<VkSemaphoreSubmitInfo> signalSemaphoreInfos;
+    auto addSignalSemaphore = [&](VkSemaphore semaphore, uint64_t value)
     {
-        signalSemaphores.push_back(semaphore);
-        signalValues.push_back(value);
+        signalSemaphoreInfos.push_back(makeSemaphoreInfo(semaphore, value, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT));
     };
 
     if (useSurfaceSync && m_surfaceSync.renderFinishedSemaphore != VK_NULL_HANDLE)
@@ -2205,32 +2124,16 @@ Result CommandQueueImpl::submitImpl(const SubmitDesc& desc, bool useSurfaceSync)
     }
 
     // Setup submit info.
-    VkSubmitInfo submitInfo = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submitInfo.commandBufferCount = vkCommandBuffers.size();
-    submitInfo.pCommandBuffers = vkCommandBuffers.data();
-
-    VkTimelineSemaphoreSubmitInfo timelineSubmitInfo = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
-    submitInfo.pNext = &timelineSubmitInfo;
-
-    if (waitSemaphores.size() > 0)
-    {
-        submitInfo.waitSemaphoreCount = (uint32_t)waitSemaphores.size();
-        submitInfo.pWaitSemaphores = waitSemaphores.data();
-        submitInfo.pWaitDstStageMask = waitStages.data();
-        timelineSubmitInfo.waitSemaphoreValueCount = (uint32_t)waitValues.size();
-        timelineSubmitInfo.pWaitSemaphoreValues = waitValues.data();
-    }
-
-    if (signalSemaphores.size() > 0)
-    {
-        submitInfo.signalSemaphoreCount = (uint32_t)signalSemaphores.size();
-        submitInfo.pSignalSemaphores = signalSemaphores.data();
-        timelineSubmitInfo.signalSemaphoreValueCount = (uint32_t)signalValues.size();
-        timelineSubmitInfo.pSignalSemaphoreValues = signalValues.data();
-    }
+    VkSubmitInfo2 submitInfo = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    submitInfo.waitSemaphoreInfoCount = (uint32_t)waitSemaphoreInfos.size();
+    submitInfo.pWaitSemaphoreInfos = waitSemaphoreInfos.data();
+    submitInfo.commandBufferInfoCount = (uint32_t)commandBufferInfos.size();
+    submitInfo.pCommandBufferInfos = commandBufferInfos.data();
+    submitInfo.signalSemaphoreInfoCount = (uint32_t)signalSemaphoreInfos.size();
+    submitInfo.pSignalSemaphoreInfos = signalSemaphoreInfos.data();
 
     VkFence fence = useSurfaceSync ? m_surfaceSync.fence : VK_NULL_HANDLE;
-    SLANG_VK_RETURN_ON_FAIL_REPORT(m_api.vkQueueSubmit(m_queue, 1, &submitInfo, fence), m_device);
+    SLANG_VK_RETURN_ON_FAIL_REPORT(m_api.vkQueueSubmit2(m_queue, 1, &submitInfo, fence), m_device);
     m_lastSubmittedID = submissionID;
     for (uint32_t i = 0; i < desc.commandBufferCount; ++i)
     {

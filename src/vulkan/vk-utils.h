@@ -71,13 +71,25 @@ VkPipelineCreateFlags2 translateRayTracingPipelineFlags2(RayTracingPipelineFlags
 
 VkImageLayout translateImageLayout(ResourceState state);
 
-VkAccessFlagBits calcAccessFlags(ResourceState state);
-VkPipelineStageFlags calcPipelineStageFlags(
-    VkPipelineStageFlags supportedShaderStageFlags,
+/// Access flags for accessing a resource in the given state (synchronization2).
+VkAccessFlags2 calcAccessFlags(ResourceState state);
+/// Pipeline stages that access a resource in the given state (synchronization2).
+/// `src` selects whether the stages are used in the first (source) or second (destination) synchronization scope.
+VkPipelineStageFlags2 calcPipelineStageFlags(
+    VkPipelineStageFlags2 supportedShaderStageFlags,
     ResourceState state,
     bool src
 );
-VkAccessFlags translateAccelerationStructureAccessFlag(AccessFlag access);
+
+/// Record a global memory barrier.
+void cmdMemoryBarrier(
+    const VulkanApi& api,
+    VkCommandBuffer commandBuffer,
+    VkPipelineStageFlags2 srcStageMask,
+    VkAccessFlags2 srcAccessMask,
+    VkPipelineStageFlags2 dstStageMask,
+    VkAccessFlags2 dstAccessMask
+);
 
 VkBufferUsageFlagBits _calcBufferUsageFlags(BufferUsage usage);
 VkBufferUsageFlags getBufferUsageFlags(const VulkanApi& api, const BufferDesc& desc);
@@ -86,9 +98,6 @@ VkDeviceSize getBufferDeviceAddressAlignment(const VulkanApi& api, VkBufferUsage
 VkImageUsageFlagBits _calcImageUsageFlags(ResourceState state);
 VkImageUsageFlagBits _calcImageUsageFlags(TextureUsage usage);
 VkImageUsageFlags _calcImageUsageFlags(TextureUsage usage, MemoryType memoryType, const void* initData);
-
-VkAccessFlags calcAccessFlagsFromImageLayout(VkImageLayout layout);
-VkPipelineStageFlags calcPipelineStageFlagsFromImageLayout(VkImageLayout layout);
 
 VkImageAspectFlags getAspectMaskFromFormat(VkFormat format, TextureAspect aspect = TextureAspect::All);
 

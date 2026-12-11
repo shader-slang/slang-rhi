@@ -273,10 +273,12 @@ GPU_TEST_CASE("device-from-handle-vulkan-enabled-features", Vulkan)
     api.vkGetPhysicalDeviceFeatures2(api.m_physicalDevice, &supported);
     REQUIRE(supported12.timelineSemaphore);
     REQUIRE(supported13.dynamicRendering);
+    REQUIRE(supported13.synchronization2);
 
     // The features slang-rhi requires on an imported device.
     VkPhysicalDeviceVulkan13Features required13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     required13.dynamicRendering = VK_TRUE;
+    required13.synchronization2 = VK_TRUE;
 
     ErrorCollector errors;
     ComPtr<IDevice> imported;
@@ -404,11 +406,16 @@ GPU_TEST_CASE("device-from-handle-vulkan-enabled-features", Vulkan)
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES
         };
         dynamicRendering.dynamicRendering = VK_TRUE;
+        VkPhysicalDeviceSynchronization2Features synchronization2 = {
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES
+        };
+        synchronization2.synchronization2 = VK_TRUE;
+        synchronization2.pNext = &dynamicRendering;
         VkPhysicalDeviceTimelineSemaphoreFeatures timelineSemaphore = {
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES
         };
         timelineSemaphore.timelineSemaphore = VK_TRUE;
-        timelineSemaphore.pNext = &dynamicRendering;
+        timelineSemaphore.pNext = &synchronization2;
         VkPhysicalDeviceShaderFloat16Int8Features float16Int8 = {
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES
         };
@@ -448,6 +455,20 @@ GPU_TEST_CASE("device-from-handle-vulkan-enabled-features", Vulkan)
         CHECK(importer.createAndImport({}, &enabled12, &errors, imported) == SLANG_E_INVALID_ARG);
         CHECK_FALSE(imported);
         CHECK(errors.contains("dynamicRendering"));
+        errors.errors.clear();
+    }
+
+    SUBCASE("missing-synchronization2")
+    {
+        // slang-rhi requires synchronization2, so importing a device without it must fail.
+        VkPhysicalDeviceVulkan13Features enabled13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        enabled13.dynamicRendering = VK_TRUE;
+        VkPhysicalDeviceVulkan12Features enabled12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        enabled12.timelineSemaphore = VK_TRUE;
+        enabled12.pNext = &enabled13;
+        CHECK(importer.createAndImport({}, &enabled12, &errors, imported) == SLANG_E_INVALID_ARG);
+        CHECK_FALSE(imported);
+        CHECK(errors.contains("synchronization2"));
         errors.errors.clear();
     }
 
