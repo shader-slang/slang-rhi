@@ -196,7 +196,21 @@ endif()
 
 # Fetch slang options
 option(SLANG_RHI_FETCH_SLANG "Fetch slang" ON)
-set(SLANG_RHI_FETCH_SLANG_VERSION "2026.23.1" CACHE STRING "Slang version to fetch")
+# Slang version to fetch.
+# Like the dependency URLs below, this is not a cache variable, so that updating the repository always fetches the
+# required version. To override it, set it in the parent project or pass -DSLANG_RHI_FETCH_SLANG_VERSION=<version>.
+# Build directories configured before this was changed have a cache entry that pins the default Slang version of that
+# time. Remove it, so that these build directories pick up the current default.
+get_property(SLANG_RHI_FETCH_SLANG_VERSION_HELP CACHE SLANG_RHI_FETCH_SLANG_VERSION PROPERTY HELPSTRING)
+if(SLANG_RHI_FETCH_SLANG_VERSION_HELP STREQUAL "Slang version to fetch")
+    message(STATUS "Removing cached SLANG_RHI_FETCH_SLANG_VERSION ($CACHE{SLANG_RHI_FETCH_SLANG_VERSION}), "
+                   "pass -DSLANG_RHI_FETCH_SLANG_VERSION=<version> to override the Slang version")
+    unset(SLANG_RHI_FETCH_SLANG_VERSION CACHE)
+endif()
+unset(SLANG_RHI_FETCH_SLANG_VERSION_HELP)
+if(NOT DEFINED SLANG_RHI_FETCH_SLANG_VERSION)
+    set(SLANG_RHI_FETCH_SLANG_VERSION "2026.23.1")
+endif()
 option(SLANG_RHI_FETCH_DXC "Fetch DirectXShaderCompiler for the D3D12 backend" ON)
 
 # slang-rhi depends on a few external libraries.
