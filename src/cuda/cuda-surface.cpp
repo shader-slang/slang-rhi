@@ -6,6 +6,7 @@
 #include "cuda-command.h"
 #include "cuda-utils.h"
 
+#include "vulkan/vk-base.h"
 #include "vulkan/vk-api.h"
 #include "vulkan/vk-utils.h"
 
@@ -242,7 +243,7 @@ Result SurfaceImpl::createVulkanInstance()
     SLANG_RETURN_ON_FAIL(m_api.initGlobalProcs(m_module));
 
     VkApplicationInfo applicationInfo = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    applicationInfo.apiVersion = VK_API_VERSION_1_2;
+    applicationInfo.apiVersion = vk::kMinVulkanApiVersion;
 
     // Query the available instance extensions
     uint32_t extensionCount = 0;
@@ -255,9 +256,6 @@ Result SurfaceImpl::createVulkanInstance()
         extensionNames.emplace(e.extensionName);
 
     short_vector<const char*, 16> instanceExtensions;
-
-    instanceExtensions.push_back(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
-    instanceExtensions.push_back(VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME);
 
     instanceExtensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
     // Note: this extension is not yet supported by nvidia drivers, disable for now.
@@ -330,15 +328,10 @@ Result SurfaceImpl::createVulkanDevice()
 #error "Unsupported platform"
 #endif
 
-    if (!m_api.vkGetPhysicalDeviceFeatures2)
-    {
-        return SLANG_FAIL;
-    }
-
     for (uint32_t i = 0; i < physicalDeviceCount; ++i)
     {
         // Get Vulkan device LUID.
-        VkPhysicalDeviceIDPropertiesKHR idProps = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES_KHR};
+        VkPhysicalDeviceIDProperties idProps = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
         VkPhysicalDeviceProperties2 props = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
         props.pNext = &idProps;
         m_api.vkGetPhysicalDeviceProperties2(physicalDevices[i], &props);
@@ -355,6 +348,21 @@ Result SurfaceImpl::createVulkanDevice()
             continue;
         }
 #endif
+
+        // The device procs loaded below include Vulkan 1.3 core entry points.
+        const uint32_t apiVersion = props.properties.apiVersion;
+        if (VK_MAKE_VERSION(VK_VERSION_MAJOR(apiVersion), VK_VERSION_MINOR(apiVersion), 0) < vk::kMinVulkanApiVersion)
+        {
+            m_deviceImpl->printError(
+                "CUDA surface: Vulkan device '%s' supports Vulkan %u.%u, but Vulkan %u.%u or newer is required.\n",
+                props.properties.deviceName,
+                VK_VERSION_MAJOR(apiVersion),
+                VK_VERSION_MINOR(apiVersion),
+                VK_VERSION_MAJOR(vk::kMinVulkanApiVersion),
+                VK_VERSION_MINOR(vk::kMinVulkanApiVersion)
+            );
+            return SLANG_E_NOT_AVAILABLE;
+        }
 
         uint32_t queueFamilyCount = 0;
         m_api.vkGetPhysicalDeviceQueueFamilyProperties(physicalDevices[i], &queueFamilyCount, NULL);
@@ -392,14 +400,15 @@ Result SurfaceImpl::createVulkanDevice()
 
     SLANG_RETURN_ON_FAIL(m_api.initPhysicalDevice(m_physicalDevice));
 
+    // Timeline semaphores are used to synchronize with CUDA.
+    VkPhysicalDeviceVulkan12Features vulkan12Features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    vulkan12Features.timelineSemaphore = VK_TRUE;
+
     VkPhysicalDeviceFeatures2 deviceFeatures2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    deviceFeatures2.pNext = &m_api.m_extendedFeatures.vulkan12Features;
-    m_api.vkGetPhysicalDeviceFeatures2(m_physicalDevice, &deviceFeatures2);
+    deviceFeatures2.pNext = &vulkan12Features;
 
     std::vector<const char*> deviceExtensions;
     deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-    deviceExtensions.push_back(VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);
-    deviceExtensions.push_back(VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME);
 #if SLANG_WINDOWS_FAMILY
     deviceExtensions.push_back(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
     deviceExtensions.push_back(VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME);
