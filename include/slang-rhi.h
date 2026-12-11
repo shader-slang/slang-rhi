@@ -4615,8 +4615,9 @@ struct VulkanDeviceExtendedDesc
     const char* const* deviceExtensions = nullptr;
 
     /// The `VkDeviceCreateInfo` the imported `VkDevice` was created with (required when importing a `VkDevice`).
-    /// Only the extensions and features it enables are used and reported. It must enable `timelineSemaphore` and
-    /// `dynamicRendering`, and create a queue (with zero flags) on a family that supports graphics and compute.
+    /// Only the extensions and features it enables are used and reported. It must enable `timelineSemaphore`,
+    /// `dynamicRendering` and `synchronization2`, and create a queue (with zero flags) on a family that supports
+    /// graphics and compute.
     /// Only needs to stay valid during `IRHI::createDevice`.
     const void* existingDeviceCreateInfo = nullptr;
 };
