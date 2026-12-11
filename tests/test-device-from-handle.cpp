@@ -121,7 +121,7 @@ GPU_TEST_CASE("device-from-handle", D3D12 | Vulkan | CUDA)
     // Use the same OptiX version as the testing device.
     if (newDeviceDesc.deviceType == DeviceType::CUDA)
         newDeviceDesc.requiredOptixVersion = options().optixVersion;
-    CHECK_CALL(getRHI()->createDevice(newDeviceDesc, newDevice.writeRef()));
+    REQUIRE_CALL(getRHI()->createDevice(newDeviceDesc, newDevice.writeRef()));
 
     checkComputeTrivial(newDevice);
 }
@@ -193,14 +193,20 @@ public:
     }
 
     // Creates a VkDevice with the given extensions and feature structures (the pNext chain of VkDeviceCreateInfo)
-    // and imports it. The imported device must be released before the importer is destroyed.
-    ComPtr<IDevice> createAndImport(
-        const std::vector<const char*>& extensions,
+    // and imports it into `outDevice`. Returns the result of IRHI::createDevice.
+    // The imported device must be released before the importer is destroyed.
+    Result createAndImport(
+        std::vector<const char*> extensions,
         void* featureChain,
         IDebugCallback* debugCallback,
+        ComPtr<IDevice>& outDevice,
         bool passCreateInfo = true
     )
     {
+        // Portability implementations (like MoltenVK) require VK_KHR_portability_subset to be enabled.
+        if (hasExtension(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME))
+            extensions.push_back(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
+
         float queuePriority = 1.0f;
         VkDeviceQueueCreateInfo queueCreateInfo = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
         queueCreateInfo.queueFamilyIndex = uint32_t(api.findQueue(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT));
@@ -234,9 +240,8 @@ public:
         desc.slang.searchPaths = searchPaths.data();
         desc.slang.searchPathCount = searchPaths.size();
 
-        ComPtr<IDevice> device;
-        getRHI()->createDevice(desc, device.writeRef());
-        return device;
+        outDevice.setNull();
+        return getRHI()->createDevice(desc, outDevice.writeRef());
     }
 
 private:
@@ -282,8 +287,14 @@ GPU_TEST_CASE("device-from-handle-vulkan-enabled-features", Vulkan)
         VkPhysicalDeviceVulkan12Features enabled12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
         enabled12.timelineSemaphore = VK_TRUE;
         enabled12.pNext = &required13;
-        imported = importer.createAndImport({}, &enabled12, &errors);
-        REQUIRE(imported);
+        REQUIRE_CALL(importer.createAndImport({}, &enabled12, &errors, imported));
+
+        // Surfaces can't be created without VK_KHR_swapchain.
+        REQUIRE(errors.errors.empty());
+        ComPtr<ISurface> surface;
+        CHECK(imported->createSurface(WindowHandle{}, surface.writeRef()) == SLANG_E_NOT_AVAILABLE);
+        CHECK(errors.contains("VK_KHR_swapchain"));
+        errors.errors.clear();
 
         for (Feature feature : {
                  Feature::Surface,
@@ -370,8 +381,7 @@ GPU_TEST_CASE("device-from-handle-vulkan-enabled-features", Vulkan)
             }
         }
 
-        imported = importer.createAndImport(extensions, &enabled, &errors);
-        REQUIRE(imported);
+        REQUIRE_CALL(importer.createAndImport(extensions, &enabled, &errors, imported));
 
         CHECK(imported->hasFeature(Feature::Int64) == bool(supported.features.shaderInt64));
         CHECK(imported->hasFeature(Feature::Half) == bool(supported12.shaderFloat16));
@@ -411,12 +421,11 @@ GPU_TEST_CASE("device-from-handle-vulkan-enabled-features", Vulkan)
         descriptorIndexing.runtimeDescriptorArray = supported12.runtimeDescriptorArray;
         descriptorIndexing.pNext = &float16Int8;
 
-        imported = importer.createAndImport({}, &descriptorIndexing, &errors);
-        REQUIRE(imported);
+        REQUIRE_CALL(importer.createAndImport({}, &descriptorIndexing, &errors, imported));
 
         CHECK(imported->hasFeature(Feature::Half) == bool(supported12.shaderFloat16));
         CHECK_FALSE(imported->hasFeature(Feature::AtomicInt64));
-        CHECK(imported->hasCapability(Capability::SPV_EXT_descriptor_indexing));
+        CHECK(imported->hasCapability(Capability::SPV_EXT_descriptor_indexing) == bool(supported12.descriptorIndexing));
 
         checkComputeTrivial(imported);
         checkRendering(imported);
@@ -425,7 +434,7 @@ GPU_TEST_CASE("device-from-handle-vulkan-enabled-features", Vulkan)
     SUBCASE("missing-timeline-semaphore")
     {
         // slang-rhi requires timeline semaphores, so importing a device without them must fail.
-        imported = importer.createAndImport({}, &required13, &errors);
+        CHECK(importer.createAndImport({}, &required13, &errors, imported) == SLANG_E_INVALID_ARG);
         CHECK_FALSE(imported);
         CHECK(errors.contains("timelineSemaphore"));
         errors.errors.clear();
@@ -436,7 +445,7 @@ GPU_TEST_CASE("device-from-handle-vulkan-enabled-features", Vulkan)
         // slang-rhi requires dynamic rendering, so importing a device without it must fail.
         VkPhysicalDeviceVulkan12Features enabled12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
         enabled12.timelineSemaphore = VK_TRUE;
-        imported = importer.createAndImport({}, &enabled12, &errors);
+        CHECK(importer.createAndImport({}, &enabled12, &errors, imported) == SLANG_E_INVALID_ARG);
         CHECK_FALSE(imported);
         CHECK(errors.contains("dynamicRendering"));
         errors.errors.clear();
@@ -448,7 +457,7 @@ GPU_TEST_CASE("device-from-handle-vulkan-enabled-features", Vulkan)
         VkPhysicalDeviceVulkan12Features enabled12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
         enabled12.timelineSemaphore = VK_TRUE;
         enabled12.pNext = &required13;
-        imported = importer.createAndImport({}, &enabled12, &errors, false);
+        CHECK(importer.createAndImport({}, &enabled12, &errors, imported, false) == SLANG_E_INVALID_ARG);
         CHECK_FALSE(imported);
         CHECK(errors.contains("existingDeviceCreateInfo"));
         errors.errors.clear();
