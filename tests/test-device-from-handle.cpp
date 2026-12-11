@@ -55,15 +55,67 @@ static void checkComputeTrivial(IDevice* device)
 }
 
 #if SLANG_RHI_ENABLE_VULKAN
-// Clears a render target in a render pass (which uses dynamic rendering on Vulkan).
-static void checkRenderPassClear(IDevice* device)
+// Draws a triangle with a render pipeline in a render pass (which uses dynamic rendering on Vulkan).
+static void checkRenderPassDraw(IDevice* device)
 {
+    // Positions come from a vertex buffer: SV_VertexID would need the shaderDrawParameters feature.
+    const char* shaderSource = R"(
+        [shader("vertex")]
+        float4 vertexMain(float2 position: POSITION) : SV_Position
+        {
+            return float4(position, 0, 1);
+        }
+
+        [shader("fragment")]
+        float4 fragmentMain() : SV_Target
+        {
+            return float4(1.0, 0.0, 0.0, 1.0);
+        }
+    )";
+    ComPtr<IShaderProgram> shaderProgram;
+    REQUIRE_CALL(
+        loadRenderProgramFromSource(device, shaderSource, "vertexMain", "fragmentMain", shaderProgram.writeRef())
+    );
+
+    const uint32_t kSize = 8;
     TextureDesc textureDesc = {};
-    textureDesc.size = {8, 8, 1};
+    textureDesc.size = {kSize, kSize, 1};
     textureDesc.format = Format::RGBA8Unorm;
-    textureDesc.usage = TextureUsage::RenderTarget;
+    textureDesc.usage = TextureUsage::RenderTarget | TextureUsage::CopySource;
+    textureDesc.defaultState = ResourceState::RenderTarget;
     ComPtr<ITexture> texture;
     REQUIRE_CALL(device->createTexture(textureDesc, nullptr, texture.writeRef()));
+
+    // A triangle that covers the whole render target.
+    const float vertices[] = {-1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f};
+    BufferDesc bufferDesc = {};
+    bufferDesc.size = sizeof(vertices);
+    bufferDesc.usage = BufferUsage::VertexBuffer;
+    bufferDesc.defaultState = ResourceState::VertexBuffer;
+    ComPtr<IBuffer> vertexBuffer;
+    REQUIRE_CALL(device->createBuffer(bufferDesc, vertices, vertexBuffer.writeRef()));
+
+    VertexStreamDesc vertexStream = {2 * sizeof(float), InputSlotClass::PerVertex, 0};
+    InputElementDesc inputElement = {"POSITION", 0, Format::RG32Float, 0, 0};
+    InputLayoutDesc inputLayoutDesc = {};
+    inputLayoutDesc.inputElementCount = 1;
+    inputLayoutDesc.inputElements = &inputElement;
+    inputLayoutDesc.vertexStreamCount = 1;
+    inputLayoutDesc.vertexStreams = &vertexStream;
+    ComPtr<IInputLayout> inputLayout;
+    REQUIRE_CALL(device->createInputLayout(inputLayoutDesc, inputLayout.writeRef()));
+
+    // Creating the pipeline also checks that only enabled core features (like depthClamp) are used.
+    ColorTargetDesc colorTarget = {};
+    colorTarget.format = Format::RGBA8Unorm;
+    RenderPipelineDesc pipelineDesc = {};
+    pipelineDesc.program = shaderProgram.get();
+    pipelineDesc.inputLayout = inputLayout;
+    pipelineDesc.rasterizer.cullMode = CullMode::None;
+    pipelineDesc.targets = &colorTarget;
+    pipelineDesc.targetCount = 1;
+    ComPtr<IRenderPipeline> pipeline;
+    REQUIRE_CALL(device->createRenderPipeline(pipelineDesc, pipeline.writeRef()));
 
     auto queue = device->getQueue(QueueType::Graphics);
     auto encoder = queue->createCommandEncoder();
@@ -73,9 +125,30 @@ static void checkRenderPassClear(IDevice* device)
     passDesc.colorAttachments = &color;
     passDesc.colorAttachmentCount = 1;
     auto pass = encoder->beginRenderPass(passDesc);
+    pass->bindPipeline(pipeline);
+    RenderState state = {};
+    state.viewports[0] = Viewport::fromSize(kSize, kSize);
+    state.viewportCount = 1;
+    state.scissorRects[0] = ScissorRect::fromSize(kSize, kSize);
+    state.scissorRectCount = 1;
+    state.vertexBuffers[0] = vertexBuffer;
+    state.vertexBufferCount = 1;
+    pass->setRenderState(state);
+    DrawArguments args = {};
+    args.vertexCount = 3;
+    pass->draw(args);
     pass->end();
     REQUIRE_CALL(queue->submit(encoder->finish()));
     REQUIRE_CALL(queue->waitOnHost());
+
+    ComPtr<ISlangBlob> data;
+    SubresourceLayout layout;
+    REQUIRE_CALL(device->readTexture(texture, 0, 0, data.writeRef(), &layout));
+    const uint8_t* pixel = static_cast<const uint8_t*>(data->getBufferPointer());
+    CHECK(pixel[0] == 255);
+    CHECK(pixel[1] == 0);
+    CHECK(pixel[2] == 0);
+    CHECK(pixel[3] == 255);
 }
 #endif
 
@@ -302,6 +375,7 @@ GPU_TEST_CASE("device-from-handle-vulkan-enabled-features", Vulkan)
                  Capability::spvRayQueryKHR,
                  Capability::spvVariablePointersKHR,
                  Capability::spvDemoteToHelperInvocation,
+                 Capability::SPV_EXT_descriptor_indexing,
              })
         {
             CAPTURE(capability);
@@ -310,7 +384,7 @@ GPU_TEST_CASE("device-from-handle-vulkan-enabled-features", Vulkan)
 
         // Uses descriptor pools sized for the enabled features only, which validation checks.
         checkComputeTrivial(imported);
-        checkRenderPassClear(imported);
+        checkRenderPassDraw(imported);
     }
 
     SUBCASE("selected")
@@ -383,15 +457,22 @@ GPU_TEST_CASE("device-from-handle-vulkan-enabled-features", Vulkan)
         };
         float16Int8.shaderFloat16 = supported12.shaderFloat16;
         float16Int8.pNext = &timelineSemaphore;
+        // Descriptor indexing features, enabled without enabling VK_EXT_descriptor_indexing.
+        VkPhysicalDeviceDescriptorIndexingFeatures descriptorIndexing = {
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES
+        };
+        descriptorIndexing.runtimeDescriptorArray = supported12.runtimeDescriptorArray;
+        descriptorIndexing.pNext = &float16Int8;
 
-        imported = importer.createAndImport({}, &float16Int8, &errors);
+        imported = importer.createAndImport({}, &descriptorIndexing, &errors);
         REQUIRE(imported);
 
         CHECK(imported->hasFeature(Feature::Half) == bool(supported12.shaderFloat16));
         CHECK_FALSE(imported->hasFeature(Feature::AtomicInt64));
+        CHECK(imported->hasCapability(Capability::SPV_EXT_descriptor_indexing));
 
         checkComputeTrivial(imported);
-        checkRenderPassClear(imported);
+        checkRenderPassDraw(imported);
     }
 
     SUBCASE("missing-timeline-semaphore")

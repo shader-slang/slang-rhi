@@ -4623,7 +4623,8 @@ struct VulkanDeviceExtendedDesc
     /// - `pQueueCreateInfos` contains a queue family that supports both graphics and compute (slang-rhi uses queue 0
     ///   of the first such family).
     /// All other extensions and features are optional: the matching `Feature`s and capabilities are only reported
-    /// if they are enabled.
+    /// if they are enabled. Note that shaders using `SV_VertexID` or `SV_InstanceID` need the `shaderDrawParameters`
+    /// feature.
     /// The structure only needs to stay valid for the duration of `IRHI::createDevice`.
     const void* existingDeviceCreateInfo = nullptr;
     /// Vulkan API version that the imported `VkDevice` can be used with, that is, the lower of the

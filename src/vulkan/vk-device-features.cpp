@@ -207,7 +207,14 @@ static VulkanExtendedFeatures getEnabledFeatures(
         v12.timelineSemaphore |= s->timelineSemaphore;
     }
     // Vulkan 1.2 features that correspond to enabling an extension.
-    if (enabledExtensions.count(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME))
+    // The descriptor indexing structure only exists to enable the features of VK_EXT_descriptor_indexing. On Vulkan
+    // 1.2 and newer (always the case here) it can be used without enabling the extension, so treat its presence like
+    // the extension, as SPV_EXT_descriptor_indexing is core in Vulkan 1.2.
+    if (enabledExtensions.count(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME) ||
+        findInChain<VkPhysicalDeviceDescriptorIndexingFeatures>(
+            chain,
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES
+        ))
         v12.descriptorIndexing = VK_TRUE;
     if (enabledExtensions.count(VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME))
         v12.shaderOutputViewportIndex = v12.shaderOutputLayer = VK_TRUE;
