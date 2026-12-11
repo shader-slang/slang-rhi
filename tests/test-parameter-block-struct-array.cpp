@@ -106,7 +106,8 @@ GPU_TEST_CASE("parameter-block-struct-array", D3D12 | Vulkan | Metal | CPU | CUD
 }
 
 // A 2D array of structs with two buffer bindings per element, and ordinary data before and after the array.
-// TODO: Vulkan reads nothing from the buffers (2D resource arrays); the same struct in a 1D array works.
+// TODO: Vulkan is excluded because Slang drops the descriptor bindings of 2D resource arrays in SPIR-V:
+// https://github.com/shader-slang/slang/issues/15056
 GPU_TEST_CASE("parameter-block-struct-array-nested", D3D12 | Metal | CPU | CUDA)
 {
     if (!device->hasFeature(Feature::ParameterBlock))
