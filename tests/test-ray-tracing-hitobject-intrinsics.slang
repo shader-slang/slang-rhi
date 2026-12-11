@@ -324,6 +324,7 @@ void rayGenShaderQueryHitKindFrontFace()
 }
 
 // TODO: Slang fails with an internal error when an empty struct is passed to ReportHit
+// (https://github.com/shader-slang/slang/issues/15050).
 struct HitKindAttributes { int dummy; };
 
 [shader("raygeneration")]
