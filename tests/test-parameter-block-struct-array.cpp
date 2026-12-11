@@ -24,8 +24,9 @@ ComPtr<IBuffer> createUint4Buffer(IDevice* device, uint32_t value)
 
 // Each array element holds ordinary data (scale, bias) around a buffer binding. The binding and
 // the ordinary data of every element must be written at the element stride of the target layout.
-// WGSL does not support arrays of resource types.
-GPU_TEST_CASE("parameter-block-struct-array", D3D11 | D3D12 | Vulkan | Metal | CPU | CUDA)
+// Excluded: WebGPU (WGSL does not support arrays of resource types) and D3D11 (fxc requires literal indices
+// into resource arrays, which the struct array is legalized to).
+GPU_TEST_CASE("parameter-block-struct-array", D3D12 | Vulkan | Metal | CPU | CUDA)
 {
     if (!device->hasFeature(Feature::ParameterBlock))
         SKIP("no support for parameter blocks");
