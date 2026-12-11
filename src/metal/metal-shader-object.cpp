@@ -450,6 +450,64 @@ Result BindingDataBuilder::bindOrdinaryDataBufferIfNeeded(
     return SLANG_OK;
 }
 
+namespace {
+
+// Metal argument buffers interleave the resources (as 8-byte GPU addresses/IDs) with the ordinary data of
+// each struct. For arrays of such structs the resources of consecutive elements are therefore not 8 bytes
+// apart, but one element stride apart. This walks the argument buffer type layout and records, for every
+// binding range, the byte offset of each (flattened) element in the argument buffer.
+void collectResourceOffsets(
+    slang::TypeLayoutReflection* layout,
+    size_t byteOffset,
+    SlangInt rangeBase,
+    std::vector<std::vector<size_t>>& offsets
+)
+{
+    switch (layout->getKind())
+    {
+    case slang::TypeReflection::Kind::Struct:
+        for (unsigned int i = 0; i < layout->getFieldCount(); i++)
+        {
+            auto field = layout->getFieldByIndex(i);
+            collectResourceOffsets(
+                field->getTypeLayout(),
+                byteOffset + field->getOffset(),
+                rangeBase + layout->getFieldBindingRangeOffset(i),
+                offsets
+            );
+        }
+        break;
+    case slang::TypeReflection::Kind::Array:
+    {
+        size_t count = layout->getElementCount();
+        size_t stride = layout->getElementStride(SLANG_PARAMETER_CATEGORY_UNIFORM);
+        for (size_t i = 0; i < count; i++)
+            collectResourceOffsets(layout->getElementTypeLayout(), byteOffset + i * stride, rangeBase, offsets);
+        break;
+    }
+    default:
+        if (layout->getBindingRangeCount() > 0 && rangeBase >= 0 && size_t(rangeBase) < offsets.size())
+            offsets[rangeBase].push_back(byteOffset);
+        break;
+    }
+}
+
+uint8_t* resourceSlotPtr(
+    const std::vector<std::vector<size_t>>& rangeOffsets,
+    SlangInt bindingRangeIndex,
+    uint32_t i,
+    uint8_t* argumentData,
+    uint8_t* fallbackBase
+)
+{
+    if (bindingRangeIndex >= 0 && size_t(bindingRangeIndex) < rangeOffsets.size() &&
+        i < rangeOffsets[bindingRangeIndex].size())
+        return argumentData + rangeOffsets[bindingRangeIndex][i];
+    return fallbackBase + i * sizeof(uint64_t);
+}
+
+} // namespace
+
 Result BindingDataBuilder::writeArgumentBuffer(
     ShaderObject* shaderObject,
     ShaderObjectLayoutImpl* specializedLayout,
@@ -492,6 +550,9 @@ Result BindingDataBuilder::writeArgumentBuffer(
         (uint8_t*)shaderObject->m_data.data()
     ));
 
+    std::vector<std::vector<size_t>> rangeOffsets(specializedLayout->getBindingRangeCount());
+    collectResourceOffsets(argumentBufferTypeLayout, 0, 0, rangeOffsets);
+
     for (uint32_t bindingRangeIndex = 0; bindingRangeIndex < specializedLayout->getBindingRangeCount();
          ++bindingRangeIndex)
     {
@@ -504,6 +565,10 @@ Result BindingDataBuilder::writeArgumentBuffer(
         SlangInt argumentOffset =
             argumentBufferTypeLayout->getDescriptorSetDescriptorRangeIndexOffset(setIndex, rangeIndex);
         uint8_t* argumentPtr = argumentData + argumentOffset;
+        auto slotPtr = [&](uint32_t i) -> uint8_t*
+        {
+            return resourceSlotPtr(rangeOffsets, bindingRangeIndex, i, argumentData, argumentPtr);
+        };
 
         switch (bindingRangeInfo.bindingType)
         {
@@ -521,7 +586,7 @@ Result BindingDataBuilder::writeArgumentBuffer(
                 if (textureView)
                 {
                     auto resourceId = textureView->m_textureView->gpuResourceID();
-                    memcpy(argumentPtr + i * sizeof(uint64_t), &resourceId, sizeof(resourceId));
+                    memcpy(slotPtr(i), &resourceId, sizeof(resourceId));
                     if (!m_device->m_hasResidencySet)
                     {
                         if (bindingRangeInfo.bindingType == slang::BindingType::MutableTexture)
@@ -544,7 +609,7 @@ Result BindingDataBuilder::writeArgumentBuffer(
                 if (sampler)
                 {
                     auto resourceId = sampler->m_samplerState->gpuResourceID();
-                    memcpy(argumentPtr + i * sizeof(uint64_t), &resourceId, sizeof(resourceId));
+                    memcpy(slotPtr(i), &resourceId, sizeof(resourceId));
                 }
             }
             break;
@@ -560,7 +625,7 @@ Result BindingDataBuilder::writeArgumentBuffer(
                 if (buffer)
                 {
                     DeviceAddress bufferPtr = buffer->getDeviceAddress() + slot.bufferRange.offset;
-                    memcpy(argumentPtr + i * sizeof(uint64_t), &bufferPtr, sizeof(bufferPtr));
+                    memcpy(slotPtr(i), &bufferPtr, sizeof(bufferPtr));
                     if (!m_device->m_hasResidencySet)
                     {
                         if (bindingRangeInfo.bindingType == slang::BindingType::MutableRawBuffer ||
@@ -586,7 +651,7 @@ Result BindingDataBuilder::writeArgumentBuffer(
                 if (accelerationStructure)
                 {
                     auto resourceId = accelerationStructure->m_accelerationStructure->gpuResourceID();
-                    memcpy(argumentPtr + i * sizeof(uint64_t), &resourceId, sizeof(resourceId));
+                    memcpy(slotPtr(i), &resourceId, sizeof(resourceId));
                     if (!m_device->m_hasResidencySet)
                     {
                         SLANG_RETURN_ON_FAIL(
@@ -626,6 +691,10 @@ Result BindingDataBuilder::writeArgumentBuffer(
             SlangInt argumentOffset =
                 argumentBufferTypeLayout->getDescriptorSetDescriptorRangeIndexOffset(setIndex, rangeIndex);
             uint8_t* argumentPtr = argumentData + argumentOffset;
+            auto slotPtr = [&](uint32_t i) -> uint8_t*
+            {
+                return resourceSlotPtr(rangeOffsets, subObjectRange.bindingRangeIndex, i, argumentData, argumentPtr);
+            };
 
             for (uint32_t i = 0; i < count; ++i)
             {
@@ -633,7 +702,7 @@ Result BindingDataBuilder::writeArgumentBuffer(
                 BufferImpl* subArgumentBuffer = nullptr;
                 SLANG_RETURN_ON_FAIL(writeArgumentBuffer(subObject, subObjectLayout, subArgumentBuffer));
                 DeviceAddress bufferPtr = subArgumentBuffer->m_buffer->gpuAddress();
-                memcpy(argumentPtr + i * sizeof(uint64_t), &bufferPtr, sizeof(bufferPtr));
+                memcpy(slotPtr(i), &bufferPtr, sizeof(bufferPtr));
                 if (!m_device->m_hasResidencySet)
                 {
                     SLANG_RETURN_ON_FAIL(addUsedResource(m_bindingData, subArgumentBuffer->m_buffer.get()));
@@ -668,6 +737,26 @@ Result BindingDataBuilder::writeOrdinaryDataIntoArgumentBuffer(
         if (defaultTypeLayout->getCategoryByIndex(0) == slang::ParameterCategory::Uniform)
         {
             memcpy(argumentBuffer, srcData, defaultTypeLayout->getSize());
+        }
+        return SLANG_OK;
+    }
+
+    // Arrays of types that mix ordinary data and resources: the argument buffer layout has a different element
+    // stride than the default layout, so each element has to be copied separately.
+    if (defaultTypeLayout->getKind() == slang::TypeReflection::Kind::Array &&
+        argumentBufferTypeLayout->getKind() == slang::TypeReflection::Kind::Array)
+    {
+        size_t count = defaultTypeLayout->getElementCount();
+        size_t defaultStride = defaultTypeLayout->getElementStride(SLANG_PARAMETER_CATEGORY_UNIFORM);
+        size_t argumentStride = argumentBufferTypeLayout->getElementStride(SLANG_PARAMETER_CATEGORY_UNIFORM);
+        for (size_t i = 0; i < count; i++)
+        {
+            SLANG_RETURN_ON_FAIL(writeOrdinaryDataIntoArgumentBuffer(
+                argumentBufferTypeLayout->getElementTypeLayout(),
+                defaultTypeLayout->getElementTypeLayout(),
+                argumentBuffer + i * argumentStride,
+                srcData + i * defaultStride
+            ));
         }
         return SLANG_OK;
     }
