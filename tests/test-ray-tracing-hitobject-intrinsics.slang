@@ -324,6 +324,7 @@ void rayGenShaderQueryHitKindFrontFace()
 }
 
 // TODO: Slang fails with an internal error when an empty struct is passed to ReportHit
+// (https://github.com/shader-slang/slang/issues/15050).
 struct HitKindAttributes { int dummy; };
 
 [shader("raygeneration")]
@@ -450,9 +451,9 @@ void rayGenShaderMakeMiss()
     resultBuffer[0].invokeWasSuccess = payload.invokeWasSuccess;
 }
 
-// NOTE: We disable this code under D3D12 because it causes compilation to fail, but it's not clear
-// if it is failing due to a bug in the test or a bug in Slang. Revisit this if/when motion blur
-// support is added to the D3D12 backend.
+// HitObject.MakeMotionMiss is not available on the HLSL target (no native DXR or NVAPI support, see
+// https://github.com/shader-slang/slang/issues/9364). Slang rejects the whole module if any entry
+// point in it uses unavailable features, so exclude this entry point on D3D12.
 #if !defined(__D3D12__)
 [shader("raygeneration")]
 void rayGenShaderMakeMotionMiss()
