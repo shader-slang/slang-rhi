@@ -424,16 +424,18 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-hit-kind-custom", ALL)
 }
 
 // CUDA/OptiX is disabled because it only supports getting the ray origin in world space.
-// D3D12 is disabled because NVAPI's NvHitObject has no GetObjectRayOrigin(). The Slang fix for
-// https://github.com/shader-slang/slang/issues/8615 only covers the native DXR 1.3 HitObject (works with
-// -d3d12-disable-nvapi). See https://github.com/shader-slang/slang/issues/7292.
-GPU_TEST_CASE("ray-tracing-hitobject-query-hit-ray-object-origin", ALL & ~CUDA & ~D3D12)
+// D3D12 is only supported with the native DXR 1.3 HitObject (-d3d12-disable-nvapi), because NVAPI's NvHitObject has no
+// GetObjectRayOrigin() (https://github.com/shader-slang/slang/issues/8615,
+// https://github.com/shader-slang/slang/issues/7292).
+GPU_TEST_CASE("ray-tracing-hitobject-query-hit-ray-object-origin", ALL & ~CUDA)
 {
     if (!device->hasFeature(Feature::RayTracing))
         SKIP("ray tracing not supported");
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
+    if (device->getDeviceType() == DeviceType::D3D12 && !isD3D12NativeHitObject())
+        SKIP("NVAPI HitObject has no GetObjectRayOrigin()");
 
     RayTracingSingleTriangleTest test;
     test.init(device);
@@ -454,16 +456,18 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-hit-ray-object-origin", ALL & ~CUDA &
 }
 
 // CUDA/OptiX is disabled because it only supports getting the ray direction in world space.
-// D3D12 is disabled because NVAPI's NvHitObject has no GetObjectRayDirection(). The Slang fix for
-// https://github.com/shader-slang/slang/issues/8615 only covers the native DXR 1.3 HitObject (works with
-// -d3d12-disable-nvapi). See https://github.com/shader-slang/slang/issues/7292.
-GPU_TEST_CASE("ray-tracing-hitobject-query-hit-ray-object-direction", ALL & ~CUDA & ~D3D12)
+// D3D12 is only supported with the native DXR 1.3 HitObject (-d3d12-disable-nvapi), because NVAPI's NvHitObject has no
+// GetObjectRayDirection() (https://github.com/shader-slang/slang/issues/8615,
+// https://github.com/shader-slang/slang/issues/7292).
+GPU_TEST_CASE("ray-tracing-hitobject-query-hit-ray-object-direction", ALL & ~CUDA)
 {
     if (!device->hasFeature(Feature::RayTracing))
         SKIP("ray tracing not supported");
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
+    if (device->getDeviceType() == DeviceType::D3D12 && !isD3D12NativeHitObject())
+        SKIP("NVAPI HitObject has no GetObjectRayDirection()");
 
     RayTracingSingleTriangleTest test;
     test.init(device);

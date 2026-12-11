@@ -48,6 +48,11 @@ inline Options& options()
     return opts;
 }
 
+/// Returns true if D3D12 tests use the native DXR 1.3 HitObject instead of NVAPI's NvHitObject, i.e. if NVAPI is
+/// disabled with -d3d12-disable-nvapi or not available in this build. In that case the D3D12 test shaders are compiled
+/// with SLANG_RHI_TEST_D3D12_NATIVE_HIT_OBJECT defined.
+bool isD3D12NativeHitObject();
+
 inline std::string& exePath()
 {
     static std::string path;

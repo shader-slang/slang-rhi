@@ -381,7 +381,8 @@ void intersectionReportHitWithKind()
 #endif
 }
 
-#if !(defined(__CUDA__) || defined(__D3D12__))
+// NVAPI HitObject has no GetObjectRayOrigin()/GetObjectRayDirection(), only the native D3D12 HitObject.
+#if !defined(__CUDA__) && !(defined(__D3D12__) && !defined(SLANG_RHI_TEST_D3D12_NATIVE_HIT_OBJECT))
 [shader("raygeneration")]
 void rayGenShaderQueryRayObjectOrigin()
 {
@@ -401,7 +402,8 @@ void rayGenShaderQueryRayObjectOrigin()
 }
 #endif
 
-#if !(defined(__CUDA__) || defined(__D3D12__))
+// NVAPI HitObject has no GetObjectRayOrigin()/GetObjectRayDirection(), only the native D3D12 HitObject.
+#if !defined(__CUDA__) && !(defined(__D3D12__) && !defined(SLANG_RHI_TEST_D3D12_NATIVE_HIT_OBJECT))
 [shader("raygeneration")]
 void rayGenShaderQueryRayObjectDirection()
 {
