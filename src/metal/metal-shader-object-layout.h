@@ -128,10 +128,10 @@ public:
     std::vector<SubObjectRangeInfo> m_subObjectRanges;
     std::vector<PointerFieldInfo> m_pointerFields;
 
-    /// Byte offset of binding `index` of binding range `bindingRangeIndex` in the argument buffer.
-    /// Returns false if no offset is known for the binding range, in which case the bindings
-    /// of the range are laid out consecutively in 8-byte slots.
-    bool getArgumentBufferResourceOffset(uint32_t bindingRangeIndex, uint32_t index, uint32_t& outOffset);
+    /// Byte offsets in the argument buffer of the bindings of binding range `bindingRangeIndex`, one per binding
+    /// (`m_bindingRanges[bindingRangeIndex].count` entries). Returns nullptr if no offsets are known for the
+    /// binding range, in which case its bindings are laid out consecutively in 8-byte slots.
+    const uint32_t* getArgumentBufferResourceOffsets(uint32_t bindingRangeIndex);
 
 private:
     /// Computes the parameter block type layout and the argument buffer resource offsets (once, thread-safe).

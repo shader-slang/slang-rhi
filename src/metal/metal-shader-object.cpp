@@ -452,21 +452,12 @@ Result BindingDataBuilder::bindOrdinaryDataBufferIfNeeded(
 
 namespace {
 
-// Returns the argument buffer address of binding `i` of a binding range. Uses the offset recorded in the layout
-// if there is one (resources of arrays of structs are interleaved with ordinary data), otherwise the bindings of
+// Returns the argument buffer address of binding `i` of a binding range. Uses the offsets recorded in the layout
+// if there are any (resources of arrays of structs are interleaved with ordinary data), otherwise the bindings of
 // the range are consecutive 8-byte slots starting at `rangeBase`.
-uint8_t* getArgumentSlotPtr(
-    ShaderObjectLayoutImpl* layout,
-    uint32_t bindingRangeIndex,
-    uint32_t i,
-    uint8_t* argumentData,
-    uint8_t* rangeBase
-)
+inline uint8_t* getArgumentSlotPtr(const uint32_t* offsets, uint32_t i, uint8_t* argumentData, uint8_t* rangeBase)
 {
-    uint32_t offset;
-    if (layout->getArgumentBufferResourceOffset(bindingRangeIndex, i, offset))
-        return argumentData + offset;
-    return rangeBase + i * sizeof(uint64_t);
+    return offsets ? argumentData + offsets[i] : rangeBase + i * sizeof(uint64_t);
 }
 
 } // namespace
@@ -505,13 +496,17 @@ Result BindingDataBuilder::writeArgumentBuffer(
     uint8_t* argumentData = (uint8_t*)argumentBufferImpl->m_buffer->contents();
 
     // Write all ordinary data early to prevent overwriting gpu-addresses
-    // we write below.
-    SLANG_RETURN_ON_FAIL(writeOrdinaryDataIntoArgumentBuffer(
-        argumentBufferTypeLayout,
-        shaderObject->getElementTypeLayout(),
-        (uint8_t*)argumentData,
-        (uint8_t*)shaderObject->m_data.data()
-    ));
+    // we write below. If the shader object already uses the argument buffer layout
+    // (objects created as parameter blocks), the memcpy above has copied everything.
+    if (shaderObject->getElementTypeLayout() != argumentBufferTypeLayout)
+    {
+        SLANG_RETURN_ON_FAIL(writeOrdinaryDataIntoArgumentBuffer(
+            argumentBufferTypeLayout,
+            shaderObject->getElementTypeLayout(),
+            (uint8_t*)argumentData,
+            (uint8_t*)shaderObject->m_data.data()
+        ));
+    }
 
     for (uint32_t bindingRangeIndex = 0; bindingRangeIndex < specializedLayout->getBindingRangeCount();
          ++bindingRangeIndex)
@@ -525,9 +520,10 @@ Result BindingDataBuilder::writeArgumentBuffer(
         SlangInt argumentOffset =
             argumentBufferTypeLayout->getDescriptorSetDescriptorRangeIndexOffset(setIndex, rangeIndex);
         uint8_t* argumentPtr = argumentData + argumentOffset;
+        const uint32_t* offsets = specializedLayout->getArgumentBufferResourceOffsets(bindingRangeIndex);
         auto slotPtr = [&](uint32_t i) -> uint8_t*
         {
-            return getArgumentSlotPtr(specializedLayout, bindingRangeIndex, i, argumentData, argumentPtr);
+            return getArgumentSlotPtr(offsets, i, argumentData, argumentPtr);
         };
 
         switch (bindingRangeInfo.bindingType)
@@ -651,15 +647,11 @@ Result BindingDataBuilder::writeArgumentBuffer(
             SlangInt argumentOffset =
                 argumentBufferTypeLayout->getDescriptorSetDescriptorRangeIndexOffset(setIndex, rangeIndex);
             uint8_t* argumentPtr = argumentData + argumentOffset;
+            const uint32_t* offsets =
+                specializedLayout->getArgumentBufferResourceOffsets(subObjectRange.bindingRangeIndex);
             auto slotPtr = [&](uint32_t i) -> uint8_t*
             {
-                return getArgumentSlotPtr(
-                    specializedLayout,
-                    subObjectRange.bindingRangeIndex,
-                    i,
-                    argumentData,
-                    argumentPtr
-                );
+                return getArgumentSlotPtr(offsets, i, argumentData, argumentPtr);
             };
 
             for (uint32_t i = 0; i < count; ++i)

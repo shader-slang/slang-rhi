@@ -264,6 +264,10 @@ static void collectArgumentBufferResourceOffsets(
     std::vector<std::vector<uint32_t>>& outOffsets
 )
 {
+    // Skip types without resources, e.g. large arrays of ordinary data.
+    if (typeLayout->getBindingRangeCount() == 0)
+        return;
+
     switch (typeLayout->getKind())
     {
     case slang::TypeReflection::Kind::Struct:
@@ -350,21 +354,14 @@ slang::TypeLayoutReflection* ShaderObjectLayoutImpl::getParameterBlockTypeLayout
     return m_parameterBlockTypeLayout;
 }
 
-bool ShaderObjectLayoutImpl::getArgumentBufferResourceOffset(
-    uint32_t bindingRangeIndex,
-    uint32_t index,
-    uint32_t& outOffset
-)
+const uint32_t* ShaderObjectLayoutImpl::getArgumentBufferResourceOffsets(uint32_t bindingRangeIndex)
 {
     ensureArgumentBufferLayout();
     if (bindingRangeIndex >= m_bindingRanges.size())
-        return false;
+        return nullptr;
     uint32_t start = m_argumentBufferResourceOffsetStart[bindingRangeIndex];
     uint32_t end = m_argumentBufferResourceOffsetStart[bindingRangeIndex + 1];
-    if (index >= end - start)
-        return false;
-    outOffset = m_argumentBufferResourceOffsets[start + index];
-    return true;
+    return start != end ? m_argumentBufferResourceOffsets.data() + start : nullptr;
 }
 
 Result ShaderObjectLayoutImpl::createForElementType(
