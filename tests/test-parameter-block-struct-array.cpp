@@ -53,13 +53,15 @@ ComPtr<IComputePipeline> createPipeline(IDevice* device, const char* moduleName,
     return pipeline;
 }
 
-void dispatch(IDevice* device, IComputePipeline* pipeline, IShaderObject* rootObject)
+// Dispatches one workgroup of a single thread per array element. The shaders index the resource arrays with the
+// group ID, so the index is uniform within each workgroup and no NonUniformResourceIndex is needed.
+void dispatch(IDevice* device, IComputePipeline* pipeline, IShaderObject* rootObject, uint32_t elementCount)
 {
     auto queue = device->getQueue(QueueType::Graphics);
     auto commandEncoder = queue->createCommandEncoder();
     auto passEncoder = commandEncoder->beginComputePass();
     passEncoder->bindPipeline(pipeline, rootObject);
-    passEncoder->dispatchCompute(1, 1, 1);
+    passEncoder->dispatchCompute(elementCount, 1, 1);
     passEncoder->end();
     queue->submit(commandEncoder->finish());
     queue->waitOnHost();
@@ -97,7 +99,7 @@ GPU_TEST_CASE("parameter-block-struct-array", D3D12 | Vulkan | Metal | CPU | CUD
         elem["bias"].setData(1000 * i);
     }
 
-    dispatch(device, pipeline, rootObject);
+    dispatch(device, pipeline, rootObject, 4);
 
     // value[i] * scale[i] + bias[i] with value = 10*(i+1), scale = i+2, bias = 1000*i
     compareComputeResult(device, resultBuffer, makeArray<uint32_t>(20u, 1060u, 2120u, 3200u));
@@ -145,7 +147,7 @@ GPU_TEST_CASE("parameter-block-struct-array-nested", D3D12 | Metal | CPU | CUDA)
         }
     }
 
-    dispatch(device, pipeline, rootObject);
+    dispatch(device, pipeline, rootObject, 6);
 
     // buf0[k] * a[k] + buf1[k] * b[k] + c[k] + header + footer
     // with buf0 = 10*(k+1), a = k+1, buf1 = 100*(k+1), b = 2, c = 1000*k, header = 7, footer = 50000
@@ -179,7 +181,7 @@ GPU_TEST_CASE("parameter-block-struct-array-cb", Metal)
         elem["bias"].setData(1000 * i);
     }
 
-    dispatch(device, pipeline, rootObject);
+    dispatch(device, pipeline, rootObject, 4);
 
     // inner.value[i] * scale[i] + bias[i] with inner.value = 10*(i+1), scale = i+2, bias = 1000*i
     compareComputeResult(device, resultBuffer, makeArray<uint32_t>(20u, 1060u, 2120u, 3200u));
@@ -240,7 +242,7 @@ GPU_TEST_CASE("parameter-block-struct-array-texture", D3D12 | Vulkan | Metal)
         elem["bias"].setData(100.f * i);
     }
 
-    dispatch(device, pipeline, rootObject);
+    dispatch(device, pipeline, rootObject, 4);
 
     // (load + sample) * scale[i] + bias[i] with texel = i+1, scale = i+2, bias = 100*i
     compareComputeResult(device, resultBuffer, makeArray<float>(4.f, 112.f, 224.f, 340.f));

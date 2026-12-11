@@ -23,9 +23,9 @@ ParameterBlock<Block> block;
 RWStructuredBuffer<uint> resultBuffer;
 
 [shader("compute")]
-[numthreads(4, 1, 1)]
-void computeMain(uint3 tid : SV_DispatchThreadID)
+[numthreads(1, 1, 1)]
+void computeMain(uint3 gid : SV_GroupID)
 {
-    Elem e = block.elems[tid.x];
-    resultBuffer[tid.x] = e.inner.value * e.scale + e.bias;
+    Elem e = block.elems[gid.x];
+    resultBuffer[gid.x] = e.inner.value * e.scale + e.bias;
 }
