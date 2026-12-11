@@ -730,13 +730,7 @@ ComPtr<IDevice> createTestingDevice(
         compilerOptions.push_back(dxcSearchPath);
     }
 
-    // Set SLANG_RHI_TEST_D3D12_NATIVE_HIT_OBJECT if NVAPI is disabled explicitly or unavailable in this build.
-#if SLANG_RHI_ENABLE_NVAPI
-    const bool useNativeD3D12HitObject = options().d3d12DisableNVAPI;
-#else
-    const bool useNativeD3D12HitObject = true;
-#endif
-    if (deviceType == DeviceType::D3D12 && useNativeD3D12HitObject)
+    if (deviceType == DeviceType::D3D12 && isD3D12NativeHitObject())
     {
         preprocessorMacros.push_back({"SLANG_RHI_TEST_D3D12_NATIVE_HIT_OBJECT", "1"});
     }
@@ -1011,6 +1005,15 @@ DeviceAvailabilityResult checkDeviceTypeAvailable(DeviceType deviceType)
     sDeviceTypeAvailable[deviceType] = true;
 
     return result;
+}
+
+bool isD3D12NativeHitObject()
+{
+#if SLANG_RHI_ENABLE_NVAPI
+    return options().d3d12DisableNVAPI;
+#else
+    return true;
+#endif
 }
 
 bool isDeviceTypeAvailable(DeviceType deviceType)

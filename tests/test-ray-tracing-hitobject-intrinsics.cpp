@@ -434,7 +434,7 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-hit-ray-object-origin", ALL & ~CUDA)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    if (device->getDeviceType() == DeviceType::D3D12 && device->hasCapability(Capability::hlsl_nvapi))
+    if (device->getDeviceType() == DeviceType::D3D12 && !isD3D12NativeHitObject())
         SKIP("NVAPI HitObject has no GetObjectRayOrigin()");
 
     RayTracingSingleTriangleTest test;
@@ -466,7 +466,7 @@ GPU_TEST_CASE("ray-tracing-hitobject-query-hit-ray-object-direction", ALL & ~CUD
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    if (device->getDeviceType() == DeviceType::D3D12 && device->hasCapability(Capability::hlsl_nvapi))
+    if (device->getDeviceType() == DeviceType::D3D12 && !isD3D12NativeHitObject())
         SKIP("NVAPI HitObject has no GetObjectRayDirection()");
 
     RayTracingSingleTriangleTest test;
