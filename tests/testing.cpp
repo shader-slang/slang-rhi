@@ -717,18 +717,6 @@ ComPtr<IDevice> createTestingDevice(
         compilerOptions.push_back(nvapiSearchPath);
     }
 #endif
-    // Slang emits `#include "dx/linalg.h"` for Shader Model 6.10 cooperative vectors and matrices, which DXC does not
-    // resolve to its built-in copy of the header, so add a copy of the header to DXC's include path.
-    // TODO: Remove once https://github.com/shader-slang/slang/issues/14894 is fixed.
-    if (deviceType == DeviceType::D3D12 && SLANG_RHI_DXC_INCLUDE_DIR[0] != '\0')
-    {
-        slang::CompilerOptionEntry dxcSearchPath = {};
-        dxcSearchPath.name = slang::CompilerOptionName::DownstreamArgs;
-        dxcSearchPath.value.kind = slang::CompilerOptionValueKind::String;
-        dxcSearchPath.value.stringValue0 = "dxc";
-        dxcSearchPath.value.stringValue1 = "-I" SLANG_RHI_DXC_INCLUDE_DIR;
-        compilerOptions.push_back(dxcSearchPath);
-    }
 
     if (deviceType == DeviceType::D3D12 && isD3D12NativeHitObject())
     {
@@ -914,16 +902,9 @@ DeviceAvailabilityResult checkDeviceTypeAvailable(DeviceType deviceType)
     }
 #endif
 #if SLANG_RHI_ENABLE_OPTIX
-    // Configure the OptiX headers like test devices do: with OptiX cooperative vector support, Slang needs them to
-    // compile any CUDA shader, including the one below.
-    // TODO: Remove once https://github.com/shader-slang/slang/issues/14896 is fixed.
-    std::string optixHeaderRoot;
     if (deviceType == DeviceType::CUDA)
     {
         desc.requiredOptixVersion = options().optixVersion;
-        optixHeaderRoot = findOptixDeviceHeaderRoot();
-        if (!optixHeaderRoot.empty())
-            desc.optixDeviceHeaderRoot = optixHeaderRoot.c_str();
     }
 #endif
 
