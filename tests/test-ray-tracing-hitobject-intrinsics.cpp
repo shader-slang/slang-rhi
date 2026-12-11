@@ -621,9 +621,10 @@ GPU_TEST_CASE("ray-tracing-hitobject-trace-motion-ray", ALL)
 
 GPU_TEST_CASE("ray-tracing-hitobject-query-ray-desc", ALL)
 {
+    // Slang implements HitObject.GetRayDesc on D3D12 only through NVAPI, not the native DXR 1.3 HitObject.
     if (device->getDeviceType() == DeviceType::D3D12 && device->hasFeature(Feature::SM_6_9) &&
         !device->hasCapability(Capability::hlsl_nvapi))
-        SKIP("Skipping due to slang bug");
+        SKIP("HitObject.GetRayDesc requires NVAPI on D3D12");
 
     if (!device->hasFeature(Feature::RayTracing))
         SKIP("ray tracing not supported");
