@@ -1,4 +1,5 @@
 #include "vk-device.h"
+#include "vk-device-features.h"
 #include "vk-resource-heap.h"
 #include "vk-backend.h"
 #include "vk-command.h"
@@ -27,16 +28,12 @@
 #include "core/platform.h"
 
 #include <algorithm>
+#include <cstring>
 #include <set>
 #include <string>
 #include <vector>
 
 namespace rhi::vk {
-
-static constexpr VkSubgroupFeatureFlags kWaveOpsSubgroupFeatureMask =
-    VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT |
-    VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT |
-    VK_SUBGROUP_FEATURE_CLUSTERED_BIT | VK_SUBGROUP_FEATURE_QUAD_BIT | VK_SUBGROUP_FEATURE_PARTITIONED_BIT_NV;
 
 static Result queryCalibratedTimestampSupport(
     VulkanApi& api,
@@ -187,11 +184,13 @@ DeviceImpl::~DeviceImpl()
         if (!m_existingDeviceHandles.handles[2])
             m_api.vkDestroyDevice(m_device, nullptr);
         m_device = VK_NULL_HANDLE;
-        if (m_debugReportCallback != VK_NULL_HANDLE)
-            m_api.vkDestroyDebugUtilsMessengerEXT(m_api.m_instance, m_debugReportCallback, nullptr);
-        if (m_api.m_instance != VK_NULL_HANDLE && !m_existingDeviceHandles.handles[0])
-            m_api.vkDestroyInstance(m_api.m_instance, nullptr);
     }
+    // Also clean up when initialization failed before the device was created. In particular, the debug messenger
+    // must not outlive this object when the instance is shared with the application.
+    if (m_debugReportCallback != VK_NULL_HANDLE)
+        m_api.vkDestroyDebugUtilsMessengerEXT(m_api.m_instance, m_debugReportCallback, nullptr);
+    if (m_api.m_instance != VK_NULL_HANDLE && !m_existingDeviceHandles.handles[0])
+        m_api.vkDestroyInstance(m_api.m_instance, nullptr);
 }
 
 void DeviceImpl::deferDelete(Resource* resource)
@@ -321,16 +320,6 @@ Result DeviceImpl::getNativeDeviceHandles(DeviceNativeHandles* outHandles)
     outHandles->handles[2].type = NativeHandleType::VkDevice;
     outHandles->handles[2].value = (uint64_t)m_api.m_device;
     return SLANG_OK;
-}
-
-template<typename T>
-static bool _hasAnySetBits(const T& val, size_t offset)
-{
-    const uint8_t* ptr = reinterpret_cast<const uint8_t*>(&val);
-    for (size_t i = offset; i < sizeof(val); i++)
-        if (ptr[i])
-            return true;
-    return false;
 }
 
 Result DeviceImpl::initVulkanInstance(
@@ -483,7 +472,9 @@ Result DeviceImpl::initVulkanInstance(
             );
             return SLANG_E_NOT_AVAILABLE;
         }
-        if (result != VK_SUCCESS)
+        if (result == VK_SUCCESS)
+            m_api.m_instanceApiVersion = applicationInfo.apiVersion;
+        else
             instance = VK_NULL_HANDLE;
     }
     else
@@ -523,20 +514,8 @@ Result DeviceImpl::initVulkanInstance(
     return SLANG_OK;
 }
 
-Result DeviceImpl::initVulkanDevice(
-    const DeviceDesc& desc,
-    const VulkanDeviceExtendedDesc* extendedDesc,
-    BackendImpl* backend,
-    std::vector<Feature>& availableFeatures,
-    std::vector<Capability>& availableCapabilities
-)
+Result DeviceImpl::initPhysicalDevice(const DeviceDesc& desc, BackendImpl* backend)
 {
-    SLANG_RHI_ASSERT(m_api.m_instance != VK_NULL_HANDLE);
-
-    availableFeatures.clear();
-    availableCapabilities.clear();
-
-    // Initialize Vulkan physical device.
     VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
     if (!desc.existingDeviceHandles.handles[1])
     {
@@ -591,934 +570,147 @@ Result DeviceImpl::initVulkanDevice(
     {
         return SLANG_FAIL;
     }
-    SLANG_RETURN_ON_FAIL(m_api.initPhysicalDevice(physicalDevice));
+    return m_api.initPhysicalDevice(physicalDevice);
+}
 
-    // Query the available extensions
-    uint32_t extensionCount = 0;
-    m_api.vkEnumerateDeviceExtensionProperties(m_api.m_physicalDevice, NULL, &extensionCount, NULL);
-    std::vector<VkExtensionProperties> extensions;
-    extensions.resize(extensionCount);
-    m_api.vkEnumerateDeviceExtensionProperties(m_api.m_physicalDevice, NULL, &extensionCount, extensions.data());
-    std::set<std::string> extensionNames;
-    for (const auto& e : extensions)
-        extensionNames.emplace(e.extensionName);
+Result DeviceImpl::initVulkanDevice(
+    const DeviceDesc& desc,
+    const VulkanDeviceExtendedDesc* extendedDesc,
+    BackendImpl* backend,
+    std::vector<Feature>& availableFeatures,
+    std::vector<Capability>& availableCapabilities
+)
+{
+    SLANG_RHI_ASSERT(m_api.m_instance != VK_NULL_HANDLE);
 
-    std::vector<const char*> deviceExtensions;
-    deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-    availableCapabilities.push_back(Capability::SPV_KHR_non_semantic_info);
-    availableCapabilities.push_back(Capability::spvNonSemanticInfoKHR);
+    availableFeatures.clear();
+    availableCapabilities.clear();
 
-    VkDeviceCreateInfo deviceCreateInfo = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-    deviceCreateInfo.queueCreateInfoCount = 1;
-    deviceCreateInfo.pEnabledFeatures = &m_api.m_deviceFeatures;
+    SLANG_RETURN_ON_FAIL(initPhysicalDevice(desc, backend));
 
-    // Keep the enabled feature structure alive until vkCreateDevice consumes its pNext chain.
-    VkPhysicalDevicePortabilitySubsetFeaturesKHR portabilitySubsetFeatures = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR
-    };
-    if (extensionNames.count(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME))
+    const bool importingDevice = bool(desc.existingDeviceHandles.handles[2]);
+
+    // Get the API version the device is used with: the lower of the version the physical device supports and the
+    // version the instance was created with. The latter is only known if slang-rhi created the instance. For an
+    // imported instance, assume the minimum version, as slang-rhi doesn't use newer core functionality anyway.
+    const auto majorMinor = [](uint32_t version)
     {
-        deviceExtensions.push_back(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
-        // Physical support does not establish which features an imported device enabled.
-        m_supportsImageView2DOn3DImage = false;
-        if (!desc.existingDeviceHandles.handles[2] && m_api.vkGetPhysicalDeviceFeatures2)
-        {
-            VkPhysicalDevicePortabilitySubsetFeaturesKHR supported = {
-                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR
-            };
-            VkPhysicalDeviceFeatures2 deviceFeatures2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-            deviceFeatures2.pNext = &supported;
-            m_api.vkGetPhysicalDeviceFeatures2(m_api.m_physicalDevice, &deviceFeatures2);
-            portabilitySubsetFeatures.imageView2DOn3DImage = supported.imageView2DOn3DImage;
-            portabilitySubsetFeatures.pNext = const_cast<void*>(deviceCreateInfo.pNext);
-            deviceCreateInfo.pNext = &portabilitySubsetFeatures;
-            m_supportsImageView2DOn3DImage = portabilitySubsetFeatures.imageView2DOn3DImage;
-        }
-    }
-
-    VkPhysicalDeviceProperties basicProps = {};
-    m_api.vkGetPhysicalDeviceProperties(m_api.m_physicalDevice, &basicProps);
-
-    // Get the API version
-    const uint32_t majorVersion = VK_VERSION_MAJOR(basicProps.apiVersion);
-    const uint32_t minorVersion = VK_VERSION_MINOR(basicProps.apiVersion);
-    if (VK_MAKE_VERSION(majorVersion, minorVersion, 0) < kMinVulkanApiVersion)
+        return VK_MAKE_VERSION(VK_VERSION_MAJOR(version), VK_VERSION_MINOR(version), 0);
+    };
+    uint32_t apiVersion = majorMinor(m_api.m_deviceProperties.apiVersion);
+    if (apiVersion < kMinVulkanApiVersion)
     {
         printError(
             "Vulkan device '%s' supports Vulkan %u.%u, but Vulkan %u.%u or newer is required.\n",
-            basicProps.deviceName,
-            majorVersion,
-            minorVersion,
+            m_api.m_deviceProperties.deviceName,
+            VK_VERSION_MAJOR(apiVersion),
+            VK_VERSION_MINOR(apiVersion),
             VK_VERSION_MAJOR(kMinVulkanApiVersion),
             VK_VERSION_MINOR(kMinVulkanApiVersion)
         );
         return SLANG_E_NOT_AVAILABLE;
     }
+    const uint32_t instanceApiVersion =
+        m_api.m_instanceApiVersion != 0 ? majorMinor(m_api.m_instanceApiVersion) : kMinVulkanApiVersion;
+    apiVersion = std::min(apiVersion, instanceApiVersion);
 
-    auto& extendedFeatures = m_api.m_extendedFeatures;
+    // Query what the physical device supports.
+    VulkanFeatureSet available;
+    VulkanDeviceProperties deviceProperties;
+    querySupportedFeatures(m_api, apiVersion, available, deviceProperties);
 
-#define EXTEND_DESC_CHAIN(head_, desc_)                                                                                \
-    {                                                                                                                  \
-        desc_.pNext = head_.pNext;                                                                                     \
-        head_.pNext = &desc_;                                                                                          \
-    }
-
+    // When importing a device, Vulkan cannot tell which extensions and features were enabled on it, so the
+    // application must describe them. Only those are used (and reported).
+    int importedQueueFamilyIndex = -1;
+    if (importingDevice)
     {
-        // Get device features
-        VkPhysicalDeviceFeatures2 deviceFeatures2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.rayTracingPipelineFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.rayQueryFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.rayTracingPositionFetchFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.rayTracingMotionBlurFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.rayTracingInvocationReorderFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.accelerationStructureFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.opacityMicromapFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.computeShaderDerivativesFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.robustness2Features);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.clockFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.atomicFloatFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.atomicFloat2Features);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.imageInt64AtomicFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.meshShaderFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.fragmentShadingRateFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.rayTracingValidationFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.customBorderColorFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.dynamicRenderingLocalReadFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.formats4444Features);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.shaderMaximalReconvergenceFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.shaderQuadControlFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.cooperativeVectorFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.rayTracingLinearSweptSpheresFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.clusterAccelerationStructureFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.cooperativeMatrix1Features);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.shaderFloat8Features);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.mutableDescriptorTypeFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.pipelineBinaryFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.shaderSubgroupRotateFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.shaderReplicatedCompositesFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.fragmentShaderBarycentricFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.vertexAttributeRobustnessFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.fragmentShaderInterlockFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.shaderSubgroupPartitionedFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.shaderBfloat16Features);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.cooperativeMatrix2Features);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.shaderAbortFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.faultFeatures);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.shaderConstantDataFeatures);
-
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.vulkan11Features);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.vulkan12Features);
-        EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.vulkan13Features);
-
-        if (VK_MAKE_VERSION(majorVersion, minorVersion, 0) >= VK_API_VERSION_1_4)
+        const VkDeviceCreateInfo* existingCreateInfo =
+            extendedDesc ? static_cast<const VkDeviceCreateInfo*>(extendedDesc->existingDeviceCreateInfo) : nullptr;
+        if (!existingCreateInfo)
         {
-            EXTEND_DESC_CHAIN(deviceFeatures2, extendedFeatures.vulkan14Features);
+            printError(
+                "Importing a VkDevice requires VulkanDeviceExtendedDesc::existingDeviceCreateInfo to describe the "
+                "extensions and features it was created with.\n"
+            );
+            return SLANG_E_INVALID_ARG;
+        }
+        if (existingCreateInfo->sType != VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO)
+        {
+            printError("VulkanDeviceExtendedDesc::existingDeviceCreateInfo must point to a VkDeviceCreateInfo.\n");
+            return SLANG_E_INVALID_ARG;
         }
 
-        m_api.vkGetPhysicalDeviceFeatures2(m_api.m_physicalDevice, &deviceFeatures2);
+        restrictToEnabledFeatures(available, *existingCreateInfo);
 
-        if (deviceFeatures2.features.shaderResourceMinLod)
+        // Features slang-rhi uses unconditionally.
+        const struct
         {
-            availableFeatures.push_back(Feature::ShaderResourceMinLod);
-            availableCapabilities.push_back(Capability::spvMinLod);
-        }
-        if (deviceFeatures2.features.shaderFloat64)
-        {
-            availableFeatures.push_back(Feature::Double);
-        }
-        if (deviceFeatures2.features.shaderInt64)
-        {
-            availableFeatures.push_back(Feature::Int64);
-        }
-        if (deviceFeatures2.features.shaderInt16)
-        {
-            availableFeatures.push_back(Feature::Int16);
-        }
-        // If we have float16 features then enable
-        if (extendedFeatures.vulkan12Features.shaderFloat16)
-        {
-            availableFeatures.push_back(Feature::Half);
-        }
-
-        const auto addFeatureExtension = [&](const bool feature, auto& featureStruct, const char* extension = nullptr)
-        {
-            if (!feature)
-                return false;
-            if (extension)
-            {
-                if (!extensionNames.count(extension))
-                    return false;
-                deviceExtensions.push_back(extension);
-            }
-            featureStruct.pNext = (void*)deviceCreateInfo.pNext;
-            deviceCreateInfo.pNext = &featureStruct;
-            return true;
+            VkBool32 enabled;
+            const char* name;
+        } requiredFeatures[] = {
+            {available.extendedFeatures.vulkan12Features.timelineSemaphore, "timelineSemaphore"},
+            {available.extendedFeatures.vulkan13Features.dynamicRendering, "dynamicRendering"},
         };
-
-        // SIMPLE_EXTENSION_FEATURE(struct, feature member name, extension, code)
-        // will check for the presence of the boolean feature member in struct and the availability of the extensions.
-        // If they are both present then the extension is added, the struct linked into the deviceCreateInfo chain
-        // and the code block is executed.
-#define SIMPLE_EXTENSION_FEATURE(s, m, e, code)                                                                        \
-    {                                                                                                                  \
-        if (addFeatureExtension(s.m, s, e))                                                                            \
-        {                                                                                                              \
-            code                                                                                                       \
-        }                                                                                                              \
-    }
-
-        // VK_KHR_shader_abort lets a shader call abort() (lowered by Slang to OpAbortKHR). Executing
-        // it ceases the invocation and loses the device; the abort message is then retrievable only
-        // via VK_KHR_device_fault (vkGetDeviceFaultDebugInfoKHR + VkDeviceFaultShaderAbortMessageInfoKHR).
-        // VK_KHR_shader_abort hard-depends on both VK_KHR_device_fault and VK_KHR_shader_constant_data,
-        // so the three must be enabled together. Feature::ShaderAbort is reported only when the whole
-        // round-trip (abort + fault-message retrieval) is available, since that is what the dependent
-        // runtime test (shader-slang/slang#11790) needs.
-        if (extensionNames.count(VK_KHR_SHADER_ABORT_EXTENSION_NAME) &&
-            extensionNames.count(VK_KHR_DEVICE_FAULT_EXTENSION_NAME) &&
-            extensionNames.count(VK_KHR_SHADER_CONSTANT_DATA_EXTENSION_NAME) &&
-            extendedFeatures.shaderAbortFeatures.shaderAbort && extendedFeatures.faultFeatures.deviceFault &&
-            extendedFeatures.shaderConstantDataFeatures.shaderConstantData)
+        for (const auto& feature : requiredFeatures)
         {
-            // Enable all three extensions/features together (shader_abort hard-depends on the other
-            // two), chaining each queried feature struct into the device-create chain. The gate above
-            // has already verified each feature bit, so every call here succeeds.
-            addFeatureExtension(
-                extendedFeatures.shaderConstantDataFeatures.shaderConstantData,
-                extendedFeatures.shaderConstantDataFeatures,
-                VK_KHR_SHADER_CONSTANT_DATA_EXTENSION_NAME
-            );
-            addFeatureExtension(
-                extendedFeatures.faultFeatures.deviceFault,
-                extendedFeatures.faultFeatures,
-                VK_KHR_DEVICE_FAULT_EXTENSION_NAME
-            );
-            addFeatureExtension(
-                extendedFeatures.shaderAbortFeatures.shaderAbort,
-                extendedFeatures.shaderAbortFeatures,
-                VK_KHR_SHADER_ABORT_EXTENSION_NAME
-            );
-            availableFeatures.push_back(Feature::ShaderAbort);
-            availableCapabilities.push_back(Capability::SPV_KHR_abort);
-            availableCapabilities.push_back(Capability::spvAbort);
-        }
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.dynamicRenderingLocalReadFeatures,
-            dynamicRenderingLocalRead,
-            VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME,
-            {/* "dynamic-rendering" */}
-        );
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.formats4444Features,
-            formatA4R4G4B4,
-            VK_EXT_4444_FORMATS_EXTENSION_NAME,
-            {/* "b4g4r4a4-format" */}
-        );
-
-        // Enable each atomic extension when any of its features is supported. In particular, float32
-        // min/max does not depend on float16 atomics. Report shader capabilities for buffer operations;
-        // shared and image atomics still require their own storage-class-specific feature checks.
-        const auto reportAtomicCapability = [&](bool supported, Capability extension, Capability capability)
-        {
-            if (supported)
+            if (!feature.enabled)
             {
-                availableCapabilities.push_back(extension);
-                availableCapabilities.push_back(capability);
-            }
-        };
-        const auto& atomicFloat = extendedFeatures.atomicFloatFeatures;
-        const bool atomicFloatEnabled = addFeatureExtension(
-            _hasAnySetBits(
-                atomicFloat,
-                offsetof(VkPhysicalDeviceShaderAtomicFloatFeaturesEXT, shaderBufferFloat32Atomics)
-            ),
-            extendedFeatures.atomicFloatFeatures,
-            VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME
-        );
-        if (atomicFloatEnabled)
-        {
-            if (atomicFloat.shaderBufferFloat32Atomics)
-                availableFeatures.push_back(Feature::AtomicFloat);
-            reportAtomicCapability(
-                atomicFloat.shaderBufferFloat32AtomicAdd,
-                Capability::SPV_EXT_shader_atomic_float_add,
-                Capability::spvAtomicFloat32AddEXT
-            );
-            reportAtomicCapability(
-                atomicFloat.shaderBufferFloat64AtomicAdd,
-                Capability::SPV_EXT_shader_atomic_float_add,
-                Capability::spvAtomicFloat64AddEXT
-            );
-        }
-
-        const auto& atomicFloat2 = extendedFeatures.atomicFloat2Features;
-        if (addFeatureExtension(
-                extensionNames.count(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME) &&
-                    _hasAnySetBits(
-                        atomicFloat2,
-                        offsetof(VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT, shaderBufferFloat16Atomics)
-                    ),
-                extendedFeatures.atomicFloat2Features,
-                VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME
-            ))
-        {
-            // VK_EXT_shader_atomic_float2 depends on VK_EXT_shader_atomic_float even if none of
-            // the latter's optional feature bits is supported.
-            if (!atomicFloatEnabled)
-                deviceExtensions.push_back(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
-            if (atomicFloat2.shaderBufferFloat16Atomics)
-                availableFeatures.push_back(Feature::AtomicFloat);
-            reportAtomicCapability(
-                atomicFloat2.shaderBufferFloat16AtomicAdd,
-                Capability::SPV_EXT_shader_atomic_float16_add,
-                Capability::spvAtomicFloat16AddEXT
-            );
-            reportAtomicCapability(
-                atomicFloat2.shaderBufferFloat16AtomicMinMax,
-                Capability::SPV_EXT_shader_atomic_float_min_max,
-                Capability::spvAtomicFloat16MinMaxEXT
-            );
-            reportAtomicCapability(
-                atomicFloat2.shaderBufferFloat32AtomicMinMax,
-                Capability::SPV_EXT_shader_atomic_float_min_max,
-                Capability::spvAtomicFloat32MinMaxEXT
-            );
-            reportAtomicCapability(
-                atomicFloat2.shaderBufferFloat64AtomicMinMax,
-                Capability::SPV_EXT_shader_atomic_float_min_max,
-                Capability::spvAtomicFloat64MinMaxEXT
-            );
-        }
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.imageInt64AtomicFeatures,
-            shaderImageInt64Atomics,
-            VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME,
-            {/* "image-atomic-int64" */}
-        );
-
-        // Multiple viewports use the core (Vulkan 1.3) dynamic viewport/scissor state with count.
-        // Physical support does not establish which features an imported device enabled, so only report
-        // this for devices created by slang-rhi.
-        if (!desc.existingDeviceHandles.handles[2] && m_api.m_deviceFeatures.multiViewport &&
-            (extendedFeatures.vulkan12Features.shaderOutputViewportIndex ||
-             extensionNames.count(VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME)))
-            availableFeatures.push_back(Feature::ViewportArrayIndex);
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.customBorderColorFeatures,
-            customBorderColors,
-            VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME,
-            { availableFeatures.push_back(Feature::CustomBorderColor); }
-        );
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.vertexAttributeRobustnessFeatures,
-            vertexAttributeRobustness,
-            VK_EXT_VERTEX_ATTRIBUTE_ROBUSTNESS_EXTENSION_NAME,
-            {/* Enable vertex attribute robustness to avoid validation errors */}
-        );
-
-        // Instances currently target at most Vulkan 1.3, so rotation still requires the KHR
-        // extension even when the physical device supports Vulkan 1.4.
-        if (addFeatureExtension(
-                extendedFeatures.shaderSubgroupRotateFeatures.shaderSubgroupRotate,
-                extendedFeatures.shaderSubgroupRotateFeatures,
-                VK_KHR_SHADER_SUBGROUP_ROTATE_EXTENSION_NAME
-            ))
-        {
-            availableCapabilities.push_back(Capability::SPV_KHR_subgroup_rotate);
-            availableCapabilities.push_back(Capability::spvSubgroupRotateKHR);
-            availableCapabilities.push_back(Capability::spvGroupNonUniformRotateKHR);
-        }
-
-        VkPhysicalDeviceProperties2 extendedProps = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-        // See DeviceDesc::enableRayTracing for rationale.
-        if (desc.enableRayTracing && extendedFeatures.accelerationStructureFeatures.accelerationStructure &&
-            extensionNames.count(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
-            extensionNames.count(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME))
-        {
-            extendedFeatures.accelerationStructureFeatures.pNext = (void*)deviceCreateInfo.pNext;
-            deviceCreateInfo.pNext = &extendedFeatures.accelerationStructureFeatures;
-            deviceExtensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
-            deviceExtensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
-            availableFeatures.push_back(Feature::AccelerationStructure);
-            EXTEND_DESC_CHAIN(extendedProps, m_api.m_accelerationStructureProperties);
-
-            // Opacity micromaps require synchronization2, which is core in Vulkan 1.3.
-            SIMPLE_EXTENSION_FEATURE(
-                extendedFeatures.opacityMicromapFeatures,
-                micromap,
-                VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME,
-                { availableFeatures.push_back(Feature::OpacityMicromap); }
-            );
-
-            // These both depend on VK_KHR_acceleration_structure
-
-            SIMPLE_EXTENSION_FEATURE(
-                extendedFeatures.rayTracingPipelineFeatures,
-                rayTracingPipeline,
-                VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME,
-                {
-                    availableFeatures.push_back(Feature::RayTracing);
-                    availableCapabilities.push_back(Capability::SPV_KHR_ray_tracing);
-                    availableCapabilities.push_back(Capability::spvRayTracingKHR);
-                }
-            );
-
-            SIMPLE_EXTENSION_FEATURE(
-                extendedFeatures.rayTracingPositionFetchFeatures,
-                rayTracingPositionFetch,
-                VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME,
-                {
-                    availableCapabilities.push_back(Capability::SPV_KHR_ray_tracing_position_fetch);
-                    availableCapabilities.push_back(Capability::spvRayTracingPositionFetchKHR);
-                    if (extendedFeatures.rayQueryFeatures.rayQuery)
-                    {
-                        availableCapabilities.push_back(Capability::spvRayQueryPositionFetchKHR);
-                    }
-                }
-            );
-
-            SIMPLE_EXTENSION_FEATURE(extendedFeatures.rayQueryFeatures, rayQuery, VK_KHR_RAY_QUERY_EXTENSION_NAME, {
-                availableFeatures.push_back(Feature::RayQuery);
-                availableCapabilities.push_back(Capability::SPV_KHR_ray_query);
-                availableCapabilities.push_back(Capability::spvRayQueryKHR);
-            });
-
-            if ((extendedFeatures.rayTracingLinearSweptSpheresFeatures.spheres ||
-                 extendedFeatures.rayTracingLinearSweptSpheresFeatures.linearSweptSpheres) &&
-                extensionNames.count(VK_NV_RAY_TRACING_LINEAR_SWEPT_SPHERES_EXTENSION_NAME))
-            {
-                extendedFeatures.rayTracingLinearSweptSpheresFeatures.pNext = (void*)deviceCreateInfo.pNext;
-                deviceCreateInfo.pNext = &extendedFeatures.rayTracingLinearSweptSpheresFeatures;
-                deviceExtensions.push_back(VK_NV_RAY_TRACING_LINEAR_SWEPT_SPHERES_EXTENSION_NAME);
-                if (extendedFeatures.rayTracingLinearSweptSpheresFeatures.spheres)
-                {
-                    availableFeatures.push_back(Feature::AccelerationStructureSpheres);
-                    availableCapabilities.push_back(Capability::SPV_NV_linear_swept_spheres);
-                    availableCapabilities.push_back(Capability::spvRayTracingSpheresGeometryNV);
-                }
-                if (extendedFeatures.rayTracingLinearSweptSpheresFeatures.linearSweptSpheres)
-                {
-                    availableFeatures.push_back(Feature::AccelerationStructureLinearSweptSpheres);
-                    availableCapabilities.push_back(Capability::SPV_NV_linear_swept_spheres);
-                    availableCapabilities.push_back(Capability::spvRayTracingLinearSweptSpheresGeometryNV);
-                }
-            }
-
-            SIMPLE_EXTENSION_FEATURE(
-                extendedFeatures.clusterAccelerationStructureFeatures,
-                clusterAccelerationStructure,
-                VK_NV_CLUSTER_ACCELERATION_STRUCTURE_EXTENSION_NAME,
-                {
-                    availableFeatures.push_back(Feature::ClusterAccelerationStructure);
-                    EXTEND_DESC_CHAIN(extendedProps, m_api.m_clusterAccelerationStructureProperties);
-                    availableCapabilities.push_back(Capability::SPV_NV_cluster_acceleration_structure);
-                    availableCapabilities.push_back(Capability::spvRayTracingClusterAccelerationStructureNV);
-                }
-            );
-        }
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.robustness2Features,
-            nullDescriptor,
-            VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,
-            {/* "robustness2" */}
-        );
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.clockFeatures,
-            shaderDeviceClock,
-            VK_KHR_SHADER_CLOCK_EXTENSION_NAME,
-            {
-                availableFeatures.push_back(Feature::RealtimeClock);
-                availableCapabilities.push_back(Capability::SPV_KHR_shader_clock);
-                availableCapabilities.push_back(Capability::spvShaderClockKHR);
-            }
-        );
-
-        SIMPLE_EXTENSION_FEATURE(extendedFeatures.meshShaderFeatures, meshShader, VK_EXT_MESH_SHADER_EXTENSION_NAME, {
-            availableFeatures.push_back(Feature::MeshShader);
-            availableCapabilities.push_back(Capability::SPV_EXT_mesh_shader);
-            availableCapabilities.push_back(Capability::spvMeshShadingEXT);
-        });
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.fragmentShadingRateFeatures,
-            primitiveFragmentShadingRate,
-            VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME,
-            { availableFeatures.push_back(Feature::FragmentShadingRate); }
-        );
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.rayTracingInvocationReorderFeatures,
-            rayTracingInvocationReorder,
-            VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME,
-            {
-                availableFeatures.push_back(Feature::ShaderExecutionReordering);
-                availableCapabilities.push_back(Capability::SPV_NV_shader_invocation_reorder);
-                availableCapabilities.push_back(Capability::spvShaderInvocationReorderNV);
-                availableCapabilities.push_back(Capability::spirv_nv);
-            }
-        );
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.computeShaderDerivativesFeatures,
-            computeDerivativeGroupQuads,
-            VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME,
-            {
-                availableCapabilities.push_back(Capability::SPV_KHR_compute_shader_derivatives);
-                availableCapabilities.push_back(Capability::spvComputeShaderDerivativesKHR);
-            }
-        );
-        // Also enable VK_NV_compute_shader_derivatives even if VK_KHR_compute_shader_derivatives is available.
-        // This avoids warnings from the validation layer if the NV specific intrinsics are used.
-        if (extensionNames.count(VK_NV_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME))
-        {
-            deviceExtensions.push_back(VK_NV_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME);
-        }
-
-        if (desc.enableRayTracingValidation)
-        {
-            // If unsupported, fail
-            if (!extendedFeatures.rayTracingValidationFeatures.rayTracingValidation)
-            {
-                printWarning("Raytracing validation requested but not available.\n");
-            }
-            else
-            {
-                SIMPLE_EXTENSION_FEATURE(
-                    extendedFeatures.rayTracingValidationFeatures,
-                    rayTracingValidation,
-                    VK_NV_RAY_TRACING_VALIDATION_EXTENSION_NAME,
-                    { availableFeatures.push_back(Feature::RayTracingValidation); }
-                );
+                printError("The imported VkDevice must be created with the %s feature enabled.\n", feature.name);
+                return SLANG_E_INVALID_ARG;
             }
         }
 
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.shaderMaximalReconvergenceFeatures,
-            shaderMaximalReconvergence,
-            VK_KHR_SHADER_MAXIMAL_RECONVERGENCE_EXTENSION_NAME,
-            {
-                availableCapabilities.push_back(Capability::SPV_KHR_maximal_reconvergence);
-                availableCapabilities.push_back(Capability::spvMaximalReconvergenceKHR);
-            }
-        );
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.shaderQuadControlFeatures,
-            shaderQuadControl,
-            VK_KHR_SHADER_QUAD_CONTROL_EXTENSION_NAME,
-            {
-                availableCapabilities.push_back(Capability::SPV_KHR_quad_control);
-                availableCapabilities.push_back(Capability::spvQuadControlKHR);
-            }
-        );
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.cooperativeVectorFeatures,
-            cooperativeVector,
-            VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME,
-            {
-                availableFeatures.push_back(Feature::CooperativeVector);
-                availableCapabilities.push_back(Capability::SPV_NV_cooperative_vector);
-                availableCapabilities.push_back(Capability::spvCooperativeVectorNV);
-                if (extendedFeatures.cooperativeVectorFeatures.cooperativeVectorTraining)
-                {
-                    availableCapabilities.push_back(Capability::spvCooperativeVectorTrainingNV);
-                }
-            }
-        );
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.cooperativeMatrix1Features,
-            cooperativeMatrix,
-            VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME,
-            {
-                availableFeatures.push_back(Feature::CooperativeMatrix);
-                availableCapabilities.push_back(Capability::SPV_KHR_cooperative_matrix);
-                availableCapabilities.push_back(Capability::spvCooperativeMatrixKHR);
-            }
-        );
-
-        // VK_EXT_shader_float8 is required for cooperative matrix types FloatE4M3 and FloatE5M2.
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.shaderFloat8Features,
-            shaderFloat8,
-            VK_EXT_SHADER_FLOAT8_EXTENSION_NAME,
-            {
-                availableFeatures.push_back(Feature::Float8);
-                availableCapabilities.push_back(Capability::SPV_EXT_float8);
-                availableCapabilities.push_back(Capability::spvFloat8EXT);
-            }
-        );
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.shaderBfloat16Features,
-            shaderBFloat16Type,
-            VK_KHR_SHADER_BFLOAT16_EXTENSION_NAME,
-            {
-                availableFeatures.push_back(Feature::Bfloat16);
-                availableCapabilities.push_back(Capability::SPV_KHR_bfloat16);
-                availableCapabilities.push_back(Capability::spvBFloat16KHR);
-            }
-        );
-
-        // VK_NV_cooperative_matrix2 has independent feature bits - one does not imply another - so
-        // each is reported on its own bit and the extension is enabled whenever any exposed bit is
-        // supported. The gate lists exactly the bits mapped to a Feature/Capability below (flexible
-        // dimensions has no SPIR-V capability and is not exposed, so it is not part of the gate). It
-        // also depends on VK_KHR_cooperative_matrix (its capabilities require SPV_KHR_cooperative_matrix),
-        // so it is enabled only when that dependency is also enabled - keeping the enabled-extension
-        // list valid. The queried struct is inserted into the device pNext chain exactly once; a
-        // second insertion would self-link its pNext.
+        importedQueueFamilyIndex = findImportedQueueFamily(m_api, *existingCreateInfo);
+        if (importedQueueFamilyIndex < 0)
         {
-            const auto& coopMat2 = extendedFeatures.cooperativeMatrix2Features;
-            const bool anyCoopMat2Feature =
-                coopMat2.cooperativeMatrixWorkgroupScope || coopMat2.cooperativeMatrixReductions ||
-                coopMat2.cooperativeMatrixConversions || coopMat2.cooperativeMatrixPerElementOperations ||
-                coopMat2.cooperativeMatrixTensorAddressing || coopMat2.cooperativeMatrixBlockLoads;
-            // The KHR block above enables VK_KHR_cooperative_matrix under exactly this condition.
-            const bool khrCoopMatrixEnabled = extendedFeatures.cooperativeMatrix1Features.cooperativeMatrix &&
-                                              extensionNames.count(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) > 0;
-            if (khrCoopMatrixEnabled && addFeatureExtension(
-                                            anyCoopMat2Feature,
-                                            extendedFeatures.cooperativeMatrix2Features,
-                                            VK_NV_COOPERATIVE_MATRIX_2_EXTENSION_NAME
-                                        ))
-            {
-                if (coopMat2.cooperativeMatrixWorkgroupScope)
-                {
-                    availableFeatures.push_back(Feature::CooperativeMatrix2);
-                    availableCapabilities.push_back(Capability::SPV_NV_cooperative_matrix2);
-                }
-                if (coopMat2.cooperativeMatrixReductions)
-                {
-                    availableFeatures.push_back(Feature::CooperativeMatrixReductions);
-                    availableCapabilities.push_back(Capability::spvCooperativeMatrixReductionsNV);
-                }
-                if (coopMat2.cooperativeMatrixConversions)
-                {
-                    availableFeatures.push_back(Feature::CooperativeMatrixConversions);
-                    availableCapabilities.push_back(Capability::spvCooperativeMatrixConversionsNV);
-                }
-                if (coopMat2.cooperativeMatrixPerElementOperations)
-                {
-                    availableFeatures.push_back(Feature::CooperativeMatrixPerElementOperations);
-                    availableCapabilities.push_back(Capability::spvCooperativeMatrixPerElementOperationsNV);
-                }
-                if (coopMat2.cooperativeMatrixTensorAddressing)
-                {
-                    availableFeatures.push_back(Feature::CooperativeMatrixTensorAddressing);
-                    // This bit enables both the CooperativeMatrixTensorAddressingNV and the standalone
-                    // TensorAddressingNV SPIR-V capability (TensorView/TensorLayout), so advertise both.
-                    availableCapabilities.push_back(Capability::spvCooperativeMatrixTensorAddressingNV);
-                    availableCapabilities.push_back(Capability::spvTensorAddressingNV);
-                }
-                if (coopMat2.cooperativeMatrixBlockLoads)
-                {
-                    availableFeatures.push_back(Feature::CooperativeMatrixBlockLoads);
-                    availableCapabilities.push_back(Capability::spvCooperativeMatrixBlockLoadsNV);
-                }
-            }
-        }
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.mutableDescriptorTypeFeatures,
-            mutableDescriptorType,
-            VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME,
-            {}
-        );
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.pipelineBinaryFeatures,
-            pipelineBinaries,
-            VK_KHR_PIPELINE_BINARY_EXTENSION_NAME,
-            { deviceExtensions.push_back(VK_KHR_MAINTENANCE_5_EXTENSION_NAME); }
-        );
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.shaderReplicatedCompositesFeatures,
-            shaderReplicatedComposites,
-            VK_EXT_SHADER_REPLICATED_COMPOSITES_EXTENSION_NAME,
-            {
-                availableCapabilities.push_back(Capability::SPV_EXT_replicated_composites);
-                availableCapabilities.push_back(Capability::spvReplicatedCompositesEXT);
-            }
-        );
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.fragmentShaderBarycentricFeatures,
-            fragmentShaderBarycentric,
-            VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME,
-            {
-                availableFeatures.push_back(Feature::Barycentrics);
-                availableCapabilities.push_back(Capability::SPV_KHR_fragment_shader_barycentric);
-                availableCapabilities.push_back(Capability::spvFragmentBarycentricKHR);
-            }
-        );
-
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.rayTracingMotionBlurFeatures,
-            rayTracingMotionBlur,
-            VK_NV_RAY_TRACING_MOTION_BLUR_EXTENSION_NAME,
-            {
-                availableFeatures.push_back(Feature::RayTracingMotionBlur);
-                availableCapabilities.push_back(Capability::SPV_NV_ray_tracing_motion_blur);
-                availableCapabilities.push_back(Capability::spvRayTracingMotionBlurNV);
-            }
-        );
-
-        // The EXT version needs both the extension and the shaderSubgroupPartitioned feature. The NV version is
-        // enabled further below, because it reports its support through a subgroup property instead of a feature.
-        // Feature::SubgroupPartitionedEXT is the EXT version, which is the one that Slang uses by default.
-        SIMPLE_EXTENSION_FEATURE(
-            extendedFeatures.shaderSubgroupPartitionedFeatures,
-            shaderSubgroupPartitioned,
-            VK_EXT_SHADER_SUBGROUP_PARTITIONED_EXTENSION_NAME,
-            { availableFeatures.push_back(Feature::SubgroupPartitionedEXT); }
-        );
-
-#undef SIMPLE_EXTENSION_FEATURE
-
-        SLANG_RETURN_ON_FAIL(queryCalibratedTimestampSupport(m_api, extensionNames, m_calibratedTimestampSupport));
-        if (m_calibratedTimestampSupport.available && !desc.existingDeviceHandles.handles[2])
-        {
-            deviceExtensions.push_back(m_calibratedTimestampSupport.deviceExtensionName);
-        }
-
-        if (extendedFeatures.vulkan12Features.shaderBufferInt64Atomics)
-        {
-            availableFeatures.push_back(Feature::AtomicInt64);
-            availableCapabilities.push_back(Capability::spvInt64Atomics);
-        }
-
-        if (extendedFeatures.vulkan12Features.bufferDeviceAddress)
-        {
-            availableCapabilities.push_back(Capability::SPV_EXT_physical_storage_buffer);
-            availableCapabilities.push_back(Capability::SPV_KHR_physical_storage_buffer);
-            availableCapabilities.push_back(Capability::spvPhysicalStorageBufferEXT);
-            availableCapabilities.push_back(Capability::spvPhysicalStorageBufferKHR);
-        }
-        if (extendedFeatures.vulkan12Features.vulkanMemoryModel)
-        {
-            availableCapabilities.push_back(Capability::SPV_KHR_vulkan_memory_model);
-            availableCapabilities.push_back(Capability::spvVulkanMemoryModelKHR);
-            if (extendedFeatures.vulkan12Features.vulkanMemoryModelDeviceScope)
-            {
-                availableCapabilities.push_back(Capability::spvVulkanMemoryModelDeviceScopeKHR);
-            }
-        }
-
-        if (extendedFeatures.vulkan11Features.multiview)
-        {
-            availableFeatures.push_back(Feature::MultiView);
-        }
-        if (extendedFeatures.vulkan11Features.variablePointers)
-        {
-            availableCapabilities.push_back(Capability::SPV_KHR_variable_pointers);
-            availableCapabilities.push_back(Capability::spvVariablePointersKHR);
-        }
-
-        // Don't enable core features that have a runtime cost or that the backend doesn't use.
-        // robustImageAccess adds bounds checks to every image access.
-        extendedFeatures.vulkan13Features.robustImageAccess = VK_FALSE;
-        extendedFeatures.vulkan11Features.protectedMemory = VK_FALSE;
-        extendedFeatures.vulkan11Features.samplerYcbcrConversion = VK_FALSE;
-
-        // Enable the remaining supported Vulkan 1.1, 1.2 and 1.3 core features. The pNext chain of
-        // VkDeviceCreateInfo must not contain these together with the feature structs of the promoted extensions,
-        // so features that are core in Vulkan 1.3 must only be queried and enabled through these structs.
-        const auto enableCoreFeatures = [&](auto& features)
-        {
-            using T = std::remove_reference_t<decltype(features)>;
-            if (_hasAnySetBits(features, offsetof(T, pNext) + sizeof(void*)))
-            {
-                features.pNext = (void*)deviceCreateInfo.pNext;
-                deviceCreateInfo.pNext = &features;
-            }
-        };
-        enableCoreFeatures(extendedFeatures.vulkan11Features);
-        enableCoreFeatures(extendedFeatures.vulkan12Features);
-        enableCoreFeatures(extendedFeatures.vulkan13Features);
-
-        VkPhysicalDeviceRayTracingPipelinePropertiesKHR rtpProps = {
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR
-        };
-        VkPhysicalDeviceSubgroupProperties subgroupProps = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-
-        EXTEND_DESC_CHAIN(extendedProps, rtpProps);
-        EXTEND_DESC_CHAIN(extendedProps, subgroupProps);
-
-        m_api.vkGetPhysicalDeviceProperties2(m_api.m_physicalDevice, &extendedProps);
-        m_api.m_rayTracingPipelineProperties = rtpProps;
-
-        // Report subgroup capabilities independently of the approximate WaveOps feature.
-        static constexpr std::pair<VkSubgroupFeatureFlagBits, Capability> subgroupCapabilities[] = {
-            {VK_SUBGROUP_FEATURE_BASIC_BIT, Capability::spvGroupNonUniform},
-            {VK_SUBGROUP_FEATURE_VOTE_BIT, Capability::spvGroupNonUniformVote},
-            {VK_SUBGROUP_FEATURE_ARITHMETIC_BIT, Capability::spvGroupNonUniformArithmetic},
-            {VK_SUBGROUP_FEATURE_BALLOT_BIT, Capability::spvGroupNonUniformBallot},
-            {VK_SUBGROUP_FEATURE_SHUFFLE_BIT, Capability::spvGroupNonUniformShuffle},
-            {VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT, Capability::spvGroupNonUniformShuffleRelative},
-            {VK_SUBGROUP_FEATURE_CLUSTERED_BIT, Capability::spvGroupNonUniformClustered},
-            {VK_SUBGROUP_FEATURE_QUAD_BIT, Capability::spvGroupNonUniformQuad},
-        };
-        for (const auto& [operation, capability] : subgroupCapabilities)
-        {
-            if (subgroupProps.supportedOperations & operation)
-            {
-                availableCapabilities.push_back(capability);
-            }
-        }
-
-        // Approximate DX12's WaveOps boolean
-        if (subgroupProps.supportedOperations & kWaveOpsSubgroupFeatureMask)
-        {
-            availableFeatures.push_back(Feature::WaveOps);
-        }
-
-        // External memory and semaphores are core in Vulkan 1.1, only the platform specific handle types
-        // need extensions.
-#if SLANG_WINDOWS_FAMILY
-        if (extensionNames.count(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME))
-        {
-            deviceExtensions.push_back(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
-        }
-        if (extensionNames.count(VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME))
-        {
-            deviceExtensions.push_back(VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME);
-        }
-#else
-        if (extensionNames.count(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME))
-        {
-            deviceExtensions.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
-        }
-        if (extensionNames.count(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME))
-        {
-            deviceExtensions.push_back(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
-        }
-#endif
-        if (extensionNames.count(VK_EXT_CONSERVATIVE_RASTERIZATION_EXTENSION_NAME))
-        {
-            deviceExtensions.push_back(VK_EXT_CONSERVATIVE_RASTERIZATION_EXTENSION_NAME);
-            availableFeatures.push_back(Feature::ConservativeRasterization);
-            availableCapabilities.push_back(Capability::SPV_EXT_fragment_fully_covered);
-            availableCapabilities.push_back(Capability::spvFragmentFullyCoveredEXT);
-        }
-        if (extensionNames.count(VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME))
-        {
-            deviceExtensions.push_back(VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME);
-            // availableFeatures.push_back(Feature::RasterizerOrderedViews); TODO should this be enabled?
-            availableCapabilities.push_back(Capability::SPV_EXT_fragment_shader_interlock);
-            if (extendedFeatures.fragmentShaderInterlockFeatures.fragmentShaderPixelInterlock)
-            {
-                availableCapabilities.push_back(Capability::spvFragmentShaderPixelInterlockEXT);
-            }
-        }
-        if (extensionNames.count(VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME))
-        {
-            deviceExtensions.push_back(VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME);
-        }
-        // See DeviceDesc::enableCUDALaunchFromGfx for rationale.
-        if (desc.enableCUDALaunchFromGfx && extensionNames.count(VK_NVX_BINARY_IMPORT_EXTENSION_NAME))
-        {
-            deviceExtensions.push_back(VK_NVX_BINARY_IMPORT_EXTENSION_NAME);
-        }
-        if (extensionNames.count(VK_NVX_IMAGE_VIEW_HANDLE_EXTENSION_NAME))
-        {
-            deviceExtensions.push_back(VK_NVX_IMAGE_VIEW_HANDLE_EXTENSION_NAME);
-        }
-        if (extensionNames.count(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME))
-        {
-            deviceExtensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
-        }
-        if (extensionNames.count(VK_NV_SHADER_SUBGROUP_PARTITIONED_EXTENSION_NAME))
-        {
-            deviceExtensions.push_back(VK_NV_SHADER_SUBGROUP_PARTITIONED_EXTENSION_NAME);
-            if (subgroupProps.supportedOperations & VK_SUBGROUP_FEATURE_PARTITIONED_BIT_NV)
-            {
-                availableCapabilities.push_back(Capability::SPV_NV_shader_subgroup_partitioned);
-                availableCapabilities.push_back(Capability::spvGroupNonUniformPartitionedNV);
-            }
+            printError("The imported VkDevice has no queue that supports both graphics and compute.\n");
+            return SLANG_E_INVALID_ARG;
         }
     }
 
-    if (extendedFeatures.vulkan12Features.descriptorIndexing)
+    // Select the extensions and features to use.
+    VulkanFeatureSet enabled;
+    selectDeviceFeatures(available, desc, enabled);
+    if (desc.enableRayTracingValidation && !enabled.extendedFeatures.rayTracingValidationFeatures.rayTracingValidation)
     {
-        availableCapabilities.push_back(Capability::SPV_EXT_descriptor_indexing);
+        printWarning("Raytracing validation requested but not available.\n");
     }
-
-    const auto& vulkan12Features = extendedFeatures.vulkan12Features;
-    if (vulkan12Features.descriptorIndexing && vulkan12Features.shaderSampledImageArrayNonUniformIndexing &&
-        vulkan12Features.shaderStorageBufferArrayNonUniformIndexing &&
-        vulkan12Features.shaderStorageImageArrayNonUniformIndexing &&
-        vulkan12Features.shaderUniformTexelBufferArrayNonUniformIndexing &&
-        vulkan12Features.shaderStorageTexelBufferArrayNonUniformIndexing &&
-        vulkan12Features.descriptorBindingSampledImageUpdateAfterBind &&
-        vulkan12Features.descriptorBindingStorageImageUpdateAfterBind &&
-        vulkan12Features.descriptorBindingStorageBufferUpdateAfterBind &&
-        vulkan12Features.descriptorBindingUniformTexelBufferUpdateAfterBind &&
-        vulkan12Features.descriptorBindingStorageTexelBufferUpdateAfterBind &&
-        vulkan12Features.descriptorBindingUpdateUnusedWhilePending &&
-        vulkan12Features.descriptorBindingPartiallyBound &&
-        extendedFeatures.mutableDescriptorTypeFeatures.mutableDescriptorType)
+    SLANG_RETURN_ON_FAIL(queryCalibratedTimestampSupport(m_api, available.extensions, m_calibratedTimestampSupport));
+    if (m_calibratedTimestampSupport.available)
     {
-        availableFeatures.push_back(Feature::Bindless);
+        enabled.extensions.insert(m_calibratedTimestampSupport.deviceExtensionName);
     }
 
-    if (extendedFeatures.vulkan13Features.shaderDemoteToHelperInvocation)
+    // From here on, m_api describes what is enabled.
+    m_api.m_deviceFeatures = enabled.features;
+    m_api.m_extendedFeatures = enabled.extendedFeatures;
+    m_api.m_rayTracingPipelineProperties = deviceProperties.rayTracingPipelineProperties;
+    m_supportsImageView2DOn3DImage = !enabled.hasExtension(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME) ||
+                                     enabled.portabilitySubsetFeatures.imageView2DOn3DImage;
+    reportDeviceFeatures(enabled, deviceProperties, availableFeatures, availableCapabilities);
+
+    // Query the properties of the enabled acceleration structure extensions.
     {
-        availableCapabilities.push_back(Capability::SPV_EXT_demote_to_helper_invocation);
-        availableCapabilities.push_back(Capability::spvDemoteToHelperInvocationEXT);
-        availableCapabilities.push_back(Capability::spvDemoteToHelperInvocation);
+        VkPhysicalDeviceProperties2 properties2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        if (enabled.extendedFeatures.accelerationStructureFeatures.accelerationStructure)
+            linkStruct(properties2, m_api.m_accelerationStructureProperties);
+        if (enabled.extendedFeatures.clusterAccelerationStructureFeatures.clusterAccelerationStructure)
+            linkStruct(properties2, m_api.m_clusterAccelerationStructureProperties);
+        if (properties2.pNext)
+            m_api.vkGetPhysicalDeviceProperties2(m_api.m_physicalDevice, &properties2);
+        m_api.m_accelerationStructureProperties.pNext = nullptr;
+        m_api.m_clusterAccelerationStructureProperties.pNext = nullptr;
     }
 
-    // SPIR-V versions up to 1.6 are supported by Vulkan 1.3.
-    availableCapabilities.push_back(Capability::_spirv_1_0);
-    availableCapabilities.push_back(Capability::_spirv_1_1);
-    availableCapabilities.push_back(Capability::_spirv_1_2);
-    availableCapabilities.push_back(Capability::_spirv_1_3);
-    availableCapabilities.push_back(Capability::_spirv_1_4);
-    availableCapabilities.push_back(Capability::_spirv_1_5);
-    availableCapabilities.push_back(Capability::_spirv_1_6);
-
-    int queueFamilyIndex = m_api.findQueue(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT);
+    // Use a queue that was created on an imported device.
+    int queueFamilyIndex =
+        importingDevice ? importedQueueFamilyIndex : m_api.findQueue(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT);
     SLANG_RHI_ASSERT(queueFamilyIndex >= 0);
     m_queueFamilyIndex = queueFamilyIndex;
 
 #if SLANG_RHI_ENABLE_AFTERMATH
-    VkDeviceDiagnosticsConfigCreateInfoNV aftermathInfo = {};
-
     if (desc.enableAftermath)
     {
-        // Enable NV_device_diagnostic_checkpoints extension to be able to use Aftermath event markers.
-        deviceExtensions.push_back(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
-
-        // Enable NV_device_diagnostics_config extension to configure Aftermath features.
-        deviceExtensions.push_back(VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME);
-
-        VkDeviceDiagnosticsConfigFlagsNV aftermathFlags = 0;
-        if (is_set(desc.aftermathFlags, AftermathFlags::EnableMarkers))
-            aftermathFlags |= VK_DEVICE_DIAGNOSTICS_CONFIG_ENABLE_AUTOMATIC_CHECKPOINTS_BIT_NV;
-        if (is_set(desc.aftermathFlags, AftermathFlags::EnableResourceTracking))
-            aftermathFlags |= VK_DEVICE_DIAGNOSTICS_CONFIG_ENABLE_RESOURCE_TRACKING_BIT_NV;
-        if (is_set(desc.aftermathFlags, AftermathFlags::GenerateShaderDebugInfo))
-            aftermathFlags |= VK_DEVICE_DIAGNOSTICS_CONFIG_ENABLE_SHADER_DEBUG_INFO_BIT_NV;
-        if (is_set(desc.aftermathFlags, AftermathFlags::EnableShaderErrorReporting))
-            aftermathFlags |= VK_DEVICE_DIAGNOSTICS_CONFIG_ENABLE_SHADER_ERROR_REPORTING_BIT_NV;
-
-        aftermathInfo.sType = VK_STRUCTURE_TYPE_DEVICE_DIAGNOSTICS_CONFIG_CREATE_INFO_NV;
-        aftermathInfo.flags = aftermathFlags;
-
-        aftermathInfo.pNext = deviceCreateInfo.pNext;
-        deviceCreateInfo.pNext = &aftermathInfo;
-
         m_aftermathCrashDumper = AftermathCrashDumper::getOrCreate();
     }
 #else
@@ -1528,37 +720,10 @@ Result DeviceImpl::initVulkanDevice(
     }
 #endif
 
-    // Create Vulkan device.
-    if (!desc.existingDeviceHandles.handles[2])
+    // Create the Vulkan device, or use the imported one.
+    if (!importingDevice)
     {
-        float queuePriority = 0.0f;
-        VkDeviceQueueCreateInfo queueCreateInfo = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-        queueCreateInfo.queueFamilyIndex = m_queueFamilyIndex;
-        queueCreateInfo.queueCount = 1;
-        queueCreateInfo.pQueuePriorities = &queuePriority;
-
-        deviceCreateInfo.pQueueCreateInfos = &queueCreateInfo;
-
-        // Add user-provided device extensions, skipping duplicates.
-        if (extendedDesc && extendedDesc->deviceExtensionCount > 0)
-        {
-            std::set<std::string> existingExtensions(deviceExtensions.begin(), deviceExtensions.end());
-            for (uint32_t i = 0; i < extendedDesc->deviceExtensionCount; ++i)
-            {
-                if (extendedDesc->deviceExtensions[i] &&
-                    existingExtensions.find(extendedDesc->deviceExtensions[i]) == existingExtensions.end())
-                {
-                    deviceExtensions.push_back(extendedDesc->deviceExtensions[i]);
-                    existingExtensions.insert(extendedDesc->deviceExtensions[i]);
-                }
-            }
-        }
-
-        deviceCreateInfo.enabledExtensionCount = uint32_t(deviceExtensions.size());
-        deviceCreateInfo.ppEnabledExtensionNames = deviceExtensions.data();
-
-        if (m_api.vkCreateDevice(m_api.m_physicalDevice, &deviceCreateInfo, nullptr, &m_device) != VK_SUCCESS)
-            return SLANG_FAIL;
+        SLANG_RETURN_ON_FAIL(createVulkanDevice(desc, extendedDesc, enabled));
     }
     else
     {
@@ -1586,6 +751,7 @@ Result DeviceImpl::initVulkanDevice(
         return SLANG_FAIL;
     }
 
+    // Report the features that also depend on device entry points.
     if (m_calibratedTimestampSupport.available && m_api.vkGetCalibratedTimestampsKHR)
     {
         availableFeatures.push_back(Feature::TimestampCalibration);
@@ -1602,62 +768,76 @@ Result DeviceImpl::initVulkanDevice(
         availableFeatures.push_back(Feature::PipelineCache);
     }
 
-#if SLANG_PROCESSOR_ARM_64
-    // Ray tracing pipelines are currently broken on ARM64 lavapipe. Keep feature detection and device
-    // creation unchanged, but do not advertise the affected features or shader capabilities.
+    return SLANG_OK;
+}
+
+Result DeviceImpl::createVulkanDevice(
+    const DeviceDesc& desc,
+    const VulkanDeviceExtendedDesc* extendedDesc,
+    VulkanFeatureSet& enabled
+)
+{
+    VkDeviceCreateInfo deviceCreateInfo = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    linkEnabledFeatures(enabled, deviceCreateInfo);
+
+    float queuePriority = 0.0f;
+    VkDeviceQueueCreateInfo queueCreateInfo = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    queueCreateInfo.queueFamilyIndex = m_queueFamilyIndex;
+    queueCreateInfo.queueCount = 1;
+    queueCreateInfo.pQueuePriorities = &queuePriority;
+    deviceCreateInfo.queueCreateInfoCount = 1;
+    deviceCreateInfo.pQueueCreateInfos = &queueCreateInfo;
+
+    std::vector<const char*> deviceExtensions;
+    for (const std::string& extension : enabled.extensions)
+        deviceExtensions.push_back(extension.c_str());
+
+#if SLANG_RHI_ENABLE_AFTERMATH
+    VkDeviceDiagnosticsConfigCreateInfoNV aftermathInfo = {VK_STRUCTURE_TYPE_DEVICE_DIAGNOSTICS_CONFIG_CREATE_INFO_NV};
+    if (desc.enableAftermath)
     {
-        VkPhysicalDeviceDriverProperties driverProps = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
-        VkPhysicalDeviceProperties2 props = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-        EXTEND_DESC_CHAIN(props, driverProps);
-        m_api.vkGetPhysicalDeviceProperties2(m_api.m_physicalDevice, &props);
-        if (driverProps.driverID == VK_DRIVER_ID_MESA_LLVMPIPE)
+        // Enable NV_device_diagnostic_checkpoints extension to be able to use Aftermath event markers.
+        deviceExtensions.push_back(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
+
+        // Enable NV_device_diagnostics_config extension to configure Aftermath features.
+        deviceExtensions.push_back(VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME);
+
+        VkDeviceDiagnosticsConfigFlagsNV aftermathFlags = 0;
+        if (is_set(desc.aftermathFlags, AftermathFlags::EnableMarkers))
+            aftermathFlags |= VK_DEVICE_DIAGNOSTICS_CONFIG_ENABLE_AUTOMATIC_CHECKPOINTS_BIT_NV;
+        if (is_set(desc.aftermathFlags, AftermathFlags::EnableResourceTracking))
+            aftermathFlags |= VK_DEVICE_DIAGNOSTICS_CONFIG_ENABLE_RESOURCE_TRACKING_BIT_NV;
+        if (is_set(desc.aftermathFlags, AftermathFlags::GenerateShaderDebugInfo))
+            aftermathFlags |= VK_DEVICE_DIAGNOSTICS_CONFIG_ENABLE_SHADER_DEBUG_INFO_BIT_NV;
+        if (is_set(desc.aftermathFlags, AftermathFlags::EnableShaderErrorReporting))
+            aftermathFlags |= VK_DEVICE_DIAGNOSTICS_CONFIG_ENABLE_SHADER_ERROR_REPORTING_BIT_NV;
+        aftermathInfo.flags = aftermathFlags;
+        linkStruct(deviceCreateInfo, aftermathInfo);
+    }
+#else
+    SLANG_UNUSED(desc);
+#endif
+
+    // Add user-provided device extensions, skipping duplicates.
+    if (extendedDesc && extendedDesc->deviceExtensionCount > 0)
+    {
+        std::set<std::string> existingExtensions(deviceExtensions.begin(), deviceExtensions.end());
+        for (uint32_t i = 0; i < extendedDesc->deviceExtensionCount; ++i)
         {
-            auto remove = [](auto& values, auto value)
+            if (extendedDesc->deviceExtensions[i] &&
+                existingExtensions.find(extendedDesc->deviceExtensions[i]) == existingExtensions.end())
             {
-                values.erase(std::remove(values.begin(), values.end(), value), values.end());
-            };
-
-            for (Feature feature : {
-                     Feature::AccelerationStructure,
-                     Feature::AccelerationStructureSpheres,
-                     Feature::AccelerationStructureLinearSweptSpheres,
-                     Feature::RayTracing,
-                     Feature::RayQuery,
-                     Feature::ShaderExecutionReordering,
-                     Feature::RayTracingMotionBlur,
-                     Feature::RayTracingValidation,
-                     Feature::ClusterAccelerationStructure,
-                 })
-            {
-                remove(availableFeatures, feature);
-            }
-
-            for (Capability capability : {
-                     Capability::SPV_KHR_ray_tracing,
-                     Capability::SPV_KHR_ray_query,
-                     Capability::SPV_KHR_ray_tracing_position_fetch,
-                     Capability::SPV_NV_ray_tracing_motion_blur,
-                     Capability::SPV_NV_shader_invocation_reorder,
-                     Capability::SPV_NV_cluster_acceleration_structure,
-                     Capability::SPV_NV_linear_swept_spheres,
-                     Capability::spvRayTracingMotionBlurNV,
-                     Capability::spvRayTracingKHR,
-                     Capability::spvRayTracingPositionFetchKHR,
-                     Capability::spvRayQueryKHR,
-                     Capability::spvRayQueryPositionFetchKHR,
-                     Capability::spvShaderInvocationReorderNV,
-                     Capability::spirv_nv,
-                     Capability::spvRayTracingClusterAccelerationStructureNV,
-                     Capability::spvRayTracingLinearSweptSpheresGeometryNV,
-                     Capability::spvRayTracingSpheresGeometryNV,
-                 })
-            {
-                remove(availableCapabilities, capability);
+                deviceExtensions.push_back(extendedDesc->deviceExtensions[i]);
+                existingExtensions.insert(extendedDesc->deviceExtensions[i]);
             }
         }
     }
-#endif
 
+    deviceCreateInfo.enabledExtensionCount = uint32_t(deviceExtensions.size());
+    deviceCreateInfo.ppEnabledExtensionNames = deviceExtensions.data();
+
+    if (m_api.vkCreateDevice(m_api.m_physicalDevice, &deviceCreateInfo, nullptr, &m_device) != VK_SUCCESS)
+        return SLANG_FAIL;
     return SLANG_OK;
 }
 
@@ -1727,10 +907,10 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES
     };
     VkPhysicalDeviceProperties2 props = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-    EXTEND_DESC_CHAIN(props, idProps);
-    EXTEND_DESC_CHAIN(props, subgroupProps);
-    EXTEND_DESC_CHAIN(props, subgroupSizeControlProps);
-    EXTEND_DESC_CHAIN(props, maintenance4Props);
+    linkStruct(props, idProps);
+    linkStruct(props, subgroupProps);
+    linkStruct(props, subgroupSizeControlProps);
+    linkStruct(props, maintenance4Props);
     m_api.vkGetPhysicalDeviceProperties2(m_api.m_physicalDevice, &props);
     m_maxBufferSize = maintenance4Props.maxBufferSize;
     const VkPhysicalDeviceProperties& basicProps = props.properties;
@@ -1803,7 +983,6 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     bool isSoftwareDevice = (basicProps.deviceType == VK_PHYSICAL_DEVICE_TYPE_OTHER) ||
                             (basicProps.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU);
     addFeature(isSoftwareDevice ? Feature::SoftwareDevice : Feature::HardwareDevice);
-    addFeature(Feature::Surface);
     addFeature(Feature::ParameterBlock);
     addFeature(Feature::Rasterization);
     addFeature(Feature::CombinedTextureSampler);

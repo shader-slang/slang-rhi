@@ -543,6 +543,66 @@ struct VulkanExtendedFeatures
     };
 };
 
+// clang-format off
+
+// All members of VulkanExtendedFeatures except the core vulkan11Features, vulkan12Features, vulkan13Features and
+// vulkan14Features.
+#define VK_EXTENDED_FEATURE_STRUCTS(x) \
+    x(rayTracingPipelineFeatures) \
+    x(rayQueryFeatures) \
+    x(rayTracingPositionFetchFeatures) \
+    x(rayTracingMotionBlurFeatures) \
+    x(rayTracingInvocationReorderFeatures) \
+    x(accelerationStructureFeatures) \
+    x(opacityMicromapFeatures) \
+    x(computeShaderDerivativesFeatures) \
+    x(robustness2Features) \
+    x(clockFeatures) \
+    x(atomicFloatFeatures) \
+    x(atomicFloat2Features) \
+    x(imageInt64AtomicFeatures) \
+    x(meshShaderFeatures) \
+    x(fragmentShadingRateFeatures) \
+    x(rayTracingValidationFeatures) \
+    x(customBorderColorFeatures) \
+    x(dynamicRenderingLocalReadFeatures) \
+    x(formats4444Features) \
+    x(shaderMaximalReconvergenceFeatures) \
+    x(shaderQuadControlFeatures) \
+    x(cooperativeVectorFeatures) \
+    x(rayTracingLinearSweptSpheresFeatures) \
+    x(clusterAccelerationStructureFeatures) \
+    x(cooperativeMatrix1Features) \
+    x(shaderFloat8Features) \
+    x(mutableDescriptorTypeFeatures) \
+    x(pipelineBinaryFeatures) \
+    x(shaderSubgroupRotateFeatures) \
+    x(shaderReplicatedCompositesFeatures) \
+    x(fragmentShaderBarycentricFeatures) \
+    x(vertexAttributeRobustnessFeatures) \
+    x(fragmentShaderInterlockFeatures) \
+    x(shaderSubgroupPartitionedFeatures) \
+    x(shaderBfloat16Features) \
+    x(cooperativeMatrix2Features) \
+    x(shaderAbortFeatures) \
+    x(faultFeatures) \
+    x(shaderConstantDataFeatures) \
+    /* */
+
+// clang-format on
+
+// Make sure VK_EXTENDED_FEATURE_STRUCTS lists every member of VulkanExtendedFeatures.
+#define VK_EXTENDED_FEATURE_STRUCT_SIZE(name) +sizeof(VulkanExtendedFeatures::name)
+static_assert(
+    sizeof(VulkanExtendedFeatures) == sizeof(VulkanExtendedFeatures::vulkan11Features) +
+                                          sizeof(VulkanExtendedFeatures::vulkan12Features) +
+                                          sizeof(VulkanExtendedFeatures::vulkan13Features) +
+                                          sizeof(VulkanExtendedFeatures::vulkan14Features)
+                                              VK_EXTENDED_FEATURE_STRUCTS(VK_EXTENDED_FEATURE_STRUCT_SIZE),
+    "VK_EXTENDED_FEATURE_STRUCTS must list all members of VulkanExtendedFeatures"
+);
+#undef VK_EXTENDED_FEATURE_STRUCT_SIZE
+
 struct VulkanApi
 {
     VK_API_ALL_PROCS(VK_API_DECLARE_PROC)
@@ -582,6 +642,8 @@ struct VulkanApi
     /// Module this was all loaded from.
     const VulkanModule* m_module = nullptr;
     VkInstance m_instance = VK_NULL_HANDLE;
+    /// API version the instance was created with, or 0 if unknown (for an imported instance).
+    uint32_t m_instanceApiVersion = 0;
     VkDevice m_device = VK_NULL_HANDLE;
     VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;
 

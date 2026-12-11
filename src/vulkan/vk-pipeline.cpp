@@ -621,7 +621,9 @@ Result DeviceImpl::createRenderPipeline2(const RenderPipelineDesc& desc, IRender
 
     VkPipelineRasterizationStateCreateInfo rasterizer = {};
     rasterizer.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-    rasterizer.depthClampEnable = VK_TRUE; // TODO: Depth clipping and clamping are different between Vk and D3D12
+    // TODO: Depth clipping and clamping are different between Vk and D3D12
+    // depthClamp is enabled whenever it is supported, but an imported device may have been created without it.
+    rasterizer.depthClampEnable = m_api.m_deviceFeatures.depthClamp;
     rasterizer.rasterizerDiscardEnable = VK_FALSE; // TODO: Currently unsupported
     rasterizer.polygonMode = translateFillMode(rasterizerDesc.fillMode);
     rasterizer.cullMode = translateCullMode(rasterizerDesc.cullMode);

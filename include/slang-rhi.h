@@ -3686,6 +3686,8 @@ struct DeviceDesc
     // NativeHandle for the ID3D12Device. For Vulkan, the first NativeHandle is the VkInstance, the second is the
     // VkPhysicalDevice, and the third is the VkDevice. The Vulkan backend requires Vulkan 1.3: the VkInstance
     // must be created with apiVersion 1.3 or newer, and the physical device must support Vulkan 1.3.
+    // Importing a VkDevice requires VulkanDeviceExtendedDesc::existingDeviceCreateInfo, which describes the extensions
+    // and features it was created with.
     // For CUDA, this contains a handle for the device and/or a handle for the context. If context is provided,
     // device is ignored (and retreived from context). If only device is provided, a context is created for it.
     DeviceNativeHandles existingDeviceHandles;
@@ -4610,6 +4612,12 @@ struct VulkanDeviceExtendedDesc
     const char* const* instanceExtensions = nullptr;
     uint32_t deviceExtensionCount = 0;
     const char* const* deviceExtensions = nullptr;
+
+    /// The `VkDeviceCreateInfo` the imported `VkDevice` was created with (required when importing a `VkDevice`).
+    /// Only the extensions and features it enables are used and reported. It must enable `timelineSemaphore` and
+    /// `dynamicRendering`, and create a queue (with zero flags) on a family that supports graphics and compute.
+    /// Only needs to stay valid during `IRHI::createDevice`.
+    const void* existingDeviceCreateInfo = nullptr;
 };
 
 } // namespace rhi
