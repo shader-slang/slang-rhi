@@ -591,8 +591,8 @@ Result DeviceImpl::initVulkanDevice(
     const bool importingDevice = bool(desc.existingDeviceHandles.handles[2]);
 
     // Get the API version the device is used with: the lower of the version the physical device supports and the
-    // version the instance was created with. The latter is only known if slang-rhi created the instance, or if the
-    // application provides it for an imported device.
+    // version the instance was created with. The latter is only known if slang-rhi created the instance. For an
+    // imported instance, assume the minimum version, as slang-rhi doesn't use newer core functionality anyway.
     const auto majorMinor = [](uint32_t version)
     {
         return VK_MAKE_VERSION(VK_VERSION_MAJOR(version), VK_VERSION_MINOR(version), 0);
@@ -610,21 +610,9 @@ Result DeviceImpl::initVulkanDevice(
         );
         return SLANG_E_NOT_AVAILABLE;
     }
-    if (m_api.m_instanceApiVersion != 0)
-        apiVersion = std::min(apiVersion, majorMinor(m_api.m_instanceApiVersion));
-    if (importingDevice && extendedDesc && extendedDesc->existingDeviceApiVersion != 0)
-    {
-        apiVersion = std::min(apiVersion, majorMinor(extendedDesc->existingDeviceApiVersion));
-        if (apiVersion < kMinVulkanApiVersion)
-        {
-            printError(
-                "The imported VkDevice must be used with Vulkan %u.%u or newer.\n",
-                VK_VERSION_MAJOR(kMinVulkanApiVersion),
-                VK_VERSION_MINOR(kMinVulkanApiVersion)
-            );
-            return SLANG_E_INVALID_ARG;
-        }
-    }
+    const uint32_t instanceApiVersion =
+        m_api.m_instanceApiVersion != 0 ? majorMinor(m_api.m_instanceApiVersion) : kMinVulkanApiVersion;
+    apiVersion = std::min(apiVersion, instanceApiVersion);
 
     // Query what the physical device supports.
     VulkanFeatureSet available;

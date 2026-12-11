@@ -14,14 +14,6 @@ static constexpr VkSubgroupFeatureFlags kWaveOpsSubgroupFeatureMask =
     VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT |
     VK_SUBGROUP_FEATURE_CLUSTERED_BIT | VK_SUBGROUP_FEATURE_QUAD_BIT | VK_SUBGROUP_FEATURE_PARTITIONED_BIT_NV;
 
-/// Links the structure `s` into the pNext chain of `head`.
-template<typename H, typename T>
-inline void linkStruct(H& head, T& s)
-{
-    s.pNext = const_cast<void*>(head.pNext);
-    head.pNext = &s;
-}
-
 /// A set of Vulkan extensions and features.
 /// Describes what a physical device supports, what an imported device was created with, or what slang-rhi enables.
 struct VulkanFeatureSet

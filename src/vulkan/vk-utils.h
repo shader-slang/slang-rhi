@@ -52,6 +52,14 @@ void reportVulkanError(VkResult res, const char* call, const SourceLocation loca
 
 // Utility functions for Vulkan
 
+/// Links the structure `s` into the pNext chain of `head`, right after `head`.
+template<typename H, typename T>
+inline void linkStruct(H& head, T& s)
+{
+    s.pNext = const_cast<void*>(head.pNext);
+    head.pNext = &s;
+}
+
 /// Get the equivalent VkFormat from the format
 /// Returns VK_FORMAT_UNDEFINED if a match is not found
 VkFormat getVkFormat(Format format);

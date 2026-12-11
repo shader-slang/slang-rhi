@@ -1,4 +1,5 @@
 #include "vk-device-features.h"
+#include "vk-utils.h"
 
 #include <algorithm>
 #include <cstring>

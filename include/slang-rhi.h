@@ -4613,25 +4613,11 @@ struct VulkanDeviceExtendedDesc
     uint32_t deviceExtensionCount = 0;
     const char* const* deviceExtensions = nullptr;
 
-    /// Pointer to the `VkDeviceCreateInfo` that was used to create the `VkDevice` passed in
-    /// `DeviceDesc::existingDeviceHandles`. Required when an existing `VkDevice` is imported, ignored otherwise.
-    /// Vulkan cannot be queried for the extensions and features that were enabled on a device, so slang-rhi uses
-    /// this to only use, and only report, the extensions listed in `ppEnabledExtensionNames` and the features
-    /// enabled through `pEnabledFeatures` or the feature structures in the `pNext` chain.
-    /// Device creation fails unless:
-    /// - the `timelineSemaphore` and `dynamicRendering` features are enabled, and
-    /// - `pQueueCreateInfos` contains a queue family that supports both graphics and compute (slang-rhi uses queue 0
-    ///   of the first such family).
-    /// All other extensions and features are optional: the matching `Feature`s and capabilities are only reported
-    /// if they are enabled. Note that shaders using `SV_VertexID` or `SV_InstanceID` need the `shaderDrawParameters`
-    /// feature.
-    /// The structure only needs to stay valid for the duration of `IRHI::createDevice`.
+    /// The `VkDeviceCreateInfo` the imported `VkDevice` was created with (required when importing a `VkDevice`).
+    /// Only the extensions and features it enables are used and reported. It must enable `timelineSemaphore` and
+    /// `dynamicRendering`, and create a queue on a family that supports graphics and compute.
+    /// Only needs to stay valid during `IRHI::createDevice`.
     const void* existingDeviceCreateInfo = nullptr;
-    /// Vulkan API version that the imported `VkDevice` can be used with, that is, the lower of the
-    /// `VkApplicationInfo::apiVersion` the instance was created with and the physical device's API version.
-    /// Must be Vulkan 1.3 or newer. Ignored unless an existing `VkDevice` is imported. If 0, the physical device's API
-    /// version is used.
-    uint32_t existingDeviceApiVersion = 0;
 };
 
 } // namespace rhi
