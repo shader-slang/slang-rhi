@@ -254,7 +254,14 @@ GPUDescriptorRange GPUDescriptorArena::allocate(uint32_t count)
     if (count > m_currentChunkSpace)
     {
         uint32_t chunkSize = max(count, m_chunkSize);
-        m_chunks.push_back(m_heap->allocate(chunkSize));
+        GPUDescriptorRangeAllocation chunk = m_heap->allocate(chunkSize);
+        if (!chunk.isValid())
+        {
+            // The heap is exhausted. Do not keep the failed chunk (it must not be
+            // freed on reset); return an invalid range so the caller can fail.
+            return {};
+        }
+        m_chunks.push_back(chunk);
         m_currentChunkSpace = chunkSize;
         m_currentChunkOffset = 0;
     }
