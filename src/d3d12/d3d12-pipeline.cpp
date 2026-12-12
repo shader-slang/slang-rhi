@@ -12,6 +12,8 @@
 #include "core/deferred.h"
 
 #include <climits>
+#include <mutex>
+#include <shared_mutex>
 
 #include <string>
 
@@ -20,9 +22,11 @@ namespace rhi::d3d12 {
 #if SLANG_RHI_ENABLE_NVAPI
 // NvAPI_D3D12_SetCreatePipelineStateOptions affects subsequent pipeline creations for
 // a native device. Use a process-wide lock because multiple RHI devices can wrap the
-// same ID3D12Device5.
+// same ID3D12Device5. Pipelines that set these options hold it exclusively; all other
+// ray tracing pipelines hold it shared, so they are still created concurrently (the
+// shader extension slot is set per thread).
 SLANG_RHI_STATIC_MUTEX_BEGIN
-static std::mutex s_nvapiRayTracingPipelineCreationMutex;
+static std::shared_mutex s_nvapiRayTracingPipelineCreationMutex;
 SLANG_RHI_STATIC_MUTEX_END
 #endif
 
@@ -712,7 +716,16 @@ Result DeviceImpl::createRayTracingPipeline2(const RayTracingPipelineDesc& desc,
 
 #if SLANG_RHI_ENABLE_NVAPI
     {
-        std::lock_guard<std::mutex> lock(s_nvapiRayTracingPipelineCreationMutex);
+        const bool setPipelineStateOptions =
+            m_nvapiShaderExtension && (is_set(desc.flags, RayTracingPipelineFlags::EnableLinearSweptSpheres) ||
+                                       is_set(desc.flags, RayTracingPipelineFlags::EnableSpheres) ||
+                                       is_set(desc.flags, RayTracingPipelineFlags::EnableClusters));
+        std::unique_lock<std::shared_mutex> exclusiveLock(s_nvapiRayTracingPipelineCreationMutex, std::defer_lock);
+        std::shared_lock<std::shared_mutex> sharedLock(s_nvapiRayTracingPipelineCreationMutex, std::defer_lock);
+        if (setPipelineStateOptions)
+            exclusiveLock.lock();
+        else
+            sharedLock.lock();
         bool resetShaderExtensionSlot = false;
         bool resetPipelineStateOptions = false;
         SLANG_RHI_DEFERRED({
@@ -737,9 +750,7 @@ Result DeviceImpl::createRayTracingPipeline2(const RayTracingPipelineDesc& desc,
                 m_nvapiShaderExtension.registerSpace
             ));
 
-            if (is_set(desc.flags, RayTracingPipelineFlags::EnableLinearSweptSpheres) ||
-                is_set(desc.flags, RayTracingPipelineFlags::EnableSpheres) ||
-                is_set(desc.flags, RayTracingPipelineFlags::EnableClusters))
+            if (setPipelineStateOptions)
             {
                 NVAPI_D3D12_SET_CREATE_PIPELINE_STATE_OPTIONS_PARAMS params = {};
                 params.version = NVAPI_D3D12_SET_CREATE_PIPELINE_STATE_OPTIONS_PARAMS_VER;
