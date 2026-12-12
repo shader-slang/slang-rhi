@@ -19,6 +19,7 @@ struct NVRTC::Impl
     SharedLibraryHandle nvrtcLibrary = nullptr;
     std::filesystem::path nvrtcPath;
     std::filesystem::path cudaIncludePath;
+    std::filesystem::path ccclIncludePath;
 };
 
 #if SLANG_WINDOWS_FAMILY
@@ -286,7 +287,22 @@ Result NVRTC::initialize(IDebugCallback* debugCallback)
         return SLANG_FAIL;
     }
 
+    // CUDA 13.0 and later keep the CCCL headers in <cuda path>/include/cccl.
+    {
+        std::error_code ec;
+        std::filesystem::path ccclPath = m_impl->cudaIncludePath / "cccl";
+        if (std::filesystem::is_directory(ccclPath, ec))
+        {
+            m_impl->ccclIncludePath = ccclPath;
+        }
+    }
+
     return SLANG_OK;
+}
+
+std::string NVRTC::getCCCLIncludePath() const
+{
+    return m_impl->ccclIncludePath.string();
 }
 
 Result NVRTC::compilePTX(const char* source, CompileResult& outResult)
@@ -300,10 +316,12 @@ Result NVRTC::compilePTX(const char* source, CompileResult& outResult)
     SLANG_RHI_DEFERRED({ nvrtcDestroyProgram(&prog); });
 
     std::string includePath = m_impl->cudaIncludePath.string();
-    const char* options[] = {"-I", includePath.c_str()};
+    std::string ccclIncludePath = m_impl->ccclIncludePath.string();
+    const char* options[] = {"-I", includePath.c_str(), "-I", ccclIncludePath.c_str()};
+    int optionCount = ccclIncludePath.empty() ? 2 : 4;
 
     // Compile the CUDA program
-    outResult.result = nvrtcCompileProgram(prog, SLANG_COUNT_OF(options), options);
+    outResult.result = nvrtcCompileProgram(prog, optionCount, options);
 
     // Retrieve log
     size_t logSize;
