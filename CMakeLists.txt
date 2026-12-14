@@ -275,7 +275,7 @@ endif()
 
 # Dawn WebGPU (not used for Emscripten - uses emdawnwebgpu port instead)
 if(NOT DEFINED SLANG_RHI_DAWN_URL AND NOT EMSCRIPTEN)
-    set(DAWN_VERSION "138.0.7204.168")
+    set(DAWN_VERSION "160.0.8195.19")
     if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
         set(DAWN_OS "windows")
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")

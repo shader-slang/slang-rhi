@@ -21,8 +21,10 @@
     x(AdapterPropertiesSubgroupMatrixConfigsFreeMembers) \
     x(CreateInstance) \
     x(DawnDrmFormatCapabilitiesFreeMembers) \
-    x(GetInstanceCapabilities) \
+    x(GetInstanceFeatures) \
+    x(GetInstanceLimits) \
     x(GetProcAddress) \
+    x(HasInstanceFeature) \
     x(SharedBufferMemoryEndAccessStateFreeMembers) \
     x(SharedTextureMemoryEndAccessStateFreeMembers) \
     x(SupportedWGSLLanguageFeaturesFreeMembers) \
@@ -92,7 +94,7 @@
     x(ComputePassEncoderPopDebugGroup) \
     x(ComputePassEncoderPushDebugGroup) \
     x(ComputePassEncoderSetBindGroup) \
-    x(ComputePassEncoderSetImmediateData) \
+    x(ComputePassEncoderSetImmediates) \
     x(ComputePassEncoderSetLabel) \
     x(ComputePassEncoderSetPipeline) \
     x(ComputePassEncoderWriteTimestamp) \
@@ -196,7 +198,7 @@
     x(RenderBundleEncoderPopDebugGroup) \
     x(RenderBundleEncoderPushDebugGroup) \
     x(RenderBundleEncoderSetBindGroup) \
-    x(RenderBundleEncoderSetImmediateData) \
+    x(RenderBundleEncoderSetImmediates) \
     x(RenderBundleEncoderSetIndexBuffer) \
     x(RenderBundleEncoderSetLabel) \
     x(RenderBundleEncoderSetPipeline) \
@@ -220,7 +222,7 @@
     x(RenderPassEncoderPushDebugGroup) \
     x(RenderPassEncoderSetBindGroup) \
     x(RenderPassEncoderSetBlendConstant) \
-    x(RenderPassEncoderSetImmediateData) \
+    x(RenderPassEncoderSetImmediates) \
     x(RenderPassEncoderSetIndexBuffer) \
     x(RenderPassEncoderSetLabel) \
     x(RenderPassEncoderSetPipeline) \
