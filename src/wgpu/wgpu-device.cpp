@@ -267,6 +267,10 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     {
         addFeature(Feature::WaveOps);
     }
+    if (api.wgpuDeviceHasFeature(m_ctx.device, WGPUFeatureName_TextureFormatsTier2))
+    {
+        addFeature(Feature::TextureFormatsTier2);
+    }
 
     addCapability(Capability::wgsl);
 
@@ -304,6 +308,7 @@ void DeviceImpl::initializeFormatSupport()
     bool supportFloat32Blendable = true; // api.wgpuDeviceHasFeature(m_ctx.device, WGPUFeatureName_Float32Blendable);
     bool supportRG11B10UfloatRenderable =
         api.wgpuDeviceHasFeature(m_ctx.device, WGPUFeatureName_RG11B10UfloatRenderable);
+    bool supportTextureFormatsTier2 = api.wgpuDeviceHasFeature(m_ctx.device, WGPUFeatureName_TextureFormatsTier2);
 
     // clang-format off
 #define FLOAT               0x0001 // GPUTextureSampleType "float"
@@ -342,6 +347,32 @@ void DeviceImpl::initializeFormatSupport()
         if (format == Format::R11G11B10Float)
         {
             flags |= supportRG11B10UfloatRenderable ? (RENDER | BLENDABLE | MULTISAMPLING | RESOLVE) : 0;
+        }
+        if (supportTextureFormatsTier2)
+        {
+            // Formats that "texture-formats-tier2" makes usable as read-write storage textures.
+            switch (format)
+            {
+            case Format::R8Unorm:
+            case Format::R8Uint:
+            case Format::R8Sint:
+            case Format::R16Uint:
+            case Format::R16Sint:
+            case Format::R16Float:
+            case Format::RGBA8Unorm:
+            case Format::RGBA8Uint:
+            case Format::RGBA8Sint:
+            case Format::RGBA16Uint:
+            case Format::RGBA16Sint:
+            case Format::RGBA16Float:
+            case Format::RGBA32Uint:
+            case Format::RGBA32Sint:
+            case Format::RGBA32Float:
+                flags |= STORAGE_RW;
+                break;
+            default:
+                break;
+            }
         }
 
         FormatSupport support = FormatSupport::None;
