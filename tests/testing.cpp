@@ -241,7 +241,11 @@ public:
         }
         else if (type == DebugMessageType::Error)
         {
-            FAIL(msg);
+            // Must not throw: handleMessage is SLANG_NO_THROW and is often called from within
+            // driver/runtime callbacks (Dawn, Vulkan validation layers, D3D12 info queue).
+            // Throwing through them can leave their internal state broken, e.g. Dawn then
+            // hangs on device destruction waiting for the callback to finish.
+            FAIL_CHECK(msg);
         }
     }
 
