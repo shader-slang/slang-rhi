@@ -16,18 +16,12 @@
 
 #if !SLANG_WASM
 #define SLANG_RHI_WGPU_PROCS(x) \
-    x(AdapterInfoFreeMembers) \
-    x(AdapterPropertiesMemoryHeapsFreeMembers) \
-    x(AdapterPropertiesSubgroupMatrixConfigsFreeMembers) \
+    /* Global procs */ \
     x(CreateInstance) \
-    x(DawnDrmFormatCapabilitiesFreeMembers) \
-    x(GetInstanceCapabilities) \
+    x(GetInstanceFeatures) \
+    x(GetInstanceLimits) \
+    x(HasInstanceFeature) \
     x(GetProcAddress) \
-    x(SharedBufferMemoryEndAccessStateFreeMembers) \
-    x(SharedTextureMemoryEndAccessStateFreeMembers) \
-    x(SupportedWGSLLanguageFeaturesFreeMembers) \
-    x(SupportedFeaturesFreeMembers) \
-    x(SurfaceCapabilitiesFreeMembers) \
     /* Procs of Adapter */ \
     x(AdapterCreateDevice) \
     x(AdapterGetFeatures) \
@@ -39,6 +33,12 @@
     x(AdapterRequestDevice) \
     x(AdapterAddRef) \
     x(AdapterRelease) \
+    /* Procs of AdapterInfo */ \
+    x(AdapterInfoFreeMembers) \
+    /* Procs of AdapterPropertiesMemoryHeaps */ \
+    x(AdapterPropertiesMemoryHeapsFreeMembers) \
+    /* Procs of AdapterPropertiesSubgroupMatrixConfigs */ \
+    x(AdapterPropertiesSubgroupMatrixConfigsFreeMembers) \
     /* Procs of BindGroup */ \
     x(BindGroupSetLabel) \
     x(BindGroupAddRef) \
@@ -48,10 +48,11 @@
     x(BindGroupLayoutAddRef) \
     x(BindGroupLayoutRelease) \
     /* Procs of Buffer */ \
+    x(BufferCreateTexelView) \
     x(BufferDestroy) \
     x(BufferGetConstMappedRange) \
-    x(BufferGetMapState) \
     x(BufferGetMappedRange) \
+    x(BufferGetMapState) \
     x(BufferGetSize) \
     x(BufferGetUsage) \
     x(BufferMapAsync) \
@@ -80,6 +81,7 @@
     x(CommandEncoderPushDebugGroup) \
     x(CommandEncoderResolveQuerySet) \
     x(CommandEncoderSetLabel) \
+    x(CommandEncoderSetResourceUsage) \
     x(CommandEncoderWriteBuffer) \
     x(CommandEncoderWriteTimestamp) \
     x(CommandEncoderAddRef) \
@@ -92,9 +94,11 @@
     x(ComputePassEncoderPopDebugGroup) \
     x(ComputePassEncoderPushDebugGroup) \
     x(ComputePassEncoderSetBindGroup) \
-    x(ComputePassEncoderSetImmediateData) \
+    x(ComputePassEncoderSetImmediates) \
     x(ComputePassEncoderSetLabel) \
     x(ComputePassEncoderSetPipeline) \
+    x(ComputePassEncoderSetResourceTable) \
+    x(ComputePassEncoderSetResourceUsage) \
     x(ComputePassEncoderWriteTimestamp) \
     x(ComputePassEncoderAddRef) \
     x(ComputePassEncoderRelease) \
@@ -103,6 +107,8 @@
     x(ComputePipelineSetLabel) \
     x(ComputePipelineAddRef) \
     x(ComputePipelineRelease) \
+    /* Procs of DawnDrmFormatCapabilities */ \
+    x(DawnDrmFormatCapabilitiesFreeMembers) \
     /* Procs of Device */ \
     x(DeviceCreateBindGroup) \
     x(DeviceCreateBindGroupLayout) \
@@ -111,7 +117,9 @@
     x(DeviceCreateComputePipeline) \
     x(DeviceCreateComputePipelineAsync) \
     x(DeviceCreateErrorBuffer) \
+    x(DeviceCreateErrorComputePipeline) \
     x(DeviceCreateErrorExternalTexture) \
+    x(DeviceCreateErrorRenderPipeline) \
     x(DeviceCreateErrorShaderModule) \
     x(DeviceCreateErrorTexture) \
     x(DeviceCreateExternalTexture) \
@@ -120,14 +128,15 @@
     x(DeviceCreateRenderBundleEncoder) \
     x(DeviceCreateRenderPipeline) \
     x(DeviceCreateRenderPipelineAsync) \
+    x(DeviceCreateResourceTable) \
     x(DeviceCreateSampler) \
     x(DeviceCreateShaderModule) \
     x(DeviceCreateTexture) \
     x(DeviceDestroy) \
     x(DeviceForceLoss) \
-    x(DeviceGetAHardwareBufferProperties) \
     x(DeviceGetAdapter) \
     x(DeviceGetAdapterInfo) \
+    x(DeviceGetAHardwareBufferProperties) \
     x(DeviceGetFeatures) \
     x(DeviceGetLimits) \
     x(DeviceGetLostFuture) \
@@ -196,7 +205,7 @@
     x(RenderBundleEncoderPopDebugGroup) \
     x(RenderBundleEncoderPushDebugGroup) \
     x(RenderBundleEncoderSetBindGroup) \
-    x(RenderBundleEncoderSetImmediateData) \
+    x(RenderBundleEncoderSetImmediates) \
     x(RenderBundleEncoderSetIndexBuffer) \
     x(RenderBundleEncoderSetLabel) \
     x(RenderBundleEncoderSetPipeline) \
@@ -220,10 +229,11 @@
     x(RenderPassEncoderPushDebugGroup) \
     x(RenderPassEncoderSetBindGroup) \
     x(RenderPassEncoderSetBlendConstant) \
-    x(RenderPassEncoderSetImmediateData) \
+    x(RenderPassEncoderSetImmediates) \
     x(RenderPassEncoderSetIndexBuffer) \
     x(RenderPassEncoderSetLabel) \
     x(RenderPassEncoderSetPipeline) \
+    x(RenderPassEncoderSetResourceTable) \
     x(RenderPassEncoderSetScissorRect) \
     x(RenderPassEncoderSetStencilReference) \
     x(RenderPassEncoderSetVertexBuffer) \
@@ -236,6 +246,16 @@
     x(RenderPipelineSetLabel) \
     x(RenderPipelineAddRef) \
     x(RenderPipelineRelease) \
+    /* Procs of ResourceTable */ \
+    x(ResourceTableDestroy) \
+    x(ResourceTableGetSize) \
+    x(ResourceTableInsert) \
+    x(ResourceTableRemove) \
+    x(ResourceTableSetLabel) \
+    x(ResourceTableSetResourceUsage) \
+    x(ResourceTableUpdate) \
+    x(ResourceTableAddRef) \
+    x(ResourceTableRelease) \
     /* Procs of Sampler */ \
     x(SamplerSetLabel) \
     x(SamplerAddRef) \
@@ -254,8 +274,11 @@
     x(SharedBufferMemorySetLabel) \
     x(SharedBufferMemoryAddRef) \
     x(SharedBufferMemoryRelease) \
+    /* Procs of SharedBufferMemoryEndAccessState */ \
+    x(SharedBufferMemoryEndAccessStateFreeMembers) \
     /* Procs of SharedFence */ \
     x(SharedFenceExportInfo) \
+    x(SharedFenceSetLabel) \
     x(SharedFenceAddRef) \
     x(SharedFenceRelease) \
     /* Procs of SharedTextureMemory */ \
@@ -267,6 +290,14 @@
     x(SharedTextureMemorySetLabel) \
     x(SharedTextureMemoryAddRef) \
     x(SharedTextureMemoryRelease) \
+    /* Procs of SharedTextureMemoryEndAccessState */ \
+    x(SharedTextureMemoryEndAccessStateFreeMembers) \
+    /* Procs of SupportedFeatures */ \
+    x(SupportedFeaturesFreeMembers) \
+    /* Procs of SupportedInstanceFeatures */ \
+    x(SupportedInstanceFeaturesFreeMembers) \
+    /* Procs of SupportedWGSLLanguageFeatures */ \
+    x(SupportedWGSLLanguageFeaturesFreeMembers) \
     /* Procs of Surface */ \
     x(SurfaceConfigure) \
     x(SurfaceGetCapabilities) \
@@ -276,6 +307,12 @@
     x(SurfaceUnconfigure) \
     x(SurfaceAddRef) \
     x(SurfaceRelease) \
+    /* Procs of SurfaceCapabilities */ \
+    x(SurfaceCapabilitiesFreeMembers) \
+    /* Procs of TexelBufferView */ \
+    x(TexelBufferViewSetLabel) \
+    x(TexelBufferViewAddRef) \
+    x(TexelBufferViewRelease) \
     /* Procs of Texture */ \
     x(TextureCreateErrorView) \
     x(TextureCreateView) \
@@ -286,9 +323,11 @@
     x(TextureGetHeight) \
     x(TextureGetMipLevelCount) \
     x(TextureGetSampleCount) \
+    x(TextureGetTextureBindingViewDimension) \
     x(TextureGetUsage) \
     x(TextureGetWidth) \
     x(TextureSetLabel) \
+    x(TextureSetOwnershipForMemoryDump) \
     x(TextureAddRef) \
     x(TextureRelease) \
     /* Procs of TextureView */ \
