@@ -30,6 +30,13 @@ Result getSizeAndMakeBuffer(TextureTestContext* c, uint64_t* outSize, IBuffer** 
     return c->getDevice()->createBuffer(bufferDesc, nullptr, outBuffer);
 }
 
+/// WebGPU requires copies of depth/stencil textures to cover the entire subresource.
+bool isPartialCopyUnsupported(TextureTestContext* c)
+{
+    const FormatInfo& info = c->getTextureData().formatInfo;
+    return c->getDevice()->getDeviceType() == DeviceType::WGPU && (info.hasDepth || info.hasStencil);
+}
+
 GPU_TEST_CASE("cmd-copy-texture-to-buffer-full", D3D12 | Vulkan | Metal | WGPU | CUDA)
 {
     TextureTestOptions options(device);
@@ -257,6 +264,9 @@ GPU_TEST_CASE("cmd-copy-texture-to-buffer-offset", D3D12 | Vulkan | Metal | WGPU
         options,
         [](TextureTestContext* c)
         {
+            if (isPartialCopyUnsupported(c))
+                return;
+
             auto device = c->getDevice();
 
             // Get cpu side data.
@@ -362,6 +372,9 @@ GPU_TEST_CASE("cmd-copy-texture-to-buffer-sizeoffset", D3D12 | Vulkan | Metal | 
         options,
         [](TextureTestContext* c)
         {
+            if (isPartialCopyUnsupported(c))
+                return;
+
             auto device = c->getDevice();
 
             // Get cpu side data.
@@ -470,6 +483,9 @@ GPU_TEST_CASE("cmd-copy-texture-to-buffer-offset-mip1", D3D12 | Vulkan | Metal |
         options,
         [](TextureTestContext* c)
         {
+            if (isPartialCopyUnsupported(c))
+                return;
+
             auto device = c->getDevice();
 
             // Get cpu side data.
@@ -576,6 +592,9 @@ GPU_TEST_CASE("cmd-copy-texture-to-buffer-sizeoffset-mip1", D3D12 | Vulkan | Met
         options,
         [](TextureTestContext* c)
         {
+            if (isPartialCopyUnsupported(c))
+                return;
+
             auto device = c->getDevice();
 
             // Get cpu side data.

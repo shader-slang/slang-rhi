@@ -100,10 +100,11 @@ static const std::vector<Format> kSintFormats = {
     // Format::R64Sint, // TODO not supported yet
 };
 
-static const std::vector<Format> kDepthStencilFormats = {
+// Depth-only formats. Formats with a stencil aspect are not covered because the
+// texture test harness cannot pack or compare combined depth/stencil texels.
+static const std::vector<Format> kDepthFormats = {
     Format::D16Unorm,
     Format::D32Float,
-    Format::D32FloatS8Uint,
 };
 
 GPU_TEST_CASE("cmd-clear-texture-float-zero", D3D11 | D3D12 | Vulkan | Metal | CUDA | WGPU)
@@ -280,38 +281,35 @@ GPU_TEST_CASE("cmd-clear-texture-sint-pattern", D3D11 | D3D12 | Vulkan | Metal |
     );
 }
 
-GPU_TEST_CASE("cmd-clear-texture-depth-stencil", D3D11 | D3D12 | Vulkan | Metal)
+GPU_TEST_CASE("cmd-clear-texture-depth-stencil", D3D11 | D3D12 | Vulkan | Metal | WGPU)
 {
-#if 0
     TextureTestOptions options(device, 1);
     options.addVariants(
         TTShape::D2,
         TTArray::Both,
         TTMip::Both,
         TTMS::Off,
-        kDepthStencilFormats,
-        TextureUsage::DepthStencil
+        kDepthFormats,
+        TextureUsage::DepthStencil,
+        // The clear overwrites the whole texture. Skipping initialization lets the
+        // test run on WebGPU, which cannot upload data into Depth32Float.
+        TextureInitMode::None
     );
 
     runTextureTest(
         options,
         [device](TextureTestContext* c)
         {
-            printf("cmd-clear-texture-depth-stencil\n");
             ComPtr<ITexture> texture = c->getTexture();
             ComPtr<ICommandQueue> queue = device->getQueue(QueueType::Graphics);
             {
                 ComPtr<ICommandEncoder> encoder = queue->createCommandEncoder();
 
-                // Clear depth to 0.5 and stencil to 42
-                float depthValue = 0.5f;
-                uint8_t stencilValue = 42;
+                // 0.2 is exactly representable in D16Unorm (13107 / 65535), so the
+                // reference data matches regardless of the device's rounding mode.
+                float depthValue = 0.2f;
 
-                // Create a subresource range that covers all mips and array layers
-                SubresourceRange range = kEntireTexture;
-
-                // Clear both depth and stencil
-                encoder->clearTextureDepthStencil(texture, range, true, depthValue, true, stencilValue);
+                encoder->clearTextureDepthStencil(texture, kEntireTexture, true, depthValue, false, 0);
                 queue->submit(encoder->finish());
 
                 // Verify the clear values
@@ -322,7 +320,6 @@ GPU_TEST_CASE("cmd-clear-texture-depth-stencil", D3D11 | D3D12 | Vulkan | Metal)
             }
         }
     );
-#endif
 }
 
 /// Clears one mip of one layer and verifies that all other subresources retain their initial values.
