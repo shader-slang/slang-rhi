@@ -1210,8 +1210,11 @@ void TextureTestOptions::filterFormat(int state, TextureTestVariant variant)
         if (m_device->getDeviceType() == DeviceType::Metal && (info.hasDepth || info.hasStencil))
             return;
 
-        // WebGPU doesn't support writing into depth textures.
-        if (m_device->getDeviceType() == DeviceType::WGPU && (info.hasDepth || info.hasStencil))
+        // WebGPU doesn't support writing into depth textures (only full-subresource
+        // copies, and no copies into Depth32Float), so depth/stencil textures are
+        // only tested when the test doesn't need to initialize them.
+        if (m_device->getDeviceType() == DeviceType::WGPU && (info.hasDepth || info.hasStencil) &&
+            testTexture.initMode != TextureInitMode::None)
             return;
 
         // Skip texture types that don't support compression options.
