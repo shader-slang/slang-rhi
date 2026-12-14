@@ -199,7 +199,9 @@ enum class DeviceType
     x(ArgumentBufferTier2,                      "argument-buffer-tier-2"                        ) \
     x(ResidencySet,                             "residency-set"                                 ) \
     /* CUDA specific features */                                                                  \
-    x(AtomicBfloat16,                           "atomic-bfloat16"                               )
+    x(AtomicBfloat16,                           "atomic-bfloat16"                               ) \
+    /* WebGPU specific features */                                                                \
+    x(TextureFormatsTier2,                      "texture-formats-tier2"                         )
 // clang-format on
 
 #define SLANG_RHI_FEATURE_X(e, _) e,
