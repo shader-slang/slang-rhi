@@ -1181,6 +1181,7 @@ if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
         tests/test-texture-from-handle.cpp
         tests/test-texture-layout.cpp
         tests/test-texture-shared.cpp
+        tests/test-texture-sample-cube.cpp
         tests/test-texture-types.cpp
         tests/test-texture-view-3d.cpp
         tests/test-texture-view.cpp
