@@ -57,9 +57,17 @@ class PipelineResolver
 {
 public:
     /// Resolve the virtual pipelines referenced by a command list and patch its commands.
-    explicit PipelineResolver(Device* device, CommandList* commandList)
+    PipelineResolver(Device* device, CommandList* commandList)
         : m_device(device)
         , m_commandList(commandList)
+    {
+    }
+
+    /// Resolve a list of pipelines ahead of use. Pipelines that are not virtual or that
+    /// require specialization are ignored.
+    PipelineResolver(Device* device, std::span<Pipeline* const> pipelines)
+        : m_device(device)
+        , m_pipelines(pipelines)
     {
     }
 
@@ -157,51 +165,74 @@ private:
         }
     }
 
-    /// Collect the virtual pipelines referenced by the command list, deduplicated by pipeline key, and patch
-    /// the commands that already reference a concrete pipeline.
+    /// Collect the deduplicated requests for the virtual pipelines to resolve, patching commands that already
+    /// reference a concrete pipeline. Prepared pipelines are only resolved when they are virtual and do not
+    /// require specialization.
     Result collectRequests()
     {
-        std::unordered_map<PipelineKey, size_t, PipelineKeyHasher> requestMap;
-
-        for (auto command = m_commandList->getCommands(); command; command = command->next)
+        if (m_commandList)
         {
-            Pipeline* pipeline;
-            ExtendedShaderObjectTypeListObject* specializationArgs;
-            getCommandPipeline(m_commandList, command, pipeline, specializationArgs);
-            if (!pipeline)
-                continue;
-            if (!pipeline->isVirtual())
+            for (auto command = m_commandList->getCommands(); command; command = command->next)
             {
-                patchCommand(m_commandList, command, pipeline);
-                continue;
+                Pipeline* pipeline;
+                ExtendedShaderObjectTypeListObject* specializationArgs;
+                getCommandPipeline(m_commandList, command, pipeline, specializationArgs);
+                if (!pipeline)
+                    continue;
+                if (!pipeline->isVirtual())
+                {
+                    patchCommand(m_commandList, command, pipeline);
+                    continue;
+                }
+                SLANG_RETURN_ON_FAIL(addRequest(pipeline, specializationArgs, command));
             }
-
-            PipelineKey key(pipeline);
-            bool isSpecializable = pipeline->m_program->isSpecializable();
-            if (isSpecializable)
-            {
-                if (!specializationArgs)
-                    return SLANG_FAIL;
-                for (ShaderComponentID componentID : specializationArgs->componentIDs)
-                    key.specializationArgs.push_back(componentID);
-            }
-            key.updateHash();
-
-            auto [it, inserted] = requestMap.emplace(key, m_requests.size());
-            if (inserted)
-            {
-                PipelineRequest request;
-                request.key = key;
-                request.pipeline = pipeline;
-                request.specializationArgs = specializationArgs;
-                if (isSpecializable)
-                    request.concretePipeline = m_device->m_shaderCache.getSpecializedPipeline(key);
-                else
-                    request.concretePipeline = pipeline->getConcretePipeline();
-                m_requests.push_back(std::move(request));
-            }
-            m_requests[it->second].commands.push_back(command);
         }
+        else
+        {
+            for (Pipeline* pipeline : m_pipelines)
+            {
+                if (!pipeline->isVirtual() || pipeline->m_program->isSpecializable())
+                    continue;
+                SLANG_RETURN_ON_FAIL(addRequest(pipeline, nullptr, nullptr));
+            }
+        }
+        return SLANG_OK;
+    }
+
+    /// Add a virtual pipeline to resolve, keyed by pipeline and specialization arguments. `command` is the
+    /// command to patch with the concrete pipeline, or null for a pipeline prepared ahead of use.
+    Result addRequest(
+        Pipeline* pipeline,
+        ExtendedShaderObjectTypeListObject* specializationArgs,
+        const CommandList::CommandSlot* command
+    )
+    {
+        PipelineKey key(pipeline);
+        bool isSpecializable = pipeline->m_program->isSpecializable();
+        if (isSpecializable)
+        {
+            if (!specializationArgs)
+                return SLANG_FAIL;
+            for (ShaderComponentID componentID : specializationArgs->componentIDs)
+                key.specializationArgs.push_back(componentID);
+        }
+        key.updateHash();
+
+        auto [it, inserted] = m_requestMap.emplace(key, m_requests.size());
+        if (inserted)
+        {
+            PipelineRequest request;
+            request.key = key;
+            request.pipeline = pipeline;
+            request.specializationArgs = specializationArgs;
+            if (isSpecializable)
+                request.concretePipeline = m_device->m_shaderCache.getSpecializedPipeline(key);
+            else
+                request.concretePipeline = pipeline->getConcretePipeline();
+            m_requests.push_back(std::move(request));
+        }
+        if (command)
+            m_requests[it->second].commands.push_back(command);
         return SLANG_OK;
     }
 
@@ -345,9 +376,12 @@ private:
 
     Device* m_device;
     CommandList* m_commandList = nullptr;
+    std::span<Pipeline* const> m_pipelines;
     /// Whether compilation and pipeline creation use the task pool. Otherwise everything resolves serially.
     bool m_parallel = false;
     std::vector<PipelineRequest> m_requests;
+    /// Maps a pipeline key to its index in m_requests.
+    std::unordered_map<PipelineKey, size_t, PipelineKeyHasher> m_requestMap;
     std::vector<ProgramWork> m_programs;
 };
 
@@ -356,6 +390,12 @@ private:
 Result resolvePipelines(Device* device, CommandList* commandList)
 {
     PipelineResolver resolver(device, commandList);
+    return resolver.resolve();
+}
+
+Result preparePipelines(Device* device, std::span<Pipeline* const> pipelines)
+{
+    PipelineResolver resolver(device, pipelines);
     return resolver.resolve();
 }
 

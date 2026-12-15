@@ -5,6 +5,7 @@
 #include "heap.h"
 #include "resource-heap.h"
 #include "debug-layer/debug-device.h"
+#include "pipeline-resolver.h"
 
 #include <algorithm>
 #include <cstdarg>
@@ -625,6 +626,31 @@ Result Device::createRayTracingPipeline(const RayTracingPipelineDesc& desc, IRay
         SLANG_RETURN_ON_FAIL(program->compileShaders(this));
         return createRayTracingPipeline2(desc, outPipeline);
     }
+}
+
+Result Device::preparePipelines(uint32_t pipelineCount, IPipeline* const* pipelines)
+{
+    if (pipelineCount == 0)
+        return SLANG_OK;
+    if (!pipelines)
+        return SLANG_E_INVALID_ARG;
+
+    // The caller owns the pipelines it passes and keeps them alive across this call.
+    std::vector<Pipeline*> pipelineList;
+    pipelineList.reserve(pipelineCount);
+    for (uint32_t i = 0; i < pipelineCount; i++)
+    {
+        Pipeline* pipeline = Pipeline::fromInterface(pipelines[i]);
+        // Pipelines are compiled with and published by their owning device only.
+        if (!pipeline || pipeline->getDevice() != this)
+            return SLANG_E_INVALID_ARG;
+        pipelineList.push_back(pipeline);
+    }
+
+    SLANG_RETURN_ON_FAIL(pushCudaContext());
+    Result result = rhi::preparePipelines(this, pipelineList);
+    Result popResult = popCudaContext();
+    return SLANG_SUCCEEDED(result) ? popResult : result;
 }
 
 Result Device::getCompilationReportList(ISlangBlob** outReportListBlob)

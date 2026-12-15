@@ -144,6 +144,10 @@ public:
         const RayTracingPipelineDesc& desc,
         IRayTracingPipeline** outPipeline
     ) override;
+    virtual SLANG_NO_THROW Result SLANG_MCALL preparePipelines(
+        uint32_t pipelineCount,
+        IPipeline* const* pipelines
+    ) override;
     virtual SLANG_NO_THROW Result SLANG_MCALL getCompilationReportList(ISlangBlob** outReportListBlob) override;
     virtual SLANG_NO_THROW Result SLANG_MCALL readTexture(
         ITexture* texture,
