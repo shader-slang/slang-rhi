@@ -49,7 +49,10 @@ ShaderTableImpl::PipelineData* ShaderTableImpl::getPipelineData(RayTracingPipeli
         // Get the entry point index and parameter size for this raygen shader, if it exists in the root layout.
         const std::string& entryPointName = m_rayGenShaderEntryPointNames[i];
         uint32_t entryPointIndex = findEntryPointIndexByName(pipeline, entryPointName);
-        size_t paramsSize = entryPointIndex == uint32_t(-1) ? 0 : rootLayout->getEntryPoint(entryPointIndex).paramsSize;
+        // Separately compiled stages can be absent from the global scope used for the root layout.
+        size_t paramsSize = entryPointIndex < rootLayout->getEntryPointCount()
+                                ? rootLayout->getEntryPoint(entryPointIndex).paramsSize
+                                : 0;
 
         // Record size = handle + params, considering any shader record overwrite
         uint32_t recordSize = handleSize + (uint32_t)paramsSize;
