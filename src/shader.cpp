@@ -78,7 +78,21 @@ Result ShaderProgram::init()
     if (!session)
         return SLANG_E_INVALID_ARG;
 
-    if (m_desc.linkingStyle == LinkingStyle::SingleProgram && m_desc.slangEntryPointCount == 0)
+    if (m_desc.linkingStyle == LinkingStyle::SingleProgramWithCallables)
+    {
+        if (!slangGlobalScope)
+            return SLANG_E_INVALID_ARG;
+        for (const auto& callable : slangEntryPoints)
+        {
+            auto layout = callable->getLayout();
+            if (!layout || layout->getEntryPointCount() != 1 ||
+                layout->getEntryPointByIndex(0)->getStage() != SLANG_STAGE_CALLABLE)
+                return SLANG_E_INVALID_ARG;
+        }
+        linkedProgram = slangGlobalScope;
+        linkedEntryPoints = slangEntryPoints;
+    }
+    else if (m_desc.linkingStyle == LinkingStyle::SingleProgram && m_desc.slangEntryPointCount == 0)
     {
         linkedProgram = m_desc.slangGlobalScope;
     }
@@ -179,7 +193,7 @@ Result ShaderProgram::prepareEntryPointCompilation(Device* device, std::vector<C
         return SLANG_OK;
     };
 
-    if (linkedEntryPoints.size() == 0)
+    if (linkedEntryPoints.empty() || m_desc.linkingStyle == LinkingStyle::SingleProgramWithCallables)
     {
         auto programReflection = linkedProgram->getLayout();
         if (!programReflection)
@@ -189,12 +203,9 @@ Result ShaderProgram::prepareEntryPointCompilation(Device* device, std::vector<C
             SLANG_RETURN_ON_FAIL(appendEntryPoint(linkedProgram, i));
         }
     }
-    else
+    for (auto& entryPoint : linkedEntryPoints)
     {
-        for (auto& entryPoint : linkedEntryPoints)
-        {
-            SLANG_RETURN_ON_FAIL(appendEntryPoint(entryPoint, 0));
-        }
+        SLANG_RETURN_ON_FAIL(appendEntryPoint(entryPoint, 0));
     }
 
     return SLANG_OK;

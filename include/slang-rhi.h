@@ -313,7 +313,12 @@ enum class LinkingStyle
     SingleProgram,
 
     // Link and compile each entry-point individually, potentially with different specializations.
-    SeparateEntryPointCompilation
+    SeparateEntryPointCompilation,
+
+    // Compile the linked ray tracing program in slangGlobalScope and append independently
+    // linked callable shaders. The global scope supplies all reflection. Each callable
+    // must use compatible global bindings and must not require local shader arguments.
+    SingleProgramWithCallables
 };
 
 struct ShaderProgramDesc
@@ -336,7 +341,8 @@ struct ShaderProgramDesc
 
     // Number of separate entry point components in the `slangEntryPoints` array to link in.
     // If set to 0, then `slangGlobalScope` must contain Slang EntryPoint components.
-    // If not 0, then `slangGlobalScope` must not contain any EntryPoint components.
+    // If not 0, then `slangGlobalScope` must not contain any EntryPoint components,
+    // except when using SingleProgramWithCallables.
     uint32_t slangEntryPointCount = 0;
 
     const char* label = nullptr;
