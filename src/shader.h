@@ -125,6 +125,18 @@ public:
     /// Performs the concurrency-safe backend code generation operation for one prepared entry point.
     virtual Result compileEntryPoint(Device* device, CompiledEntryPoint& entryPoint, bool measureCompilerTime);
 
+    /// An entry point to generate code for, with the program it belongs to.
+    struct EntryPointCompilation
+    {
+        ShaderProgram* program;
+        CompiledEntryPoint* entryPoint;
+    };
+
+    /// Generate code for prepared entry points, which may belong to several programs, then report each
+    /// compilation on the calling thread. Uses the task pool if `parallel` is set. The outcome of each entry
+    /// point is stored in its `result`.
+    static void compileEntryPoints(Device* device, std::span<const EntryPointCompilation> work, bool parallel);
+
     /// Reports diagnostics and timing on the caller thread.
     void reportEntryPointCompilation(Device* device, const CompiledEntryPoint& entryPoint);
 

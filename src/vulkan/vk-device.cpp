@@ -853,6 +853,8 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
 {
     SLANG_RETURN_ON_FAIL(Device::initialize(desc));
 
+    m_supportsParallelPipelineCreation = true;
+
     // During shutdown we need to know if existing device handles were used.
     m_existingDeviceHandles = desc.existingDeviceHandles;
 

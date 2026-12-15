@@ -12,6 +12,12 @@
 using namespace rhi;
 using namespace rhi::testing;
 
+// GCC reports a false -Wmaybe-uninitialized for the pipeline's members when std::optional::emplace()
+// is inlined after reset() in Release builds.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
 TEST_CASE("shader-cache-pipeline-address-reuse")
 {
     ShaderCache cache;
@@ -50,6 +56,10 @@ TEST_CASE("shader-cache-pipeline-address-reuse")
     otherArguments.updateHash();
     CHECK_FALSE(cache.getSpecializedPipeline(otherArguments));
 }
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 class VirtualShaderCache : public IPersistentCache
 {
