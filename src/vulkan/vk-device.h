@@ -29,12 +29,6 @@ struct CalibratedTimestampSupport
 class DeviceImpl : public Device
 {
 public:
-    virtual bool canCreatePipelineOnTaskPool(const Pipeline* pipeline) const override
-    {
-        SLANG_UNUSED(pipeline);
-        return true;
-    }
-
     using Device::readBuffer;
 
     Result initVulkanInstance(
@@ -275,6 +269,8 @@ public:
     VkDebugUtilsMessengerEXT m_debugReportCallback = VK_NULL_HANDLE;
 
     VkDevice m_device = VK_NULL_HANDLE;
+    /// VK_KHR_deferred_host_operations is enabled and its entry points are available.
+    bool m_hasDeferredHostOperations = false;
     bool m_supportsImageView2DOn3DImage = true;
     /// VkPhysicalDeviceMaintenance4Properties::maxBufferSize (core in Vulkan 1.3).
     VkDeviceSize m_maxBufferSize = 0;

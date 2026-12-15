@@ -7,9 +7,13 @@
 
 #include "core/static_vector.h"
 #include "core/sha1.h"
+#include "core/task-pool.h"
 
+#include <algorithm>
+#include <chrono>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace rhi::vk {
@@ -916,6 +920,150 @@ inline uint32_t findEntryPointIndexByName(
 }
 
 
+/// Wait between two joins of a deferred operation that found no work for the calling thread.
+/// Yields for the first attempts, so short waits stay responsive, then sleeps with a growing interval of up to
+/// 1 ms, so a thread waiting for long-running work on other threads does not occupy a core.
+static void backOffDeferredOperationJoin(uint32_t attempt)
+{
+    static constexpr uint32_t kYieldAttempts = 16;
+    if (attempt < kYieldAttempts)
+    {
+        std::this_thread::yield();
+        return;
+    }
+    uint32_t shift = std::min(attempt - kYieldAttempts, 5u);
+    std::this_thread::sleep_for(std::chrono::microseconds(std::min(50u << shift, 1000u)));
+}
+
+/// Join a deferred operation on the owning thread until it has completed.
+///
+/// Joining keeps going while the operation is incomplete: VK_THREAD_IDLE_KHR means more work may become
+/// available later, and VK_THREAD_DONE_KHR means other threads are still completing it. A failed join (e.g.
+/// VK_ERROR_OUT_OF_HOST_MEMORY) can leave the operation incomplete, and its result is then VK_NOT_READY, which
+/// must not be reported as success. Give up once joining has failed repeatedly in a row, so a persistent failure
+/// (e.g. out of memory or device loss) cannot hang the calling thread, which may hold the device's pipeline
+/// resolution lock.
+///
+/// Returns the last join error, or VK_SUCCESS if joining never failed.
+static VkResult joinDeferredOperationUntilComplete(DeviceImpl* device, VkDeferredOperationKHR operation)
+{
+    static constexpr uint32_t kMaxConsecutiveFailedJoins = 64;
+    auto& api = device->m_api;
+
+    uint32_t consecutiveFailedJoins = 0;
+    VkResult lastJoinError = VK_SUCCESS;
+    for (uint32_t attempt = 0; api.vkGetDeferredOperationResultKHR(device->m_device, operation) == VK_NOT_READY;
+         ++attempt)
+    {
+        VkResult joinResult = api.vkDeferredOperationJoinKHR(device->m_device, operation);
+        if (joinResult < 0)
+        {
+            lastJoinError = joinResult;
+            if (++consecutiveFailedJoins >= kMaxConsecutiveFailedJoins)
+                break;
+        }
+        else
+        {
+            consecutiveFailedJoins = 0;
+        }
+        // VK_SUCCESS means this thread completed the operation, so the loop condition ends it.
+        if (joinResult != VK_SUCCESS)
+            backOffDeferredOperationJoin(attempt);
+    }
+    return lastJoinError;
+}
+
+/// Execute a deferred operation using the calling thread and available task-pool workers.
+/// Returns the result of the deferred command. Sets `outCompleted` to false if the operation could not be
+/// completed because joining it kept failing; it must then not be destroyed, and an error is returned.
+static VkResult executeDeferredOperation(DeviceImpl* device, VkDeferredOperationKHR operation, bool& outCompleted)
+{
+    auto& api = device->m_api;
+
+    ITaskPool* taskPool = globalTaskPool();
+    uint32_t maxConcurrency = api.vkGetDeferredOperationMaxConcurrencyKHR(device->m_device, operation);
+    // The calling thread always joins, so only request additional helpers from the pool.
+    uint32_t maxHelpers = maxConcurrency > 1 ? maxConcurrency - 1 : 0;
+
+    // Helpers that start after the owning thread stopped joining skip the join, and the call only returns once
+    // every helper that joined has returned. The implementation may read the create info, which lives on the
+    // caller's stack, until the operation completes, so no thread may still be executing it afterwards.
+    VkResult lastJoinError = VK_SUCCESS;
+    runWorkSharing(
+        taskPool,
+        maxHelpers,
+        [&]()
+        {
+            lastJoinError = joinDeferredOperationUntilComplete(device, operation);
+        },
+        // A helper joins once and returns as soon as the driver has no work for it (VK_THREAD_IDLE_KHR) or the
+        // operation is done, so it never occupies a worker while waiting.
+        [device, operation]()
+        {
+            device->m_api.vkDeferredOperationJoinKHR(device->m_device, operation);
+        }
+    );
+
+    VkResult result = api.vkGetDeferredOperationResultKHR(device->m_device, operation);
+    outCompleted = result != VK_NOT_READY;
+    if (!outCompleted)
+    {
+        device->handleMessage(
+            DebugMessageType::Error,
+            DebugMessageSource::Layer,
+            "Failed to complete a deferred ray-tracing pipeline creation: joining the deferred operation kept "
+            "failing. The deferred operation is leaked."
+        );
+        return lastJoinError;
+    }
+    return result;
+}
+
+/// Create a ray-tracing pipeline, distributing the driver's compilation work across the task pool
+/// using VK_KHR_deferred_host_operations when available.
+static VkResult createRayTracingPipelineWithDeferredOperation(
+    DeviceImpl* device,
+    VkRayTracingPipelineCreateInfoKHR* createInfo,
+    VkPipeline* outPipeline
+)
+{
+    auto& api = device->m_api;
+
+    VkDeferredOperationKHR operation = VK_NULL_HANDLE;
+    if (device->m_hasDeferredHostOperations)
+    {
+        if (api.vkCreateDeferredOperationKHR(device->m_device, nullptr, &operation) != VK_SUCCESS)
+            operation = VK_NULL_HANDLE;
+    }
+
+    VkResult result = api.vkCreateRayTracingPipelinesKHR(
+        device->m_device,
+        operation,
+        VK_NULL_HANDLE,
+        1,
+        createInfo,
+        nullptr,
+        outPipeline
+    );
+
+    if (operation != VK_NULL_HANDLE)
+    {
+        bool completed = true;
+        if (result == VK_OPERATION_DEFERRED_KHR)
+            result = executeDeferredOperation(device, operation, completed);
+        else if (result == VK_OPERATION_NOT_DEFERRED_KHR)
+            result = VK_SUCCESS;
+        // An operation that could not be completed must not be destroyed, so it is leaked. Its pipeline is not
+        // available.
+        if (completed)
+            api.vkDestroyDeferredOperationKHR(device->m_device, operation, nullptr);
+        else
+            *outPipeline = VK_NULL_HANDLE;
+    }
+
+    return result;
+}
+
 Result DeviceImpl::createRayTracingPipeline2(const RayTracingPipelineDesc& desc, IRayTracingPipeline** outPipeline)
 {
     TimePoint startTime = Timer::now();
@@ -1032,18 +1180,7 @@ Result DeviceImpl::createRayTracingPipeline2(const RayTracingPipelineDesc& desc,
         createPipelineWithCache<VkRayTracingPipelineCreateInfoKHR>(
             this,
             &createInfo,
-            [](DeviceImpl* device, VkRayTracingPipelineCreateInfoKHR* createInfo2, VkPipeline* pipeline) -> VkResult
-            {
-                return device->m_api.vkCreateRayTracingPipelinesKHR(
-                    device->m_device,
-                    VK_NULL_HANDLE,
-                    VK_NULL_HANDLE,
-                    1,
-                    createInfo2,
-                    nullptr,
-                    pipeline
-                );
-            },
+            createRayTracingPipelineWithDeferredOperation,
             &vkPipeline,
             cached,
             cacheSize,

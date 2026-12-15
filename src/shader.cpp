@@ -1,6 +1,7 @@
 #include "shader.h"
 
 #include "core/sha1.h"
+#include "core/task-pool.h"
 #include "rhi-shared.h"
 #include "synthetic-resource-bindings.h"
 
@@ -132,29 +133,54 @@ Result ShaderProgram::compileShaders(Device* device)
     if (m_compiledShaders)
         return SLANG_OK;
 
-    if (device->getInfo().deviceType == DeviceType::CPU)
-    {
-        // CPU device does not need to compile shaders.
-        m_compiledShaders = true;
-        return SLANG_OK;
-    }
-
     std::vector<CompiledEntryPoint> entryPoints;
     SLANG_RETURN_ON_FAIL(prepareEntryPointCompilation(device, entryPoints));
+
+    // In Parallel mode, generate code for each entry point in parallel (e.g. the raygen, miss and hit shaders of a
+    // ray-tracing program).
+    std::vector<EntryPointCompilation> work;
     for (auto& entryPoint : entryPoints)
-    {
-        entryPoint.result = compileEntryPoint(device, entryPoint, true);
-        reportEntryPointCompilation(device, entryPoint);
+        work.push_back({this, &entryPoint});
+    compileEntryPoints(device, work, device->m_pipelineCompilationMode == PipelineCompilationMode::Parallel);
+
+    for (const auto& entryPoint : entryPoints)
         SLANG_RETURN_ON_FAIL(entryPoint.result);
-    }
 
     SLANG_RETURN_ON_FAIL(installCompiledEntryPoints(entryPoints));
     return SLANG_OK;
 }
 
+void ShaderProgram::compileEntryPoints(Device* device, std::span<const EntryPointCompilation> work, bool parallel)
+{
+    // Slang only exposes cumulative global compiler timing, so per-entry-point compiler time can only be measured
+    // when nothing else compiles at the same time. Compilation reports therefore only include compiler time when
+    // the entry points compile serially.
+    ITaskPool* taskPool = globalTaskPool();
+    parallel = parallel && work.size() > 1 && taskPool->getWorkerCount() > 0;
+    bool measureCompilerTime = !parallel;
+    parallelFor(
+        taskPool,
+        work.size(),
+        [&](size_t i)
+        {
+            work[i].entryPoint->result =
+                work[i].program->compileEntryPoint(device, *work[i].entryPoint, measureCompilerTime);
+        },
+        parallel
+    );
+
+    for (const auto& item : work)
+        item.program->reportEntryPointCompilation(device, *item.entryPoint);
+}
+
 Result ShaderProgram::prepareEntryPointCompilation(Device* device, std::vector<CompiledEntryPoint>& outEntryPoints)
 {
     outEntryPoints.clear();
+
+    // The CPU device runs the Slang-compiled host code directly and has no entry points to generate code for.
+    // Installing an empty list still marks the program as compiled.
+    if (device->getInfo().deviceType == DeviceType::CPU)
+        return SLANG_OK;
 
     auto appendEntryPoint = [&](slang::IComponentType* componentType, uint32_t entryPointIndex) -> Result
     {

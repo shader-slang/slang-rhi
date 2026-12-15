@@ -33,6 +33,8 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
 {
     SLANG_RETURN_ON_FAIL(Device::initialize(desc));
 
+    m_supportsParallelPipelineCreation = true;
+
     // Rather than statically link against D3D, we load it dynamically.
     SharedLibraryHandle d3dModule;
 #if SLANG_WINDOWS_FAMILY

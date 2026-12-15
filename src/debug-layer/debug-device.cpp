@@ -5,6 +5,7 @@
 #include "debug-helper-functions.h"
 #include "debug-resource-heap.h"
 #include "../resource-heap.h"
+#include "../pipeline.h"
 #include "debug-query.h"
 #include "debug-shader-object.h"
 
@@ -1251,6 +1252,36 @@ Result DebugDevice::createRayTracingPipeline(const RayTracingPipelineDesc& desc,
     }
 
     return baseObject->createRayTracingPipeline(patchedDesc, outPipeline);
+}
+
+Result DebugDevice::preparePipelines(uint32_t pipelineCount, IPipeline* const* pipelines)
+{
+    SLANG_RHI_DEBUG_API(IDevice, preparePipelines);
+
+    if (pipelineCount > 0)
+    {
+        if (!pipelines)
+        {
+            RHI_VALIDATION_ERROR("'pipelines' must not be null when 'pipelineCount' is not 0.");
+            return SLANG_E_INVALID_ARG;
+        }
+        for (uint32_t i = 0; i < pipelineCount; i++)
+        {
+            if (!pipelines[i])
+            {
+                RHI_VALIDATION_ERROR_FORMAT("'pipelines[%u]' must not be null.", i);
+                return SLANG_E_INVALID_ARG;
+            }
+            Pipeline* pipeline = Pipeline::fromInterface(pipelines[i]);
+            if (!pipeline || static_cast<IDevice*>(pipeline->getDevice()) != baseObject.get())
+            {
+                RHI_VALIDATION_ERROR_FORMAT("'pipelines[%u]' was not created by this device.", i);
+                return SLANG_E_INVALID_ARG;
+            }
+        }
+    }
+
+    return baseObject->preparePipelines(pipelineCount, pipelines);
 }
 
 Result DebugDevice::getCompilationReportList(ISlangBlob** outReportListBlob)

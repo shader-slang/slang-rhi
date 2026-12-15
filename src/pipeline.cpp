@@ -10,11 +10,47 @@ namespace {
 std::atomic<uint64_t> s_nextPipelineCacheId{1};
 }
 
-Pipeline::Pipeline(Device* device)
+Pipeline::Pipeline(Device* device, bool isVirtual)
     : DeviceChild(device)
     , m_specializationCacheId(s_nextPipelineCacheId.fetch_add(1, std::memory_order_relaxed))
+    , m_isVirtual(isVirtual)
 {
     SLANG_RHI_ASSERT(m_specializationCacheId != 0);
+}
+
+Pipeline* Pipeline::fromInterface(IPipeline* pipeline)
+{
+    if (!pipeline)
+        return nullptr;
+    ComPtr<IRenderPipeline> renderPipeline;
+    if (SLANG_SUCCEEDED(pipeline->queryInterface(IRenderPipeline::getTypeGuid(), (void**)renderPipeline.writeRef())))
+        return dynamic_cast<RenderPipeline*>(renderPipeline.get());
+    ComPtr<IComputePipeline> computePipeline;
+    if (SLANG_SUCCEEDED(pipeline->queryInterface(IComputePipeline::getTypeGuid(), (void**)computePipeline.writeRef())))
+        return dynamic_cast<ComputePipeline*>(computePipeline.get());
+    ComPtr<IRayTracingPipeline> rayTracingPipeline;
+    if (SLANG_SUCCEEDED(
+            pipeline->queryInterface(IRayTracingPipeline::getTypeGuid(), (void**)rayTracingPipeline.writeRef())
+        ))
+        return dynamic_cast<RayTracingPipeline*>(rayTracingPipeline.get());
+    return nullptr;
+}
+
+void Pipeline::setConcretePipeline(Pipeline* pipeline)
+{
+    SLANG_RHI_ASSERT(m_isVirtual);
+    m_concretePipelineRef = pipeline;
+    // Publish last: readers outside pipeline resolution observe the pipeline only once it is owned.
+    m_concretePipeline.store(pipeline, std::memory_order_release);
+}
+
+Result Pipeline::getVirtualNativeHandle(NativeHandle* outHandle)
+{
+    *outHandle = {};
+    Pipeline* concretePipeline = getConcretePipeline();
+    if (!concretePipeline)
+        return SLANG_E_NOT_AVAILABLE;
+    return concretePipeline->getPipelineInterface()->getNativeHandle(outHandle);
 }
 
 // ----------------------------------------------------------------------------
@@ -29,8 +65,8 @@ IPipeline* RenderPipeline::getInterface(const Guid& guid)
     return nullptr;
 }
 
-RenderPipeline::RenderPipeline(Device* device, const RenderPipelineDesc& desc)
-    : Pipeline(device)
+RenderPipeline::RenderPipeline(Device* device, const RenderPipelineDesc& desc, bool isVirtual)
+    : Pipeline(device, isVirtual)
     , m_desc(desc)
 {
     m_descHolder.holdList(m_desc.targets, m_desc.targetCount);
@@ -44,14 +80,13 @@ RenderPipeline::RenderPipeline(Device* device, const RenderPipelineDesc& desc)
 // ----------------------------------------------------------------------------
 
 VirtualRenderPipeline::VirtualRenderPipeline(Device* device, const RenderPipelineDesc& desc)
-    : RenderPipeline(device, desc)
+    : RenderPipeline(device, desc, true)
 {
 }
 
 Result VirtualRenderPipeline::getNativeHandle(NativeHandle* outHandle)
 {
-    *outHandle = {};
-    return SLANG_E_NOT_AVAILABLE;
+    return getVirtualNativeHandle(outHandle);
 }
 
 // ----------------------------------------------------------------------------
@@ -66,8 +101,8 @@ IPipeline* ComputePipeline::getInterface(const Guid& guid)
     return nullptr;
 }
 
-ComputePipeline::ComputePipeline(Device* device, const ComputePipelineDesc& desc)
-    : Pipeline(device)
+ComputePipeline::ComputePipeline(Device* device, const ComputePipelineDesc& desc, bool isVirtual)
+    : Pipeline(device, isVirtual)
     , m_desc(desc)
 {
     m_descHolder.holdString(m_desc.label);
@@ -80,14 +115,13 @@ ComputePipeline::ComputePipeline(Device* device, const ComputePipelineDesc& desc
 // ----------------------------------------------------------------------------
 
 VirtualComputePipeline::VirtualComputePipeline(Device* device, const ComputePipelineDesc& desc)
-    : ComputePipeline(device, desc)
+    : ComputePipeline(device, desc, true)
 {
 }
 
 Result VirtualComputePipeline::getNativeHandle(NativeHandle* outHandle)
 {
-    *outHandle = {};
-    return SLANG_E_NOT_AVAILABLE;
+    return getVirtualNativeHandle(outHandle);
 }
 
 // ----------------------------------------------------------------------------
@@ -102,8 +136,8 @@ IPipeline* RayTracingPipeline::getInterface(const Guid& guid)
     return nullptr;
 }
 
-RayTracingPipeline::RayTracingPipeline(Device* device, const RayTracingPipelineDesc& desc)
-    : Pipeline(device)
+RayTracingPipeline::RayTracingPipeline(Device* device, const RayTracingPipelineDesc& desc, bool isVirtual)
+    : Pipeline(device, isVirtual)
     , m_desc(desc)
 {
     // A deferred or specializable pipeline may compile after the caller's descriptor chain
@@ -135,14 +169,13 @@ RayTracingPipeline::RayTracingPipeline(Device* device, const RayTracingPipelineD
 // ----------------------------------------------------------------------------
 
 VirtualRayTracingPipeline::VirtualRayTracingPipeline(Device* device, const RayTracingPipelineDesc& desc)
-    : RayTracingPipeline(device, desc)
+    : RayTracingPipeline(device, desc, true)
 {
 }
 
 Result VirtualRayTracingPipeline::getNativeHandle(NativeHandle* outHandle)
 {
-    *outHandle = {};
-    return SLANG_E_NOT_AVAILABLE;
+    return getVirtualNativeHandle(outHandle);
 }
 
 } // namespace rhi
