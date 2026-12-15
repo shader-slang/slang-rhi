@@ -9,7 +9,6 @@
 #include "core/task-pool.h"
 
 #include <algorithm>
-#include <atomic>
 
 namespace rhi::cpu {
 
@@ -245,7 +244,6 @@ void CommandExecutor::cmdDispatchCompute(const commands::DispatchCompute& cmd)
         int axis;
         uint32_t extent;
         uint32_t sliceCount;
-        std::atomic<uint32_t> nextSlice{0};
 
         void runSlice(uint32_t i)
         {
@@ -255,13 +253,6 @@ void CommandExecutor::cmdDispatchCompute(const commands::DispatchCompute& cmd)
             start[axis] = uint32_t(uint64_t(extent) * i / sliceCount);
             end[axis] = uint32_t(uint64_t(extent) * (i + 1) / sliceCount);
             func(&input, entryPointData, globalData);
-        }
-
-        static void run(void* payload)
-        {
-            DispatchContext* ctx = static_cast<DispatchContext*>(payload);
-            for (uint32_t i; (i = ctx->nextSlice.fetch_add(1, std::memory_order_relaxed)) < ctx->sliceCount;)
-                ctx->runSlice(i);
         }
     };
 
@@ -304,14 +295,15 @@ void CommandExecutor::cmdDispatchCompute(const commands::DispatchCompute& cmd)
     }
     ctx.sliceCount = uint32_t(std::min<uint64_t>(sliceCount, 4 * uint64_t(workerCount + 1)));
 
-    // At most one pool task per worker; the submitting thread runs slices too. The context lives
-    // on this stack frame, so wait for the tasks before returning.
-    uint32_t taskCount = std::min(ctx.sliceCount - 1, workerCount);
-    ITaskPool::TaskGroupHandle taskGroup = taskPool->createTaskGroup();
-    for (uint32_t i = 0; i < taskCount; ++i)
-        taskPool->releaseTask(taskPool->submitTask(DispatchContext::run, &ctx, nullptr, taskGroup));
-    DispatchContext::run(&ctx);
-    taskPool->waitAndReleaseTaskGroup(taskGroup);
+    // At most one helper per worker; the submitting thread runs slices too.
+    parallelFor(
+        taskPool,
+        ctx.sliceCount,
+        [&](size_t i)
+        {
+            ctx.runSlice(uint32_t(i));
+        }
+    );
 }
 
 void CommandExecutor::cmdDispatchComputeIndirect(const commands::DispatchComputeIndirect& cmd)
