@@ -1226,15 +1226,13 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     DeviceImpl* device = getDevice<DeviceImpl>();
 
     // Wait for fences.
-    for (uint32_t i = 0; i < desc.waitFenceCount; ++i)
+    // WebGPU has no queue-side wait, and fences are signaled on the host,
+    // so block until every wait fence reaches its value before submitting.
+    if (desc.waitFenceCount > 0)
     {
-        // TODO: wait for fence
-        uint64_t fenceValue;
-        SLANG_RETURN_ON_FAIL(desc.waitFences[i]->getCurrentValue(&fenceValue));
-        if (fenceValue < desc.waitFenceValues[i])
-        {
-            return SLANG_FAIL;
-        }
+        SLANG_RETURN_ON_FAIL(
+            device->waitForFences(desc.waitFenceCount, desc.waitFences, desc.waitFenceValues, true, kTimeoutInfinite)
+        );
     }
 
     // Submit command buffers.

@@ -1,5 +1,8 @@
 #include "testing.h"
 
+#include <chrono>
+#include <thread>
+
 using namespace rhi;
 using namespace rhi::testing;
 
@@ -179,4 +182,36 @@ GPU_TEST_CASE("fence-queue-wait", ALL & ~D3D11)
     submitDesc.waitFenceValues = waitFenceValues;
     REQUIRE_CALL(device->getQueue(QueueType::Graphics)->submit(submitDesc));
     REQUIRE_CALL(device->getQueue(QueueType::Graphics)->waitOnHost());
+}
+
+GPU_TEST_CASE("fence-queue-wait-signaled-later", D3D12 | Vulkan | Metal | WGPU)
+{
+    FenceDesc fenceDesc = {};
+    ComPtr<IFence> fence;
+    REQUIRE_CALL(device->createFence(fenceDesc, fence.writeRef()));
+
+    // Signal the fence from another thread after the submit has started waiting on it.
+    std::thread signaler(
+        [&]()
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            fence->setCurrentValue(1);
+        }
+    );
+
+    IFence* waitFences[] = {fence};
+    uint64_t waitFenceValues[] = {1};
+
+    SubmitDesc submitDesc = {};
+    submitDesc.waitFenceCount = 1;
+    submitDesc.waitFences = waitFences;
+    submitDesc.waitFenceValues = waitFenceValues;
+    Result result = device->getQueue(QueueType::Graphics)->submit(submitDesc);
+    signaler.join();
+    REQUIRE_CALL(result);
+    REQUIRE_CALL(device->getQueue(QueueType::Graphics)->waitOnHost());
+
+    uint64_t value;
+    REQUIRE_CALL(fence->getCurrentValue(&value));
+    CHECK(value == 1);
 }
