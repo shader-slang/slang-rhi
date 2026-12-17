@@ -58,6 +58,12 @@ public:
 
     Result compilePTX(const char* source, CompileResult& outResult);
 
+    /// The CCCL headers directory (`<cuda>/include/cccl`) of the CUDA toolkit, or an empty string if
+    /// the toolkit has none. Since CUDA 13.0 the CCCL headers (`cuda/std`, `cub`, `thrust`), which
+    /// CUDA headers such as `<cooperative_groups.h>` include, live there instead of in `include`.
+    /// nvcc searches that directory by itself, NVRTC only if it is passed with `-I`.
+    std::string getCCCLIncludePath() const;
+
     // Raw NVRTC API
     nvrtcGetErrorStringFunc* nvrtcGetErrorString = nullptr;
     nvrtcVersionFunc* nvrtcVersion = nullptr;
