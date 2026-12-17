@@ -342,6 +342,24 @@ Result DebugDevice::createTexture(const TextureDesc& desc, const SubresourceData
     }
     SLANG_RETURN_ON_FAIL(validateTextureDesc(ctx, desc));
 
+    // Storage (UAV) usage needs a format the device can load or store in shaders. Without this check
+    // the backend API reports it later (a Dawn validation error, a Vulkan VUID, the D3D12 debug layer).
+    if (is_set(desc.usage, TextureUsage::UnorderedAccess))
+    {
+        FormatSupport formatSupport = FormatSupport::None;
+        if (SLANG_SUCCEEDED(baseObject->getFormatSupport(desc.format, &formatSupport)) &&
+            !is_set(formatSupport, FormatSupport::ShaderUavLoad) &&
+            !is_set(formatSupport, FormatSupport::ShaderUavStore))
+        {
+            RHI_VALIDATION_ERROR_FORMAT(
+                "Texture usage includes UnorderedAccess, but format %s does not support ShaderUavLoad or "
+                "ShaderUavStore on this device.",
+                getFormatInfo(desc.format).name
+            );
+            return SLANG_E_INVALID_ARG;
+        }
+    }
+
     if (initData && (desc.type == TextureType::Texture2DMS || desc.type == TextureType::Texture2DMSArray))
     {
         RHI_VALIDATION_ERROR("Texture with multisample type cannot have initial data.");

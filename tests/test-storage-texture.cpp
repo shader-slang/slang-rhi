@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <vector>
 
 using namespace rhi;
@@ -155,10 +156,10 @@ GPU_TEST_CASE("storage-texture-read-write-rgba32float", D3D12 | Vulkan | WGPU)
 }
 
 // Small formats that core WebGPU cannot use as storage textures, but "texture-formats-tier1"
-// can (read-only and write-only access). The format support table must agree with what the
-// device accepts: a texture with UnorderedAccess usage is created exactly when the format reports
-// UAV support, and otherwise fails with SLANG_E_NOT_AVAILABLE instead of a WebGPU validation error.
-// Where supported, a compute shader writes the texture and the result is read back.
+// can (read-only and write-only access). Where the format support table reports storage support,
+// creating a storage texture must succeed, and on D3D12 and Vulkan a compute shader writes it and
+// the result is read back. Formats without storage support are skipped (see
+// texture-storage-usage-validation for the rejection).
 GPU_TEST_CASE("storage-texture-small-formats", D3D12 | Vulkan | WGPU)
 {
     struct Case
@@ -186,7 +187,8 @@ GPU_TEST_CASE("storage-texture-small-formats", D3D12 | Vulkan | WGPU)
         REQUIRE_CALL(device->getFormatSupport(c.format, &formatSupport));
         if (!is_set(formatSupport, FormatSupport::Texture))
             continue;
-        const bool storageSupported = is_set(formatSupport, FormatSupport::ShaderUavStore);
+        if (!is_set(formatSupport, FormatSupport::ShaderUavStore))
+            continue;
 
         // Source texel i holds i * 8 (8-bit) or i * 2048 (16-bit) in every channel.
         const uint32_t texelSize = c.channels * c.bytesPerChannel;
@@ -214,14 +216,7 @@ GPU_TEST_CASE("storage-texture-small-formats", D3D12 | Vulkan | WGPU)
 
         textureDesc.usage = TextureUsage::UnorderedAccess | TextureUsage::CopySource;
         ComPtr<ITexture> output;
-        Result result = device->createTexture(textureDesc, nullptr, output.writeRef());
-        if (!storageSupported)
-        {
-            // The format table says no storage: creation must fail cleanly.
-            CHECK_EQ(result, SLANG_E_NOT_AVAILABLE);
-            continue;
-        }
-        REQUIRE_CALL(result);
+        REQUIRE_CALL(device->createTexture(textureDesc, nullptr, output.writeRef()));
 
         // Slang's WGSL backend cannot declare these storage formats yet and substitutes
         // rgba32float (shader-slang/slang#13768), so the shader part only runs elsewhere.
@@ -274,4 +269,68 @@ GPU_TEST_CASE("storage-texture-small-formats", D3D12 | Vulkan | WGPU)
             }
         }
     }
+}
+
+// The debug layer rejects a texture with UnorderedAccess usage when the format support table reports
+// neither ShaderUavLoad nor ShaderUavStore for its format, instead of passing it to the backend API.
+GPU_TEST_CASE("texture-storage-usage-validation", ALL)
+{
+    // Find a format the device can sample from but not use as a storage texture.
+    Format format = Format::Undefined;
+    for (size_t i = 1; i < size_t(Format::_Count) && format == Format::Undefined; ++i)
+    {
+        const Format candidate = Format(i);
+        const FormatInfo& info = getFormatInfo(candidate);
+        if (info.hasDepth || info.hasStencil)
+            continue;
+        FormatSupport formatSupport = FormatSupport::None;
+        if (SLANG_FAILED(device->getFormatSupport(candidate, &formatSupport)))
+            continue;
+        if (is_set(formatSupport, FormatSupport::Texture) && !is_set(formatSupport, FormatSupport::ShaderUavLoad) &&
+            !is_set(formatSupport, FormatSupport::ShaderUavStore))
+            format = candidate;
+    }
+    if (format == Format::Undefined)
+        SKIP("every texture format supports storage on this device");
+    CAPTURE(getFormatInfo(format).name);
+
+    struct CaptureErrors : IDebugCallback
+    {
+        std::string layerErrors;
+        std::string otherErrors;
+        void SLANG_MCALL handleMessage(DebugMessageType type, DebugMessageSource source, const char* message) override
+        {
+            if (type != DebugMessageType::Error)
+                return;
+            (source == DebugMessageSource::Layer ? layerErrors : otherErrors) += std::string(message) + "\n";
+        }
+    };
+    CaptureErrors callback;
+
+    // A device with the debug layer and a callback that captures the expected error.
+    DeviceDesc deviceDesc = {};
+    deviceDesc.deviceType = device->getDeviceType();
+    deviceDesc.adapter = getSelectedDeviceAdapter(deviceDesc.deviceType);
+    deviceDesc.enableValidation = true;
+    deviceDesc.debugCallback = &callback;
+    ComPtr<IDevice> validationDevice;
+    REQUIRE_CALL(getRHI()->createDevice(deviceDesc, validationDevice.writeRef()));
+
+    TextureDesc textureDesc = {};
+    textureDesc.type = TextureType::Texture2D;
+    textureDesc.size = {4, 4, 1};
+    textureDesc.mipCount = 1;
+    textureDesc.format = format;
+    textureDesc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess;
+    ComPtr<ITexture> texture;
+    CHECK_EQ(validationDevice->createTexture(textureDesc, nullptr, texture.writeRef()), SLANG_E_INVALID_ARG);
+    CHECK(callback.layerErrors.find("UnorderedAccess") != std::string::npos);
+    CHECK_EQ(callback.otherErrors, "");
+
+    // The same texture without storage usage is valid.
+    callback.layerErrors.clear();
+    textureDesc.usage = TextureUsage::ShaderResource;
+    CHECK_CALL(validationDevice->createTexture(textureDesc, nullptr, texture.writeRef()));
+    CHECK_EQ(callback.layerErrors, "");
+    CHECK_EQ(callback.otherErrors, "");
 }
