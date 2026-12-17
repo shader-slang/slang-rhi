@@ -1218,6 +1218,7 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     // Check shader model version.
     SlangCompileTarget compileTarget = SLANG_DXBC;
     const char* profileName = "sm_5_1";
+    D3D_SHADER_MODEL automaticShaderModel = D3D_SHADER_MODEL_5_1;
     for (auto& sm : kKnownShaderModels)
     {
         if (sm.shaderModel <= shaderModelData.HighestShaderModel)
@@ -1231,6 +1232,7 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
             {
                 profileName = sm.profileName;
                 compileTarget = sm.compileTarget;
+                automaticShaderModel = sm.shaderModel;
             }
         }
         else
@@ -1239,20 +1241,23 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
         }
     }
 
+    // Slang compiles for the explicitly requested profile, or else for the automatic one. A feature whose shader
+    // code needs a newer shader model than that is not available, even on a device that supports that shader model.
+    D3D_SHADER_MODEL compileShaderModel =
+        userSpecifiedShaderModel > 0 ? D3D_SHADER_MODEL(userSpecifiedShaderModel) : automaticShaderModel;
+
     // Shader model 6.9 requires HitObject and MaybeReorderThread support on ray tracing devices.
     // MaybeReorderThread is allowed to be a no-op, so this feature indicates API availability rather than
     // guaranteeing that the implementation actually reorders threads.
-    if (hasFeature(Feature::SM_6_9) && hasFeature(Feature::RayTracing))
+    if (compileShaderModel >= D3D_SHADER_MODEL(0x69) && hasFeature(Feature::RayTracing))
     {
         addFeature(Feature::ShaderExecutionReordering);
     }
 
 #if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
     // Cooperative vectors use the native linear algebra API. Slang only emits the matching shader code (dx::linalg)
-    // when the shader model it compiles for (the explicit profile, or the highest one) is 6.10 or newer.
+    // when the shader model it compiles for is 6.10 or newer.
     {
-        D3D_SHADER_MODEL compileShaderModel = userSpecifiedShaderModel > 0 ? D3D_SHADER_MODEL(userSpecifiedShaderModel)
-                                                                           : shaderModelData.HighestShaderModel;
         D3D12_FEATURE_DATA_LINEAR_ALGEBRA_SUPPORT linearAlgebraSupport = {};
         if (compileShaderModel >= D3D_SHADER_MODEL(0x6a) &&
             SLANG_SUCCEEDED(checkFeatureSupport(
