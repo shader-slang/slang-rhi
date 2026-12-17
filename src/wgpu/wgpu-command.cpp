@@ -1,4 +1,5 @@
 #include "wgpu-command.h"
+#include "wgpu-fence.h"
 #include "wgpu-device.h"
 #include "wgpu-buffer.h"
 #include "wgpu-texture.h"
@@ -1233,6 +1234,10 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
         SLANG_RETURN_ON_FAIL(desc.waitFences[i]->getCurrentValue(&fenceValue));
         if (fenceValue < desc.waitFenceValues[i])
         {
+            // A signal submitted earlier to this (only) queue runs before this submission anyway.
+            WGPUFuture future;
+            if (checked_cast<FenceImpl*>(desc.waitFences[i])->findPendingSignal(desc.waitFenceValues[i], future))
+                continue;
             return SLANG_FAIL;
         }
     }
@@ -1245,10 +1250,19 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     }
     device->m_ctx.api.wgpuQueueSubmit(m_queue, commandBuffers.size(), commandBuffers.data());
 
-    // Signal fences.
-    for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
+    // Signal fences once the submitted work is done, not when it is queued.
+    if (desc.signalFenceCount > 0)
     {
-        SLANG_RETURN_ON_FAIL(desc.signalFences[i]->setCurrentValue(desc.signalFenceValues[i]));
+        WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
+        callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
+        callbackInfo.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void*, void*)
+        {
+        };
+        WGPUFuture future = device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo);
+        for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
+        {
+            checked_cast<FenceImpl*>(desc.signalFences[i])->addPendingSignal(future, desc.signalFenceValues[i]);
+        }
     }
 
     return SLANG_OK;
