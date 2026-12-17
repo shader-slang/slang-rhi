@@ -53,6 +53,24 @@ Result DeviceImpl::createTexture(const TextureDesc& desc_, const SubresourceData
         return SLANG_FAIL;
     }
 
+    // Core WebGPU allows storage textures only for some formats; "texture-formats-tier1" adds more
+    // (e.g. r8unorm, rg8unorm). Refuse the others here instead of leaving it to a WebGPU validation error.
+    if (is_set(desc.usage, TextureUsage::UnorderedAccess))
+    {
+        FormatSupport formatSupport = FormatSupport::None;
+        SLANG_RETURN_ON_FAIL(getFormatSupport(desc.format, &formatSupport));
+        if (!is_set(formatSupport, FormatSupport::ShaderUavLoad) &&
+            !is_set(formatSupport, FormatSupport::ShaderUavStore))
+        {
+            printError(
+                "Format %s does not support TextureUsage::UnorderedAccess on this device%s\n",
+                getFormatInfo(desc.format).name,
+                hasFeature(Feature::TextureFormatsTier1) ? "" : " (it may need the texture-formats-tier1 feature)"
+            );
+            return SLANG_E_NOT_AVAILABLE;
+        }
+    }
+
     // Initial data is uploaded with a buffer-to-texture copy. WebGPU does not allow copies
     // into some formats (e.g. Depth32Float), so creating such textures with data is unsupported.
     if (initData)
