@@ -4,6 +4,9 @@
 // https://github.com/shader-slang/slang/issues/8618
 //
 // TL;DR: MakeHit fails to compile due to an incompatibility between newer DXC profiles and the NVAPI headers.
+// The NVAPI dummy payload type used by NvMakeHit lacks the [raypayload] attribute required by newer DXC
+// profiles (https://github.com/NVIDIA/nvapi/issues/22). The native DXR 1.3 HitObject has no MakeHit, so the
+// MakeHit tests limit the D3D12 shader model to SM 6.6 to stay on the NVAPI path.
 
 // TODO: Lots of duplication with test-ray-tracing-hitobject-intrinsics.slang. Consider making a common base file?
 
@@ -79,7 +82,9 @@ void rayGenShaderMakeQueryInvokeHit()
     resultBuffer[0].invokeWasSuccess = payloadHit.invokeWasSuccess;
 }
 
-#ifndef __CUDA__
+// HitObject.TraceMotionRay is not available on the HLSL target. Slang rejects the whole module if
+// any entry point in it uses unavailable features, so exclude this entry point on D3D12.
+#if !defined(__CUDA__) && !defined(__D3D12__)
 [shader("raygeneration")]
 void rayGenShaderMakeMotionHit()
 {
@@ -108,4 +113,4 @@ void rayGenShaderMakeMotionHit()
     // HitObject.Invoke(sceneBVH, hitObjectFromMake, payload);
     // resultBuffer[0].invokeWasSuccess = payload.invokeWasSuccess;
 }
-#endif // __CUDA__
+#endif

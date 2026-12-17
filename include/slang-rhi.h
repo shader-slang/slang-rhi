@@ -184,6 +184,7 @@ enum class DeviceType
     x(ConservativeRasterization3,               "conservative-rasterization-3"                  ) \
     x(ProgrammableSamplePositions1,             "programmable-sample-positions-1"               ) \
     x(ProgrammableSamplePositions2,             "programmable-sample-positions-2"               ) \
+    x(LinearAlgebra1,                           "linear-algebra-1"                              ) \
     /* Vulkan specific features */                                                                \
     x(ShaderResourceMinLod,                     "shader-resource-min-lod"                       ) \
     x(ShaderAbort,                              "shader-abort"                                  ) \
@@ -199,8 +200,9 @@ enum class DeviceType
     x(ResidencySet,                             "residency-set"                                 ) \
     /* CUDA specific features */                                                                  \
     x(AtomicBfloat16,                           "atomic-bfloat16"                               ) \
-    /* All thread groups of a dispatch are co-resident, so a grid-wide barrier is legal */        \
-    x(CooperativeLaunch,                        "cooperative-launch"                            )
+    x(CooperativeLaunch,                        "cooperative-launch"                            ) \
+    /* WebGPU specific features */                                                                \
+    x(TextureFormatsTier2,                      "texture-formats-tier2"                         )
 // clang-format on
 
 #define SLANG_RHI_FEATURE_X(e, _) e,
@@ -3492,26 +3494,6 @@ struct AdapterInfo
     AdapterLUID luid;
 };
 
-// Deprecated
-class AdapterList
-{
-public:
-    AdapterList(ISlangBlob* blob)
-        : m_blob(blob)
-    {
-    }
-
-    const AdapterInfo* getAdapters() const
-    {
-        return reinterpret_cast<const AdapterInfo*>(m_blob ? m_blob->getBufferPointer() : nullptr);
-    }
-
-    uint32_t getCount() const { return (uint32_t)(m_blob ? m_blob->getBufferSize() / sizeof(AdapterInfo) : 0); }
-
-private:
-    ComPtr<ISlangBlob> m_blob;
-};
-
 class IAdapter
 {
 public:
@@ -3713,15 +3695,16 @@ struct DeviceDesc
     DeviceType deviceType = DeviceType::Default;
     // The device's handles (if they exist) and their associated API. For D3D12, this contains a single
     // NativeHandle for the ID3D12Device. For Vulkan, the first NativeHandle is the VkInstance, the second is the
-    // VkPhysicalDevice, and the third is the VkDevice.
-    // The VkInstance must be created with Vulkan 1.1 or newer.
+    // VkPhysicalDevice, and the third is the VkDevice. The Vulkan backend requires Vulkan 1.3: the VkInstance
+    // must be created with apiVersion 1.3 or newer, and the physical device must support Vulkan 1.3.
+    // Importing a VkDevice requires VulkanDeviceExtendedDesc::existingDeviceCreateInfo, which describes the extensions
+    // and features it was created with. An existing VkDevice must have the Vulkan 1.2 timelineSemaphore and the Vulkan
+    // 1.3 synchronization2 and dynamicRendering features enabled.
     // For CUDA, this contains a handle for the device and/or a handle for the context. If context is provided,
     // device is ignored (and retreived from context). If only device is provided, a context is created for it.
     DeviceNativeHandles existingDeviceHandles;
     // Adapter to use.
     IAdapter* adapter = nullptr;
-    // LUID of the adapter to use (deprecated).
-    const AdapterLUID* adapterLUID = nullptr;
     // Number of required features.
     uint32_t requiredFeatureCount = 0;
     // Array of required features, whose size is `requiredFeatureCount`.
@@ -4379,9 +4362,6 @@ private:
 /// Helper macro for creating a DeviceScope with a unique name. Usage: SLANG_RHI_DEVICE_SCOPE(device);
 #define SLANG_RHI_DEVICE_SCOPE(device) ::rhi::DeviceScope SLANG_CONCAT(_deviceScope, __LINE__)(device)
 
-/// Deprecated alias for SLANG_RHI_DEVICE_SCOPE
-#define SLANG_DEVICE_SCOPE(device) SLANG_RHI_DEVICE_SCOPE(device)
-
 /// \brief Interface for asynchronous task execution.
 ///
 /// Tasks are submitted with `submitTask()`, which returns an opaque `TaskHandle`.
@@ -4530,10 +4510,11 @@ public:
     /// Check is downstream debug layer is enabled
     inline bool isDebugLayersEnabled() { return getDebugLayerOptions().isDebugLayersEnabled(); }
 
-    /// Deprecated. Enable core-validation debug layers, if available.
-    /// This function may or may-not actually enable debug layers
-    /// when called. Even if layers are enabled, it may do so in
-    /// an incorrect way. It is highly advised to not use this function.
+    /// Convenience to request core validation (D3D11 | D3D12 | Vulkan | Metal).
+    /// Equivalent to getDebugLayerOptions(), setting `coreValidation = true`, and calling setDebugLayerOptions(),
+    /// so other options are preserved. Does nothing if core validation is already enabled, which makes it safe to
+    /// call before every device creation. If it is not yet enabled and devices are alive, the request is ignored
+    /// (use setDebugLayerOptions() to detect this).
     virtual SLANG_NO_THROW void SLANG_MCALL enableDebugLayers() = 0;
 
     /// Change downstream debug layer options.
@@ -4553,16 +4534,6 @@ public:
     virtual SLANG_NO_THROW const char* SLANG_MCALL getCapabilityName(Capability capability) = 0;
 
     virtual SLANG_NO_THROW IAdapter* SLANG_MCALL getAdapter(DeviceType type, uint32_t index) = 0;
-
-    /// Deprecated. Gets a list of available adapters for a given device type.
-    virtual SLANG_NO_THROW Result SLANG_MCALL getAdapters(DeviceType type, ISlangBlob** outAdaptersBlob) = 0;
-
-    inline AdapterList getAdapters(DeviceType type)
-    {
-        ComPtr<ISlangBlob> blob;
-        SLANG_RETURN_NULL_ON_FAIL(getAdapters(type, blob.writeRef()));
-        return AdapterList(blob);
-    }
 
     /// Creates a device.
     virtual SLANG_NO_THROW Result SLANG_MCALL createDevice(const DeviceDesc& desc, IDevice** outDevice) = 0;
@@ -4639,6 +4610,13 @@ struct VulkanDeviceExtendedDesc
     const char* const* instanceExtensions = nullptr;
     uint32_t deviceExtensionCount = 0;
     const char* const* deviceExtensions = nullptr;
+
+    /// The `VkDeviceCreateInfo` the imported `VkDevice` was created with (required when importing a `VkDevice`).
+    /// Only the extensions and features it enables are used and reported. It must enable `timelineSemaphore`,
+    /// `dynamicRendering` and `synchronization2`, and create a queue (with zero flags) on a family that supports
+    /// graphics and compute.
+    /// Only needs to stay valid during `IRHI::createDevice`.
+    const void* existingDeviceCreateInfo = nullptr;
 };
 
 } // namespace rhi

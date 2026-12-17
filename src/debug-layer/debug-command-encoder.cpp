@@ -1401,6 +1401,7 @@ void DebugCommandEncoder::clearTextureDepthStencil(
     {
     case DeviceType::D3D11:
     case DeviceType::D3D12:
+    case DeviceType::WGPU:
         if (!is_set(desc.usage, TextureUsage::DepthStencil))
         {
             RHI_VALIDATION_ERROR("Texture needs to have usage flag DepthStencil.");
@@ -1416,9 +1417,6 @@ void DebugCommandEncoder::clearTextureDepthStencil(
         break;
     case DeviceType::Metal:
         break;
-    case DeviceType::WGPU:
-        RHI_VALIDATION_ERROR("Not implemented.");
-        return;
     case DeviceType::CPU:
     case DeviceType::CUDA:
         RHI_VALIDATION_ERROR("Not supported.");

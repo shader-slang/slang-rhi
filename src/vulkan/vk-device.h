@@ -9,6 +9,8 @@
 
 namespace rhi::vk {
 
+struct VulkanFeatureSet;
+
 class AdapterImpl : public Adapter
 {
 public:
@@ -40,12 +42,18 @@ public:
         const VulkanDeviceExtendedDesc* extendedDesc,
         const DebugLayerOptions& debugLayerOptions
     );
+    Result initPhysicalDevice(const DeviceDesc& desc, BackendImpl* backend);
     Result initVulkanDevice(
         const DeviceDesc& desc,
         const VulkanDeviceExtendedDesc* extendedDesc,
         BackendImpl* backend,
         std::vector<Feature>& availableFeatures,
         std::vector<Capability>& availableCapabilities
+    );
+    Result createVulkanDevice(
+        const DeviceDesc& desc,
+        const VulkanDeviceExtendedDesc* extendedDesc,
+        VulkanFeatureSet& enabled
     );
 
     Result initialize(const DeviceDesc& desc, BackendImpl* backend);
@@ -143,6 +151,9 @@ public:
         ResourceMemoryRequirements* outRequirements
     ) override;
     Result checkTexturePlacementSupported(const TextureDesc& desc);
+    /// Check that a VkImageCreateInfo is within the limits the physical device reports for its format.
+    /// vkGetDevice*MemoryRequirements have no error return, so invalid descriptions must be rejected up front.
+    Result checkImageCreateInfoSupported(const VkImageCreateInfo& imageInfo);
 
     virtual SLANG_NO_THROW Result SLANG_MCALL readBuffer(
         IBuffer* buffer,
@@ -264,9 +275,9 @@ public:
     VkDebugUtilsMessengerEXT m_debugReportCallback = VK_NULL_HANDLE;
 
     VkDevice m_device = VK_NULL_HANDLE;
-    bool m_hasSubgroupSizeControl = false;
-    bool m_hasExtendedDynamicState = false;
     bool m_supportsImageView2DOn3DImage = true;
+    /// VkPhysicalDeviceMaintenance4Properties::maxBufferSize (core in Vulkan 1.3).
+    VkDeviceSize m_maxBufferSize = 0;
     CalibratedTimestampSupport m_calibratedTimestampSupport;
 
     VulkanModule m_module;
@@ -296,12 +307,6 @@ public:
     RefPtr<BindlessDescriptorSet> m_bindlessDescriptorSet;
 
     VkSampler m_defaultSampler = VK_NULL_HANDLE;
-
-    /// API version the Vulkan instance was created with.
-    /// User-provided instances (DeviceDesc::existingDeviceHandles) are assumed to be created with
-    /// Vulkan 1.1 or newer: the actual version cannot be queried from a VkInstance, and VMA uses
-    /// Vulkan 1.1 core functions. A Vulkan 1.0 instance is not supported.
-    uint32_t m_instanceApiVersion = VK_API_VERSION_1_1;
 
     /// Allocator used for all device memory allocations (buffers, textures, heaps, resource heaps).
     MemoryAllocator m_memoryAllocator;

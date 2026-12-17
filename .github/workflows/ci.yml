@@ -44,10 +44,10 @@ jobs:
           - { os: macos, compiler: gcc }
         include:
           # Builds running on self-hosted runners (build + tests)
-          - { os: windows, platform: "x86_64", compiler: clang, preset: clang, config: "Debug", flags: "unit-test,coverage", required_devices: "d3d11,d3d12,vulkan,cpu,cuda,wgpu", runs-on: { labels: [Windows, X64, nvrgfx-kernelvm-bridge] } }
-          - { os: windows, platform: "x86_64", compiler: msvc, preset: default, config: "Release", flags: "unit-test", required_devices: "d3d11,d3d12,vulkan,cpu,cuda,wgpu", runs-on: { labels: [Windows, X64, nvrgfx-kernelvm-bridge] } }
-          - { os: linux, platform: "x86_64", compiler: clang, preset: clang, config: "Debug", flags: "unit-test,coverage", required_devices: "vulkan,cuda,wgpu", runs-on: { labels: [Linux, X64, nvrgfx-kernelvm-bridge] } }
-          - { os: linux, platform: "x86_64", compiler: clang, preset: clang, config: "Release", flags: "unit-test", required_devices: "vulkan,cuda,wgpu", runs-on: { labels: [Linux, X64, nvrgfx-kernelvm-bridge] } }
+          - { os: windows, platform: "x86_64", compiler: clang, preset: clang, config: "Debug", flags: "unit-test,coverage", required_devices: "d3d11,d3d12,vulkan,cpu,cuda,wgpu", runs-on: { labels: [Windows, X64, nvrgfx-kernelvm-bridge-610] } }
+          - { os: windows, platform: "x86_64", compiler: msvc, preset: default, config: "Release", flags: "unit-test", required_devices: "d3d11,d3d12,vulkan,cpu,cuda,wgpu", runs-on: { labels: [Windows, X64, nvrgfx-kernelvm-bridge-610] } }
+          - { os: linux, platform: "x86_64", compiler: clang, preset: clang, config: "Debug", flags: "unit-test,coverage", required_devices: "vulkan,cuda,wgpu", runs-on: { labels: [Linux, X64, nvrgfx-kernelvm-bridge-610] } }
+          - { os: linux, platform: "x86_64", compiler: clang, preset: clang, config: "Release", flags: "unit-test", required_devices: "vulkan,cuda,wgpu", runs-on: { labels: [Linux, X64, nvrgfx-kernelvm-bridge-610] } }
           # Builds running on GitHub hosted runners (build + tests)
           - { os: macos, platform: "aarch64", compiler: clang, preset: default, config: "Debug", flags: "unit-test,coverage", required_devices: "metal,cpu,wgpu", runs-on: macos-26 }
           - { os: macos, platform: "aarch64", compiler: clang, preset: default, config: "Release", flags: "unit-test", required_devices: "metal,cpu,wgpu", runs-on: macos-26 }
@@ -149,6 +149,13 @@ jobs:
       - name: Unit Tests (OptiX 8.1)
         if: contains(matrix.flags, 'unit-test') && contains(matrix.required_devices, 'cuda')
         run: ./slang-rhi-tests -tc="ray-tracing*.cuda" -check-devices -require-devices=cuda -optix-version=80100
+        working-directory: build/${{matrix.config}}
+
+      # Ray tracing on D3D12 uses the NVAPI HitObject by default. Also test the native DXR 1.3 HitObject.
+      # Not on aarch64, where all ray tracing tests are skipped on WARP.
+      - name: Unit Tests (D3D12 without NVAPI)
+        if: contains(matrix.flags, 'unit-test') && contains(matrix.required_devices, 'd3d12') && matrix.platform == 'x86_64'
+        run: ./slang-rhi-tests -tc="ray-tracing*.d3d12" -check-devices -require-devices=d3d12 -d3d12-disable-nvapi
         working-directory: build/${{matrix.config}}
 
       - name: Coverage Report

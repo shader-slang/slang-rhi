@@ -199,6 +199,10 @@ public:
     bool m_hasArgumentBufferTier2 = false;
     bool m_supportsPlacementHeaps = false;
 
+    /// True if every pipeline of this device is created with Metal shader validation enabled.
+    /// It follows `DebugLayerOptions::coreValidation` and needs macOS 15.0 or later.
+    bool m_shaderValidationEnabled = false;
+
     NS::SharedPtr<MTL::ResidencySet> m_residencySet;
     bool m_hasResidencySet = false;
     bool m_residencySetDirty = false;

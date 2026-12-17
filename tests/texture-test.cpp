@@ -1210,8 +1210,11 @@ void TextureTestOptions::filterFormat(int state, TextureTestVariant variant)
         if (m_device->getDeviceType() == DeviceType::Metal && (info.hasDepth || info.hasStencil))
             return;
 
-        // WebGPU doesn't support writing into depth textures.
-        if (m_device->getDeviceType() == DeviceType::WGPU && (info.hasDepth || info.hasStencil))
+        // Initial data is uploaded with a buffer-to-texture copy. WebGPU doesn't allow
+        // copies into some depth/stencil formats (e.g. Depth32Float), so skip them
+        // when the test needs initial data.
+        if (m_device->getDeviceType() == DeviceType::WGPU && (info.hasDepth || info.hasStencil) &&
+            testTexture.initMode != TextureInitMode::None && !is_set(support, FormatSupport::CopyDestination))
             return;
 
         // Skip texture types that don't support compression options.

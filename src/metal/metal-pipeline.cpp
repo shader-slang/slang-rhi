@@ -103,6 +103,11 @@ Result DeviceImpl::createRenderPipeline2(const RenderPipelineDesc& desc, IRender
         pd->setLabel(createString(desc.label).get());
     }
 
+    if (m_shaderValidationEnabled)
+    {
+        pd->setShaderValidation(MTL::ShaderValidationEnabled);
+    }
+
     NS::Error* error;
     NS::SharedPtr<MTL::RenderPipelineState> pipelineState =
         NS::TransferPtr(m_device->newRenderPipelineState(pd.get(), &error));
@@ -216,6 +221,11 @@ Result DeviceImpl::createComputePipeline2(const ComputePipelineDesc& desc, IComp
     if (desc.label)
     {
         pd->setLabel(createString(desc.label).get());
+    }
+
+    if (m_shaderValidationEnabled)
+    {
+        pd->setShaderValidation(MTL::ShaderValidationEnabled);
     }
 
     NS::Error* error;

@@ -241,7 +241,11 @@ public:
         }
         else if (type == DebugMessageType::Error)
         {
-            FAIL(msg);
+            // Must not throw: handleMessage is SLANG_NO_THROW and is often called from within
+            // driver/runtime callbacks (Dawn, Vulkan validation layers, D3D12 info queue).
+            // Throwing through them can leave their internal state broken, e.g. Dawn then
+            // hangs on device destruction waiting for the callback to finish.
+            FAIL_CHECK(msg);
         }
     }
 
@@ -272,6 +276,8 @@ static Result loadModuleFromSource(slang::ISession* slangSession, std::string_vi
     // For now we work around this by generating a unique module name for each load,
     // but ideally Slang should fail to reuse a module name if the source is different, instead of crashing.
     // Details in https://github.com/shader-slang/slang/issues/10957.
+    // The issue is closed, but with Slang 2026.23.1 the texture-view-load-ro-* tests still crash on D3D12 WARP
+    // without this workaround.
     std::string moduleName = "source_module_" + std::to_string(hash) + "_" + std::to_string(counter++);
     auto srcBlob = UnownedBlob::create(source.data(), source.size());
     ComPtr<slang::IBlob> diagnosticsBlob;
@@ -592,6 +598,23 @@ Result tryToChangeCurrentDebugLayerStateAndOptions(DebugLayerOptions targetDebug
     return getRHI()->setDebugLayerOptions(targetDebugLayerOptions);
 }
 
+/// Locates the OptiX device headers, or returns an empty string if they are not found. Search order:
+/// - SLANG_RHI_OPTIX_DEVICE_HEADER_INCLUDE_DIR (set at cmake configure time)
+/// - <exe path>/optix (where exe path is the directory containing the test executable)
+/// - ./optix (current working directory)
+std::string findOptixDeviceHeaderRoot()
+{
+    std::vector<std::filesystem::path> candidatePaths{
+        SLANG_RHI_OPTIX_DEVICE_HEADER_INCLUDE_DIR,
+        std::filesystem::path(exePath()).parent_path() / "optix",
+        std::filesystem::current_path() / "optix",
+    };
+    for (const auto& path : candidatePaths)
+        if (std::filesystem::is_directory(path))
+            return path.string();
+    return {};
+}
+
 ComPtr<IDevice> createTestingDevice(
     GpuTestContext* ctx,
     DeviceType deviceType,
@@ -699,13 +722,7 @@ ComPtr<IDevice> createTestingDevice(
     }
 #endif
 
-    // Set SLANG_RHI_TEST_D3D12_NATIVE_HIT_OBJECT if NVAPI is disabled explicitly or unavailable in this build.
-#if SLANG_RHI_ENABLE_NVAPI
-    const bool useNativeD3D12HitObject = options().d3d12DisableNVAPI;
-#else
-    const bool useNativeD3D12HitObject = true;
-#endif
-    if (deviceType == DeviceType::D3D12 && useNativeD3D12HitObject)
+    if (deviceType == DeviceType::D3D12 && isD3D12NativeHitObject())
     {
         preprocessorMacros.push_back({"SLANG_RHI_TEST_D3D12_NATIVE_HIT_OBJECT", "1"});
     }
@@ -717,47 +734,14 @@ ComPtr<IDevice> createTestingDevice(
     {
         deviceDesc.requiredOptixVersion = options().optixVersion;
 
-        // Try to locate OptiX headers from the following locations:
-        // - SLANG_RHI_OPTIX_DEVICE_HEADER_INCLUDE_DIR (set at cmake configure time)
-        // - <exe path>/optix (where exe path is the directory containing the test executable)
-        // - ./optix (current working directory)
-        auto findOptixDir = []() -> std::filesystem::path
-        {
-            std::vector<std::filesystem::path> candidatePaths{
-                SLANG_RHI_OPTIX_DEVICE_HEADER_INCLUDE_DIR,
-                std::filesystem::path(exePath()).parent_path() / "optix",
-                std::filesystem::current_path() / "optix",
-            };
-            for (const auto& path : candidatePaths)
-                if (std::filesystem::is_directory(path))
-                    return path;
-            return {};
-        };
-
-        std::filesystem::path optixDir = findOptixDir();
-        if (optixDir.empty())
+        optixHeaderRoot = findOptixDeviceHeaderRoot();
+        if (optixHeaderRoot.empty())
         {
             FAIL("OptiX headers not found");
         }
-
-        optixHeaderRoot = optixDir.string();
         deviceDesc.optixDeviceHeaderRoot = optixHeaderRoot.c_str();
     }
 #endif
-
-    auto disableWarning = [](const char* warningCode) -> slang::CompilerOptionEntry
-    {
-        slang::CompilerOptionEntry entry;
-        entry.name = slang::CompilerOptionName::DisableWarning;
-        entry.value.kind = slang::CompilerOptionValueKind::String;
-        entry.value.stringValue0 = warningCode;
-        return entry;
-    };
-
-    // Disable noisy warnings 31106 and 31107 until slang fixes them.
-    // https://github.com/shader-slang/slang/issues/11825
-    compilerOptions.push_back(disableWarning("31106"));
-    compilerOptions.push_back(disableWarning("31107"));
 
     deviceDesc.slang.slangGlobalSession = ctx->slangGlobalSession;
     deviceDesc.slang.searchPaths = searchPaths.data();
@@ -781,15 +765,8 @@ ComPtr<IDevice> createTestingDevice(
             extDesc.highestShaderModel = options().d3d12ShaderModel;
             requireSpecificD3D12ShaderModel = true;
         }
-        else
-        {
-            // TODO: Slang current emits invalid HitObject code when D3D12 SM 6.9 and NVAPI are enabled.
-            // https://github.com/shader-slang/slang/issues/11903
-            // We currently default testing to cap at SM 6.8 to avoid this issue,
-            // but ideally we should be able to test SM 6.9 with NVAPI enabled.
-            // We can test SM 6.9 with/without NVAPI using -d3d12-shader-model and -d3d12-disable-nvapi cli options.
-            extDesc.highestShaderModel = 0x68;
-        }
+        // Otherwise use the highest shader model the device supports. Tests that need a lower one set
+        // DeviceExtraOptions::d3d12HighestShaderModel.
         deviceDesc.next = &extDesc;
     }
 
@@ -1013,6 +990,15 @@ DeviceAvailabilityResult checkDeviceTypeAvailable(DeviceType deviceType)
     sDeviceTypeAvailable[deviceType] = true;
 
     return result;
+}
+
+bool isD3D12NativeHitObject()
+{
+#if SLANG_RHI_ENABLE_NVAPI
+    return options().d3d12DisableNVAPI;
+#else
+    return true;
+#endif
 }
 
 bool isDeviceTypeAvailable(DeviceType deviceType)
