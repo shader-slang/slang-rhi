@@ -877,15 +877,20 @@ Result RootShaderObjectLayoutImpl::addAllDescriptorSets()
 
 Result RootShaderObjectLayoutImpl::addAllDescriptorSetsRec(ShaderObjectLayoutImpl* layout)
 {
-    // TODO: This logic assumes that descriptor sets are all contiguous
-    // and have been allocated in a global order that matches the order
-    // of enumeration here.
-
+    // The sets of `layout` start at the next free bind group. Each set goes at
+    // that base plus its space, so a gap in the spaces (e.g. a resource
+    // declared in `space1` with nothing in `space0`) leaves an empty bind group,
+    // matching the `@group` index the shader uses. Binding uses the same rule
+    // (see `BindingDataBuilder::allocateDescriptorSets`).
+    size_t baseSet = m_bindGroupLayoutEntries.size();
     for (auto& descSetInfo : layout->getOwnDescriptorSets())
     {
-        if (m_bindGroupLayoutEntries.size() == kMaxDescriptorSets)
+        size_t set = baseSet + descSetInfo.space;
+        if (set >= kMaxDescriptorSets)
             return SLANG_E_NOT_AVAILABLE;
-        m_bindGroupLayoutEntries.push_back(descSetInfo.entries);
+        if (m_bindGroupLayoutEntries.size() <= set)
+            m_bindGroupLayoutEntries.resize(set + 1);
+        m_bindGroupLayoutEntries[set] = descSetInfo.entries;
     }
 
     SLANG_RETURN_ON_FAIL(addChildDescriptorSetsRec(layout));

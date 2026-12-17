@@ -125,3 +125,57 @@ GPU_TEST_CASE("compute-renamed-entry-point", ALL)
 
     compareComputeResult(device, buffer, makeArray<uint32_t>(1234u));
 }
+
+// Resources declared in an explicit register space that leaves lower spaces empty.
+// The shader uses bind group 1 (and 3) with nothing in groups 0 and 2, so the pipeline
+// layout and bind groups must keep the empty groups in place.
+GPU_TEST_CASE("compute-explicit-register-space", WGPU)
+{
+    const char* source = R"(
+        RWStructuredBuffer<uint> result : register(u0, space1);
+        RWStructuredBuffer<uint> other : register(u0, space3);
+        [shader("compute")]
+        [numthreads(1, 1, 1)]
+        void computeMain(uint3 tid: SV_DispatchThreadID)
+        {
+            result[0] = 1234;
+            other[0] = 5678;
+        }
+    )";
+
+    ComPtr<IShaderProgram> shaderProgram;
+    REQUIRE_CALL(loadComputeProgramFromSource(device, source, shaderProgram.writeRef()));
+
+    ComputePipelineDesc pipelineDesc = {};
+    pipelineDesc.program = shaderProgram.get();
+    ComPtr<IComputePipeline> pipeline;
+    REQUIRE_CALL(device->createComputePipeline(pipelineDesc, pipeline.writeRef()));
+
+    BufferDesc bufferDesc = {};
+    bufferDesc.size = sizeof(uint32_t);
+    bufferDesc.elementSize = sizeof(uint32_t);
+    bufferDesc.usage = BufferUsage::UnorderedAccess | BufferUsage::CopySource;
+    bufferDesc.defaultState = ResourceState::UnorderedAccess;
+    uint32_t zero = 0;
+    ComPtr<IBuffer> result;
+    REQUIRE_CALL(device->createBuffer(bufferDesc, &zero, result.writeRef()));
+    ComPtr<IBuffer> other;
+    REQUIRE_CALL(device->createBuffer(bufferDesc, &zero, other.writeRef()));
+
+    {
+        auto queue = device->getQueue(QueueType::Graphics);
+        auto commandEncoder = queue->createCommandEncoder();
+        auto passEncoder = commandEncoder->beginComputePass();
+        auto rootObject = passEncoder->bindPipeline(pipeline);
+        ShaderCursor shaderCursor(rootObject);
+        REQUIRE_CALL(shaderCursor["result"].setBinding(result));
+        REQUIRE_CALL(shaderCursor["other"].setBinding(other));
+        passEncoder->dispatchCompute(1, 1, 1);
+        passEncoder->end();
+        REQUIRE_CALL(queue->submit(commandEncoder->finish()));
+        REQUIRE_CALL(queue->waitOnHost());
+    }
+
+    compareComputeResult(device, result, makeArray<uint32_t>(1234));
+    compareComputeResult(device, other, makeArray<uint32_t>(5678));
+}

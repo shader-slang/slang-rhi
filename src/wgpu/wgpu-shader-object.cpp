@@ -228,14 +228,16 @@ Result BindingDataBuilder::allocateDescriptorSets(
     ShaderObjectLayoutImpl* specializedLayout
 )
 {
-    SLANG_RHI_ASSERT(specializedLayout->getOwnDescriptorSets().size() <= 1);
-
+    // Place each set at the first free bind group plus its space, as
+    // `RootShaderObjectLayoutImpl::addAllDescriptorSetsRec` does for the layouts.
     const auto& descriptorSets = specializedLayout->getOwnDescriptorSets();
+    size_t baseSet = m_entries.size();
     for (size_t i = 0; i < descriptorSets.size(); ++i)
     {
-        m_entries.push_back(std::vector<WGPUBindGroupEntry>());
-        auto& newEntries = m_entries.back();
-        newEntries.reserve(descriptorSets[i].entries.size());
+        size_t set = baseSet + descriptorSets[i].space;
+        if (m_entries.size() <= set)
+            m_entries.resize(set + 1);
+        m_entries[set].reserve(descriptorSets[i].entries.size());
     }
     return SLANG_OK;
 }
