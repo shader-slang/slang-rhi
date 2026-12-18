@@ -2,6 +2,8 @@
 
 #include "metal-base.h"
 
+#include <dispatch/dispatch.h>
+
 namespace rhi::metal {
 
 class FenceImpl : public Fence
@@ -15,7 +17,8 @@ public:
 
     Result init();
 
-    bool waitForFence(uint64_t value, uint64_t timeout);
+    /// Wait until the fence reaches `value` or `deadline` passes. Returns true if the value was reached.
+    bool waitForFence(uint64_t value, dispatch_time_t deadline);
 
     virtual SLANG_NO_THROW Result SLANG_MCALL getCurrentValue(uint64_t* outValue) override;
 
