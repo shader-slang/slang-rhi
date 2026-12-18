@@ -23,6 +23,11 @@ FenceImpl::~FenceImpl() {}
 void FenceImpl::addPendingSignal(WGPUFuture future, uint64_t value)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    // Drop the signals that have already completed first, so that a fence signaled every frame but never
+    // queried (e.g. the app only uses waitOnHost) keeps at most the signals still in flight, and Dawn can
+    // release their futures. Keeping every signal (rather than only the newest) lets getCurrentValue and
+    // waitForFences see each value as soon as its own work is done, and every future gets waited on.
+    updateLocked();
     m_pendingSignals.push_back({future, value});
 }
 
@@ -33,6 +38,9 @@ void FenceImpl::updateLocked()
     DeviceImpl* device = getDevice<DeviceImpl>();
     // The queue executes in order, so signals complete in submission order.
     size_t doneCount = 0;
+    // TODO: this polls with wgpuInstanceWaitAny and a zero timeout while m_mutex is held. That is fine on
+    // native Dawn, but on WASM (JSPI) a zero-timeout poll may never see the work finish unless the browser
+    // event loop gets to run, so a getCurrentValue() spin loop could stall. Unverified on WASM.
     for (const PendingSignal& signal : m_pendingSignals)
     {
         if (wait(device->m_ctx, signal.future, 0) != WGPUWaitStatus_Success)

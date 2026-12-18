@@ -2,6 +2,11 @@
 
 #include <chrono>
 
+#if SLANG_RHI_ENABLE_WGPU
+#include "debug-layer/debug-fence.h"
+#include "wgpu/wgpu-fence.h"
+#endif
+
 using namespace rhi;
 using namespace rhi::testing;
 
@@ -306,3 +311,52 @@ GPU_TEST_CASE("fence-queue-signal-after-work-done", ALL & ~(D3D11 | CPU | CUDA))
 
     REQUIRE_CALL(queue->waitOnHost());
 }
+
+#if SLANG_RHI_ENABLE_WGPU
+// A fence that is signaled on every submit but never queried must not keep every signal. The app only waits
+// with waitOnHost, so all but the newest signal have completed by the next submit and must be dropped then.
+GPU_TEST_CASE("fence-wgpu-pending-signals-bounded", WGPU)
+{
+    FenceDesc fenceDesc = {};
+    fenceDesc.initialValue = 0;
+    ComPtr<IFence> fence;
+    REQUIRE_CALL(device->createFence(fenceDesc, fence.writeRef()));
+    IFence* baseFence = fence.get();
+    if (auto debugFence = dynamic_cast<debug::DebugFence*>(baseFence))
+        baseFence = debugFence->baseObject.get();
+    wgpu::FenceImpl* fenceImpl = checked_cast<wgpu::FenceImpl*>(baseFence);
+    auto pendingCount = [&]()
+    {
+        std::lock_guard<std::mutex> lock(fenceImpl->m_mutex);
+        return fenceImpl->m_pendingSignals.size();
+    };
+
+    auto queue = device->getQueue(QueueType::Graphics);
+    const uint64_t signalCount = 64;
+    for (uint64_t i = 1; i <= signalCount; ++i)
+    {
+        auto commandEncoder = queue->createCommandEncoder();
+        ComPtr<ICommandBuffer> commandBuffer = commandEncoder->finish();
+        ICommandBuffer* commandBuffers[] = {commandBuffer.get()};
+        IFence* signalFences[] = {fence.get()};
+        uint64_t signalFenceValues[] = {i};
+        SubmitDesc submitDesc = {};
+        submitDesc.commandBuffers = commandBuffers;
+        submitDesc.commandBufferCount = 1;
+        submitDesc.signalFences = signalFences;
+        submitDesc.signalFenceValues = signalFenceValues;
+        submitDesc.signalFenceCount = 1;
+        REQUIRE_CALL(queue->submit(submitDesc));
+        REQUIRE_CALL(queue->waitOnHost());
+        // Only the signal just submitted may still be pending.
+        CHECK(pendingCount() <= 1);
+    }
+    CHECK(pendingCount() <= 1);
+
+    // Dropping the completed signals must not lose their values.
+    uint64_t value = 0;
+    REQUIRE_CALL(fence->getCurrentValue(&value));
+    CHECK(value == signalCount);
+    CHECK(pendingCount() == 0);
+}
+#endif

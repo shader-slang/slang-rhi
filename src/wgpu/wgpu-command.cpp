@@ -1255,9 +1255,18 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     {
         WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
         callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
-        callbackInfo.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void*, void*)
+        // The status does not change the fence: whatever it is, the fence advances when the future
+        // completes, like D3D12, whose GetCompletedValue() returns UINT64_MAX after device removal, so
+        // waiters are released instead of hanging. A lost device still completes the future (the spec
+        // resolves onSubmittedWorkDone on device loss), so the fence does not hang either.
+        // An Error is reported. CallbackCancelled only happens when the instance is going away, so the
+        // device may no longer exist and is not touched.
+        callbackInfo.callback = [](WGPUQueueWorkDoneStatus status, WGPUStringView message, void* userdata1, void*)
         {
+            if (status == WGPUQueueWorkDoneStatus_Error)
+                static_cast<DeviceImpl*>(userdata1)->reportError("wgpuQueueOnSubmittedWorkDone", message);
         };
+        callbackInfo.userdata1 = device;
         WGPUFuture future = device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo);
         for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
         {

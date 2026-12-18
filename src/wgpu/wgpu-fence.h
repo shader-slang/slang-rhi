@@ -26,6 +26,8 @@ public:
     ~FenceImpl();
 
     /// Record a signal of `value` that happens once `future` completes.
+    /// Signals that have already completed are applied and dropped first, so the list stays bounded
+    /// by the signals still in flight even if the fence is never queried.
     void addPendingSignal(WGPUFuture future, uint64_t value);
 
     /// Poll the pending signals without blocking and advance the current value.

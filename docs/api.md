@@ -293,14 +293,16 @@ for WebGPU recording errors and asynchronous validation.
 
 ## `ICommandQueue` interface
 
-| API                       | CPU | CUDA | D3D11 | D3D12 | Vulkan | Metal | WGPU |
-|---------------------------|-----|------|-------|-------|--------|-------|------|
-| `getType`                 | yes | yes  | yes   | yes   | yes    | yes   | yes  |
-| `createCommandEncoder`    | yes | yes  | yes   | yes   | yes    | yes   | yes  |
-| `submit`                  | yes | yes  | yes   | yes   | yes    | yes   | yes  |
-| `getNativeHandle`         | :x: | yes  | :x:   | yes   | yes    | yes   | yes  |
-| `waitOnHost`              | yes | yes  | yes   | yes   | yes    | yes   | yes  |
-| `getTimestampCalibration` | yes | yes  | yes   | yes   | yes    | :x:   | :x:  |
+| API                       | CPU | CUDA | D3D11 | D3D12 | Vulkan | Metal | WGPU    |
+|---------------------------|-----|------|-------|-------|--------|-------|---------|
+| `getType`                 | yes | yes  | yes   | yes   | yes    | yes   | yes     |
+| `createCommandEncoder`    | yes | yes  | yes   | yes   | yes    | yes   | yes     |
+| `submit`                  | yes | yes  | yes   | yes   | yes    | yes   | yes (1) |
+| `getNativeHandle`         | :x: | yes  | :x:   | yes   | yes    | yes   | yes     |
+| `waitOnHost`              | yes | yes  | yes   | yes   | yes    | yes   | yes     |
+| `getTimestampCalibration` | yes | yes  | yes   | yes   | yes    | :x:   | :x:     |
+
+(1) WebGPU has a single queue and no GPU-side fence wait. A wait fence passed to `submit` must already have reached the value, or a signal of that value must have been submitted earlier to the queue; otherwise `submit` fails. Waiting on a value that only the host will set later with `setCurrentValue` is not supported.
 
 ## `ISurface` interface
 
