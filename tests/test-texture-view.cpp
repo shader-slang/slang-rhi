@@ -1527,8 +1527,8 @@ GPU_TEST_CASE("texture-view-srgb-whole-texture", D3D12 | Vulkan | Metal)
 
 // A Typeless texture whose own format has no UAV support (sRGB formats have no typed UAVs on D3D12) is valid with
 // UnorderedAccess usage when the UAV goes through a view in a compatible format. With validation on (the slang-rhi
-// debug layer, plus the Vulkan validation layer where installed), creation must not be rejected because of
-// desc.format's own support flags, and the write through an R32Uint view must land in the texture.
+// debug layer, plus the Vulkan validation layer where installed), creation and getTextureMemoryRequirements must not be
+// rejected because of desc.format's own support flags, and the write through an R32Uint view must land in the texture.
 GPU_TEST_CASE("texture-view-typeless-srgb-storage", D3D12 | Vulkan)
 {
     FormatSupport srgbSupport = FormatSupport::None;
@@ -1581,6 +1581,13 @@ GPU_TEST_CASE("texture-view-typeless-srgb-storage", D3D12 | Vulkan)
     textureDesc.format = Format::RGBA8UnormSrgb;
     textureDesc.usage = TextureUsage::UnorderedAccess | TextureUsage::Typeless | TextureUsage::CopySource;
     textureDesc.defaultState = ResourceState::UnorderedAccess;
+    if (validationDevice->hasFeature(Feature::ResourceHeaps))
+    {
+        // getTextureMemoryRequirements validates the same descriptor and must accept it too.
+        ResourceMemoryRequirements requirements = {};
+        CHECK_CALL(validationDevice->getTextureMemoryRequirements(textureDesc, &requirements));
+        CHECK_EQ(callback.errors, "");
+    }
     ComPtr<ITexture> texture;
     REQUIRE_CALL(validationDevice->createTexture(textureDesc, nullptr, texture.writeRef()));
 

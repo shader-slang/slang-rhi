@@ -329,10 +329,26 @@ GPU_TEST_CASE("texture-storage-usage-validation", ALL)
     CHECK(callback.layerErrors.find("UnorderedAccess") != std::string::npos);
     CHECK_EQ(callback.otherErrors, "");
 
+    // getTextureMemoryRequirements validates the same descriptor and must give the same answer.
+    if (validationDevice->hasFeature(Feature::ResourceHeaps))
+    {
+        callback.layerErrors.clear();
+        ResourceMemoryRequirements requirements = {};
+        CHECK_EQ(validationDevice->getTextureMemoryRequirements(textureDesc, &requirements), SLANG_E_INVALID_ARG);
+        CHECK(callback.layerErrors.find("UnorderedAccess") != std::string::npos);
+        CHECK_EQ(callback.otherErrors, "");
+    }
+
     // The same texture without storage usage is valid.
     callback.layerErrors.clear();
     textureDesc.usage = TextureUsage::ShaderResource;
     CHECK_CALL(validationDevice->createTexture(textureDesc, nullptr, texture.writeRef()));
     CHECK_EQ(callback.layerErrors, "");
+    if (validationDevice->hasFeature(Feature::ResourceHeaps))
+    {
+        ResourceMemoryRequirements requirements = {};
+        CHECK_CALL(validationDevice->getTextureMemoryRequirements(textureDesc, &requirements));
+        CHECK_EQ(callback.layerErrors, "");
+    }
     CHECK_EQ(callback.otherErrors, "");
 }
