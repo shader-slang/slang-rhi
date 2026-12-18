@@ -548,6 +548,9 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
         m_dxgiAdapter = adapter->m_dxgiAdapter;
     }
 
+    // ID3D12Device1 is available on every supported runtime; fence waits need it.
+    SLANG_RETURN_ON_FAIL(m_device->QueryInterface<ID3D12Device1>(m_device1.writeRef()));
+
     // Query for ID3D12Device5 interface.
     m_device->QueryInterface<ID3D12Device5>(m_device5.writeRef());
 
@@ -2225,25 +2228,105 @@ Result DeviceImpl::waitForFences(
     uint64_t timeout
 )
 {
-    short_vector<HANDLE> waitHandles;
+    // Nothing to wait for, as on the other backends.
+    if (fenceCount == 0)
+        return SLANG_OK;
+
+    // Close the events of earlier waits that did not complete, once their fences have reached their values.
+    closeParkedFenceWaits(false);
+
+    short_vector<ID3D12Fence*> d3dFences;
+    short_vector<UINT64> values;
+    uint32_t reachedCount = 0;
     for (uint32_t i = 0; i < fenceCount; ++i)
     {
         auto fenceImpl = checked_cast<FenceImpl*>(fences[i]);
-        waitHandles.push_back(fenceImpl->getWaitEvent());
-        SLANG_D3D_RETURN_ON_FAIL_REPORT(
-            fenceImpl->m_fence->SetEventOnCompletion(fenceValues[i], fenceImpl->getWaitEvent()),
-            this
-        );
+        d3dFences.push_back(fenceImpl->m_fence.get());
+        values.push_back(fenceValues[i]);
+        if (fenceImpl->m_fence->GetCompletedValue() >= fenceValues[i])
+            reachedCount++;
     }
-    auto result = WaitForMultipleObjects(
-        fenceCount,
-        waitHandles.data(),
-        waitForAll ? TRUE : FALSE,
-        timeout == kTimeoutInfinite ? INFINITE : (DWORD)(timeout / 1000000)
-    );
-    if (result == WAIT_TIMEOUT)
+    // Fast path: no kernel object when the wait is already satisfied, or when the caller only polls.
+    if (waitForAll ? reachedCount == fenceCount : reachedCount > 0)
+        return SLANG_OK;
+    if (timeout == 0)
         return SLANG_E_TIME_OUT;
-    return result == WAIT_FAILED ? SLANG_FAIL : SLANG_OK;
+
+    // Each call waits on its own event, so concurrent waiters cannot consume each other's wake-ups.
+    HANDLE event = CreateEventEx(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
+    if (!event)
+        return SLANG_FAIL;
+    HRESULT hr = m_device1->SetEventOnMultipleFenceCompletion(
+        d3dFences.data(),
+        values.data(),
+        fenceCount,
+        waitForAll ? D3D12_MULTIPLE_FENCE_WAIT_FLAG_ALL : D3D12_MULTIPLE_FENCE_WAIT_FLAG_ANY,
+        event
+    );
+    if (FAILED(hr))
+    {
+        // Some fences may have registered the event before the failure.
+        parkFenceWait(event, d3dFences.data(), values.data(), fenceCount);
+        SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, this);
+    }
+    // Round up to whole milliseconds, so a short timeout does not become a poll. Divide first: adding before
+    // dividing would wrap for timeouts near UINT64_MAX.
+    DWORD timeoutMs = INFINITE;
+    if (timeout != kTimeoutInfinite)
+        timeoutMs = (DWORD)(std::min<uint64_t>)(timeout / 1000000 + (timeout % 1000000 != 0), INFINITE - 1);
+    DWORD result = WaitForSingleObject(event, timeoutMs);
+    if (result == WAIT_OBJECT_0)
+    {
+        CloseHandle(event);
+        return SLANG_OK;
+    }
+    // The registration is still pending: closing the event now would let a late signal reach whatever reuses the
+    // handle.
+    parkFenceWait(event, d3dFences.data(), values.data(), fenceCount);
+    return result == WAIT_TIMEOUT ? SLANG_E_TIME_OUT : SLANG_FAIL;
+}
+
+void DeviceImpl::parkFenceWait(HANDLE event, ID3D12Fence* const* fences, const uint64_t* values, uint32_t count)
+{
+    ParkedFenceWait wait;
+    wait.event = event;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        wait.fences.push_back(ComPtr<ID3D12Fence>(fences[i]));
+        wait.values.push_back(values[i]);
+    }
+    std::lock_guard<std::mutex> lock(m_parkedFenceWaitsMutex);
+    m_parkedFenceWaits.push_back(std::move(wait));
+}
+
+void DeviceImpl::closeParkedFenceWaits(bool all)
+{
+    std::lock_guard<std::mutex> lock(m_parkedFenceWaitsMutex);
+    auto isDone = [](const ParkedFenceWait& wait)
+    {
+        // Every fence must have passed its value: with wait-any the other fences still hold the event until then.
+        // UINT64_MAX is also what a removed device reports, so it does not count.
+        for (size_t i = 0; i < wait.fences.size(); ++i)
+        {
+            uint64_t completed = wait.fences[i]->GetCompletedValue();
+            if (completed == UINT64_MAX || completed < wait.values[i])
+                return false;
+        }
+        return true;
+    };
+    auto it = std::remove_if(
+        m_parkedFenceWaits.begin(),
+        m_parkedFenceWaits.end(),
+        [&](ParkedFenceWait& wait)
+        {
+            if (!all && !isDone(wait))
+                return false;
+            wait.fences.clear();
+            CloseHandle(wait.event);
+            return true;
+        }
+    );
+    m_parkedFenceWaits.erase(it, m_parkedFenceWaits.end());
 }
 
 Result DeviceImpl::getAccelerationStructureSizes(
@@ -2617,6 +2700,9 @@ DeviceImpl::~DeviceImpl()
         m_queue->shutdown();
         m_queue.setNull();
     }
+
+    // After the queue has drained, so submitted work can no longer signal a parked event.
+    closeParkedFenceWaits(true);
 
     m_bindlessDescriptorSet.setNull();
 
