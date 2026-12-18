@@ -882,6 +882,17 @@ Result RootShaderObjectLayoutImpl::addAllDescriptorSetsRec(ShaderObjectLayoutImp
     // declared in `space1` with nothing in `space0`) leaves an empty bind group,
     // matching the `@group` index the shader uses. Binding uses the same rule
     // (see `BindingDataBuilder::allocateDescriptorSets`).
+    //
+    // TODO: a parameter block that comes after a space gap still lands in the
+    // wrong bind group. Its sets start at the next free group here, not at the
+    // group Slang assigns it. For example:
+    //     struct X { RWStructuredBuffer<uint> b; }
+    //     RWStructuredBuffer<uint> a : register(u0, space1);
+    //     ParameterBlock<X> pb;
+    // `slangc -target wgsl` puts `a` at @group(1) and `pb.b` at @group(0), but
+    // the root set goes to group 1 here and `pb` to group 2. The base for a
+    // parameter block should come from the group Slang reports for it. The
+    // binding side (`BindingDataBuilder::bindAsParameterBlock`) has the same gap.
     size_t baseSet = m_bindGroupLayoutEntries.size();
     for (auto& descSetInfo : layout->getOwnDescriptorSets())
     {

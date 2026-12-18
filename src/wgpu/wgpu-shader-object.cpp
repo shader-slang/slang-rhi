@@ -443,6 +443,10 @@ Result BindingDataBuilder::bindAsParameterBlock(
     // write into the sets we allocate for this object and
     // not the sets for any parent object(s).
     //
+    // TODO: like `RootShaderObjectLayoutImpl::addAllDescriptorSetsRec`, this
+    // starts the block at the next free bind group, not at the group Slang
+    // assigns it, so a parameter block after a space gap binds to the wrong
+    // group (see the example there). Both must change together.
     BindingOffset offset = inOffset;
     offset.bindingSet = (uint32_t)m_entries.size();
     offset.binding = 0;
