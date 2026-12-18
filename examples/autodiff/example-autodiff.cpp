@@ -427,10 +427,9 @@ public:
 
         ComPtr<ICommandBuffer> commands;
         SLANG_RETURN_ON_FAIL(encoder->finish(commands.writeRef()));
-        ICommandBuffer* command = commands;
         // The submission ID is used to find out when the readback has completed.
         uint64_t submissionId = 0;
-        SLANG_RETURN_ON_FAIL(m_queue->submit(command, &submissionId));
+        SLANG_RETURN_ON_FAIL(m_queue->submit(commands, &submissionId));
         if (readback)
         {
             m_readback.value = submissionId;

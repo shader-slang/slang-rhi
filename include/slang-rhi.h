@@ -2854,6 +2854,9 @@ typedef void(SLANG_MCALL* ExecuteCallbackObjectFunc)(void* userObject);
 struct ExecuteCallbackDesc
 {
     /// Function to call when the callback command is recorded/executed.
+    /// Depending on the backend, the callback is called from within `ICommandQueue::submit()`.
+    /// The callback must not call any function of the command queue (`submit()`, `waitOnHost()`,
+    /// `getCompletedSubmissionId()`, `waitForSubmission()`, ...).
     ExecuteCallbackFunc callback = nullptr;
 
     /// Optional object retained until the command buffer is reset or destroyed.
@@ -3194,6 +3197,10 @@ public:
     /// This includes submissions without command buffers.
     /// Submission IDs are per queue, greater than 0 and strictly increasing, but not necessarily consecutive.
     /// On failure, `outSubmissionId` is not written.
+    /// Must not be called from an execute callback (see `ExecuteCallbackDesc`).
+    /// CUDA: if the commands are captured into a graph (`SubmitDesc::cudaStream` is a capturing stream), nothing
+    /// is executed by the submission. Its ID only orders it with other submissions; completion of the ID does not
+    /// track execution of the graph, which needs to be synchronized using CUDA.
     virtual SLANG_NO_THROW Result SLANG_MCALL submit(const SubmitDesc& desc, uint64_t* outSubmissionId = nullptr) = 0;
 
     inline Result submit(ICommandBuffer* commandBuffer, uint64_t* outSubmissionId = nullptr)
@@ -3221,7 +3228,11 @@ public:
     /// Completion is never reported early, but may be reported late: a backend is allowed to
     /// report a submission as completed only once later submissions have completed as well.
     /// The returned value never decreases.
-    /// Can be called from any thread, concurrently with `submit()` on another thread.
+    /// Can be called from any thread, concurrently with `submit()` and `waitOnHost()` on another thread.
+    /// This does not make other functions thread-safe: on D3D11 and WebGPU, completion is detected using
+    /// the device, so the call must not run concurrently with any other use of the device or its objects
+    /// (apart from the functions of this queue named above). The other backends have no such restriction.
+    /// Must not be called from an execute callback (see `ExecuteCallbackDesc`).
     virtual SLANG_NO_THROW Result SLANG_MCALL getCompletedSubmissionId(uint64_t* outId) = 0;
 
     /// Wait on the host until the submission with the given ID and all earlier submissions
@@ -3230,7 +3241,7 @@ public:
     /// Returns SLANG_E_TIME_OUT if the submission did not complete within the timeout.
     /// Returns SLANG_E_INVALID_ARG if `id` is larger than the ID of the last submission.
     /// An ID of 0 is always considered complete.
-    /// Can be called from any thread, concurrently with `submit()` on another thread.
+    /// Can be called from any thread, with the same restrictions as `getCompletedSubmissionId()`.
     virtual SLANG_NO_THROW Result SLANG_MCALL waitForSubmission(uint64_t id, uint64_t timeout = kTimeoutInfinite) = 0;
 };
 

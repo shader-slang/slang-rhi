@@ -580,9 +580,8 @@ public:
         }
         ComPtr<ICommandBuffer> commands;
         SLANG_RETURN_ON_FAIL(encoder->finish(commands.writeRef()));
-        ICommandBuffer* commandPointer = commands;
         uint64_t submissionId = 0;
-        SLANG_RETURN_ON_FAIL(m_queue->submit(commandPointer, &submissionId));
+        SLANG_RETURN_ON_FAIL(m_queue->submit(commands, &submissionId));
         if (readback)
         {
             readback->value = submissionId;

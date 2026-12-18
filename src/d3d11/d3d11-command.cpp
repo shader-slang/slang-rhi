@@ -15,6 +15,8 @@
 #include "core/deferred.h"
 #include "core/platform.h"
 
+#include <algorithm>
+
 
 namespace rhi::d3d11 {
 
@@ -992,9 +994,11 @@ Result CommandQueueImpl::updateLastFinishedID()
     DeviceImpl* device = getDevice<DeviceImpl>();
 
     // Issue a marker if there is unfinished work that is not covered by one yet.
+    // Markers can be behind m_lastFinishedID (after waitOnHost); those are dropped by the polling below.
     uint64_t lastSubmittedID = m_lastSubmittedID;
-    uint64_t lastCoveredID =
-        m_submissionMarkers.empty() ? m_lastFinishedID.load() : m_submissionMarkers.back().submissionID;
+    uint64_t lastCoveredID = m_lastFinishedID;
+    if (!m_submissionMarkers.empty())
+        lastCoveredID = std::max(lastCoveredID, m_submissionMarkers.back().submissionID);
     if (lastCoveredID < lastSubmittedID)
     {
         SubmissionMarker marker;
@@ -1023,9 +1027,7 @@ Result CommandQueueImpl::updateLastFinishedID()
         if (hr == S_FALSE)
             break;
         SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, device);
-        // m_lastFinishedID may already be ahead (after waitOnHost), so never move it backwards.
-        if (marker.submissionID > m_lastFinishedID)
-            m_lastFinishedID = marker.submissionID;
+        advanceFinishedSubmissionID(m_lastFinishedID, marker.submissionID);
         m_markerQueryPool.push_back(marker.query);
         m_submissionMarkers.pop_front();
     }
@@ -1047,20 +1049,20 @@ Result CommandQueueImpl::waitForSubmission(uint64_t id, uint64_t timeout)
 {
     if (id > m_lastSubmittedID)
         return SLANG_E_INVALID_ARG;
+    // Submissions that are known to be complete (including ID 0) do not need to poll.
+    if (id <= m_lastFinishedID)
+        return SLANG_OK;
 
-    uint64_t startTime = getMonotonicTimeNs();
-    while (true)
-    {
+    return pollUntil(
+        timeout,
+        [&](bool& done)
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             SLANG_RETURN_ON_FAIL(updateLastFinishedID());
-            if (m_lastFinishedID >= id)
-                return SLANG_OK;
+            done = m_lastFinishedID >= id;
+            return SLANG_OK;
         }
-        if (timeout != kTimeoutInfinite && getMonotonicTimeNs() - startTime >= timeout)
-            return SLANG_E_TIME_OUT;
-        sleepMilliseconds(1);
-    }
+    );
 }
 
 Result CommandQueueImpl::waitOnHost()
@@ -1089,14 +1091,8 @@ Result CommandQueueImpl::waitOnHost()
     }
     SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, device);
 
-    // Markers issued before the wait query are complete as well.
-    while (!m_submissionMarkers.empty() && m_submissionMarkers.front().submissionID <= lastSubmittedID)
-    {
-        m_markerQueryPool.push_back(m_submissionMarkers.front().query);
-        m_submissionMarkers.pop_front();
-    }
-    if (lastSubmittedID > m_lastFinishedID)
-        m_lastFinishedID = lastSubmittedID;
+    // Markers that are already covered are dropped when they are polled next.
+    advanceFinishedSubmissionID(m_lastFinishedID, lastSubmittedID);
 
     return SLANG_OK;
 }

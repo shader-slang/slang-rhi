@@ -13,6 +13,8 @@ struct DebugContext
 {
     DeviceType deviceType = DeviceType::Default;
     IDebugCallback* debugCallback = nullptr;
+    /// The device supports fences (Feature::Fence).
+    bool supportsFence = false;
 };
 
 class DebugObjectBase : public ComObject

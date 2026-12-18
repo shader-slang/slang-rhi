@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <thread>
 
 namespace rhi::cpu {
 
@@ -486,14 +485,14 @@ Result CommandQueueImpl::waitForSubmission(uint64_t id, uint64_t timeout)
         return SLANG_E_INVALID_ARG;
     // Commands are executed synchronously in submit(). A submission can only be unfinished here
     // if another thread is inside submit() right now.
-    uint64_t startTime = getMonotonicTimeNs();
-    while (m_lastFinishedID < id)
-    {
-        if (timeout != kTimeoutInfinite && getMonotonicTimeNs() - startTime >= timeout)
-            return SLANG_E_TIME_OUT;
-        std::this_thread::yield();
-    }
-    return SLANG_OK;
+    return pollUntil(
+        timeout,
+        [&](bool& done)
+        {
+            done = m_lastFinishedID >= id;
+            return SLANG_OK;
+        }
+    );
 }
 
 Result CommandQueueImpl::waitOnHost()

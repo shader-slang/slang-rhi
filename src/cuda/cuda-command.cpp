@@ -15,8 +15,6 @@
 #include "core/deferred.h"
 #include "core/platform.h"
 
-#include <thread>
-
 
 namespace rhi::cuda {
 
@@ -997,7 +995,7 @@ void CommandQueueImpl::waitAndReleaseCommandBuffers()
     SLANG_CUDA_ASSERT_ON_FAIL(cuCtxSynchronize());
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        advanceLastFinishedID(m_lastSubmittedID);
+        advanceFinishedSubmissionID(m_lastFinishedID, m_lastSubmittedID);
     }
 
     // Retire finished command buffers, which should be all of them now
@@ -1239,14 +1237,6 @@ Result CommandQueueImpl::recordSubmitEvent(CUstream stream, uint64_t submitID)
     return SLANG_OK;
 }
 
-void CommandQueueImpl::advanceLastFinishedID(uint64_t submitID)
-{
-    // NOTE: Caller must hold m_mutex!
-    // m_lastFinishedID may already be ahead (e.g. after a context sync), so never move it backwards.
-    if (submitID > m_lastFinishedID)
-        m_lastFinishedID = submitID;
-}
-
 Result CommandQueueImpl::updateLastFinishedID()
 {
     // NOTE: Caller must hold m_mutex!
@@ -1260,7 +1250,7 @@ Result CommandQueueImpl::updateLastFinishedID()
         {
             // Event is complete, return it to the pool for reuse.
             m_eventPool.push_back(submitIt->event);
-            advanceLastFinishedID(submitIt->submitID);
+            advanceFinishedSubmissionID(m_lastFinishedID, submitIt->submitID);
 
             // Remove the event from the list.
             submitIt = m_submitEvents.erase(submitIt);
@@ -1286,7 +1276,7 @@ Result CommandQueueImpl::updateLastFinishedID()
         CUresult result = cuStreamQuery(m_stream);
         if (result == CUDA_SUCCESS)
         {
-            advanceLastFinishedID(m_lastSubmittedID);
+            advanceFinishedSubmissionID(m_lastFinishedID, m_lastSubmittedID);
         }
         else if (result != CUDA_ERROR_NOT_READY)
         {
@@ -1365,6 +1355,9 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionI
     // before earlier work on the queue's stream) is not mistaken to cover them.
     if (!streamIsCapturing && requestedStream != m_stream && desc.commandBufferCount > 0)
     {
+        // Another stream can be capturing, which fails calls on the queue's stream unless relaxed
+        // capture mode is used.
+        RelaxedStreamCaptureScope relaxedCaptureScope;
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_submitsSinceEvent > 0)
         {
@@ -1372,24 +1365,38 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionI
         }
     }
 
-    // Number of command buffers handed to CUDA, and whether any of them writes timestamps.
-    uint32_t executedCount = 0;
-    bool writesTimestamps = false;
-    uint64_t submissionID = 0;
+    // The ID of this submission. Calls to submit() are externally synchronized, so the ID is known up front.
+    // It is only published (in m_lastSubmittedID) after the work is enqueued, so any event recorded while
+    // holding the lock covers all submissions with an ID up to the event's ID.
+    const uint64_t submissionID = m_lastSubmittedID + 1;
 
-    // Assign the submission ID and track the executed command buffers.
-    // The ID is assigned after the work is enqueued, so any event recorded while holding the lock
-    // covers all submissions with an ID up to the event's ID.
+    // Timestamps of all command buffers of the submission use the same anchor. The anchor is rolled before
+    // anything is executed, as rolling can retire command buffers and wait for the queue.
+    bool writesTimestamps = false;
+    for (uint32_t i = 0; i < desc.commandBufferCount; i++)
+    {
+        writesTimestamps |= checked_cast<CommandBufferImpl*>(desc.commandBuffers[i])->m_commandList.writesTimestamp();
+    }
+    uint64_t submitAnchorGeneration = kInvalidTimestampAnchorGeneration;
+    if (writesTimestamps)
+    {
+        SLANG_RETURN_ON_FAIL(getTimestampAnchorGeneration(this, &submitAnchorGeneration));
+    }
+
+    // Number of command buffers handed to CUDA.
+    uint32_t executedCount = 0;
+
+    // Publish the submission ID and track the executed command buffers.
     // This also runs if only some command buffers could be executed, as those are in-flight then.
     auto trackExecuted = [&]() -> Result
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        submissionID = m_lastSubmittedID + 1;
 
         // If the stream is being captured, nothing is executed until the graph is launched.
         // The submission gets an ID, but no completion event, and its command buffers are not recorded
         // as in-flight. It is the users responsibility to manage the lifetime of the command buffers
         // while the graph can be launched.
+        // Completion of such a submission says nothing about execution of the graph.
         if (streamIsCapturing || executedCount == 0)
         {
             m_lastSubmittedID = submissionID;
@@ -1397,16 +1404,15 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionI
             return SLANG_OK;
         }
 
+        // The command buffers were added to m_commandBuffersInFlight when they were executed.
         for (uint32_t i = 0; i < executedCount; i++)
         {
             CommandBufferImpl* commandBuffer = checked_cast<CommandBufferImpl*>(desc.commandBuffers[i]);
-            commandBuffer->m_submissionID = submissionID;
             for (const auto& queryWrite : commandBuffer->m_commandList.getQueryWrites())
             {
                 checked_cast<QueryPool*>(queryWrite.queryPool)
                     ->markQueryRangeSubmitted(queryWrite.index, queryWrite.count, submissionID);
             }
-            m_commandBuffersInFlight.push_back(commandBuffer);
         }
         m_lastSubmittedID = submissionID;
 
@@ -1415,11 +1421,15 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionI
         // Submissions to other streams always need an event, as they are not ordered with the queue's stream.
         bool needsEvent =
             writesTimestamps || (requestedStream != m_stream) || m_submitsSinceEvent >= kMaxSubmitsWithoutEvent;
-        if (needsEvent)
+        if (needsEvent && SLANG_FAILED(recordSubmitEvent(requestedStream, submissionID)))
         {
-            SLANG_RETURN_ON_FAIL(recordSubmitEvent(requestedStream, submissionID));
+            // The work is enqueued, but there is no event to detect its completion with. Without an event, the
+            // submission would be considered complete as soon as the queue's stream is idle, which is wrong for
+            // work on another stream. Wait for the work to finish instead, so it is safe to track it without.
+            SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuStreamSynchronize(requestedStream), this);
+            needsEvent = false;
         }
-        else
+        if (!needsEvent)
         {
             m_submitsSinceEvent++;
         }
@@ -1431,19 +1441,11 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionI
     {
         // Get/execute the buffer.
         CommandBufferImpl* commandBuffer = checked_cast<CommandBufferImpl*>(desc.commandBuffers[i]);
-        uint64_t timestampAnchorGeneration = kInvalidTimestampAnchorGeneration;
-        Result result = SLANG_OK;
-        if (commandBuffer->m_commandList.writesTimestamp())
-        {
-            writesTimestamps = true;
-            result = getTimestampAnchorGeneration(this, &timestampAnchorGeneration);
-        }
-        if (SLANG_SUCCEEDED(result))
-        {
-            commandBuffer->m_timestampAnchorGeneration = timestampAnchorGeneration;
-            CommandExecutor executor(getDevice<DeviceImpl>(), requestedStream, timestampAnchorGeneration);
-            result = executor.execute(commandBuffer);
-        }
+        uint64_t timestampAnchorGeneration =
+            commandBuffer->m_commandList.writesTimestamp() ? submitAnchorGeneration : kInvalidTimestampAnchorGeneration;
+        commandBuffer->m_timestampAnchorGeneration = timestampAnchorGeneration;
+        CommandExecutor executor(getDevice<DeviceImpl>(), requestedStream, timestampAnchorGeneration);
+        Result result = executor.execute(commandBuffer);
         if (SLANG_FAILED(result))
         {
             // Track the command buffers that were executed before the failure.
@@ -1452,6 +1454,15 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionI
             return result;
         }
         executedCount++;
+
+        // Record the command buffer as in-flight right away (unless the stream is capturing, see above).
+        // It cannot be retired before the submission ID is published.
+        if (!streamIsCapturing)
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            commandBuffer->m_submissionID = submissionID;
+            m_commandBuffersInFlight.push_back(commandBuffer);
+        }
     }
 
     SLANG_RETURN_ON_FAIL(trackExecuted());
@@ -1489,33 +1500,18 @@ Result CommandQueueImpl::waitForSubmission(uint64_t id, uint64_t timeout)
     SLANG_CUDA_CTX_SCOPE(getDevice<DeviceImpl>());
     RelaxedStreamCaptureScope relaxedCaptureScope;
 
-    uint64_t startTime = getMonotonicTimeNs();
-    while (true)
-    {
-        // Completion is reported in order, so the oldest in-flight event is what needs to be waited for.
-        CUevent event = nullptr;
+    // Poll instead of blocking on an event: events are reused once completed, so blocking on one
+    // outside of the lock could end up waiting for a later recording of it.
+    return pollUntil(
+        timeout,
+        [&](bool& done)
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             SLANG_RETURN_ON_FAIL(trackSubmission(id));
-            if (m_lastFinishedID >= id)
-                return SLANG_OK;
-            SLANG_RHI_ASSERT(!m_submitEvents.empty());
-            event = m_submitEvents.front().event;
+            done = m_lastFinishedID >= id;
+            return SLANG_OK;
         }
-
-        if (timeout == kTimeoutInfinite)
-        {
-            // Events are pooled and never destroyed while the queue is alive, so the handle stays valid
-            // without holding the lock. If the event got reused in the meantime, this waits for later work.
-            SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuEventSynchronize(event), this);
-        }
-        else
-        {
-            if (getMonotonicTimeNs() - startTime >= timeout)
-                return SLANG_E_TIME_OUT;
-            std::this_thread::yield();
-        }
-    }
+    );
 }
 
 Result CommandQueueImpl::waitOnHost()
@@ -1524,13 +1520,11 @@ Result CommandQueueImpl::waitOnHost()
     uint64_t lastSubmittedID = m_lastSubmittedID;
     SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuStreamSynchronize(m_stream), this);
     SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuCtxSynchronize(), this);
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        advanceLastFinishedID(lastSubmittedID);
-    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    advanceFinishedSubmissionID(m_lastFinishedID, lastSubmittedID);
 
     // Retire command buffers that have completed.
-    SLANG_RETURN_ON_FAIL(retireCommandBuffers());
+    SLANG_RETURN_ON_FAIL(retireCommandBuffersLocked());
 
     // If there's any left, it represents a bug in slang-rhi
     SLANG_RHI_ASSERT(m_commandBuffersInFlight.empty());

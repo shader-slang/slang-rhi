@@ -2273,6 +2273,9 @@ Result CommandQueueImpl::waitForSubmission(uint64_t id, uint64_t timeout)
 {
     if (id > m_lastSubmittedID)
         return SLANG_E_INVALID_ARG;
+    // An ID of 0 is always complete, also if the device is removed.
+    if (id == 0)
+        return SLANG_OK;
 
     uint64_t completedID = 0;
     SLANG_RETURN_ON_FAIL(getCompletedSubmissionId(&completedID));

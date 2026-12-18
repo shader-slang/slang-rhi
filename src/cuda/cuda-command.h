@@ -54,8 +54,7 @@ public:
     /// An event with submission ID N completing means that submission N has completed. All submissions
     /// with a lower ID are complete once all events before it in the list have completed as well.
     std::list<SubmitEvent> m_submitEvents;
-    /// Completed events available for reuse. Events are only destroyed on shutdown, so a host thread can
-    /// safely synchronize on an event handle without holding m_mutex (a reused event only makes it wait longer).
+    /// Completed events available for reuse. Events are only destroyed on shutdown.
     std::vector<CUevent> m_eventPool;
 
     // Deferred delete queue for GPU resources.
@@ -88,8 +87,6 @@ public:
     /// Record an event on the given stream that marks completion of the submission with the given ID.
     /// Caller must hold m_mutex.
     Result recordSubmitEvent(CUstream stream, uint64_t submitID);
-    /// Advance m_lastFinishedID to at least the given ID. Caller must hold m_mutex.
-    void advanceLastFinishedID(uint64_t submitID);
     /// Query recorded events (and the queue's stream if there are none) and advance m_lastFinishedID.
     /// Caller must hold m_mutex.
     Result updateLastFinishedID();

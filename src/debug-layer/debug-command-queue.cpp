@@ -40,19 +40,13 @@ Result DebugCommandQueue::submit(const SubmitDesc& desc, uint64_t* outSubmission
         RHI_VALIDATION_ERROR("'desc.commandBuffers' must not be null when 'commandBufferCount' > 0.");
         return SLANG_E_INVALID_ARG;
     }
-    if (desc.waitFenceCount > 0 || desc.signalFenceCount > 0)
+    if ((desc.waitFenceCount > 0 || desc.signalFenceCount > 0) && !ctx->supportsFence)
     {
-        // Fences are only available on backends with a native timeline fence primitive (Feature::Fence).
-        bool supportsFences = ctx->deviceType == DeviceType::D3D12 || ctx->deviceType == DeviceType::Vulkan ||
-                              ctx->deviceType == DeviceType::Metal;
-        if (!supportsFences)
-        {
-            RHI_VALIDATION_ERROR(
-                "Fences are not supported by this device (Feature::Fence). "
-                "Use submission IDs to track completion of submitted work."
-            );
-            return SLANG_E_NOT_AVAILABLE;
-        }
+        RHI_VALIDATION_ERROR(
+            "Fences are not supported by this device (Feature::Fence). "
+            "Use submission IDs to track completion of submitted work."
+        );
+        return SLANG_E_NOT_AVAILABLE;
     }
     if (desc.waitFenceCount > 0 && !desc.waitFences)
     {

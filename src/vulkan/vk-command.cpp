@@ -2173,8 +2173,18 @@ Result CommandQueueImpl::getCompletedSubmissionId(uint64_t* outId)
 
 Result CommandQueueImpl::waitForSubmission(uint64_t id, uint64_t timeout)
 {
+    // An ID of 0 is always complete, also if the device is lost.
+    if (id == 0)
+        return SLANG_OK;
     if (id > m_lastSubmittedID)
-        return SLANG_E_INVALID_ARG;
+    {
+        // The tracking semaphore can be signaled before submit() publishes m_lastSubmittedID, so an ID reported by
+        // getCompletedSubmissionId() on another thread can be ahead of it. The semaphore never exceeds the ID
+        // of a submission that was made, so such an ID is valid (and complete).
+        uint64_t completedID = 0;
+        SLANG_RETURN_ON_FAIL(getCompletedSubmissionId(&completedID));
+        return id <= completedID ? SLANG_OK : SLANG_E_INVALID_ARG;
+    }
 
     VkSemaphoreWaitInfo waitInfo = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
     waitInfo.semaphoreCount = 1;

@@ -15,12 +15,21 @@
 
 #include "rhi-shared-fwd.h"
 
+#include <atomic>
 #include <set>
 
 namespace rhi {
 
 struct BindingData
 {};
+
+/// Advance a completed submission ID to `newID`, never moving it backwards: it can already be ahead,
+/// e.g. after `waitOnHost()`. Writers must be serialized (e.g. by holding the queue's mutex).
+inline void advanceFinishedSubmissionID(std::atomic<uint64_t>& finishedID, uint64_t newID)
+{
+    if (newID > finishedID.load())
+        finishedID.store(newID);
+}
 
 class CommandQueue : public ICommandQueue, public DeviceChild
 {

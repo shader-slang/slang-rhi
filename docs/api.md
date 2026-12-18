@@ -314,7 +314,11 @@ Every successful `submit` call is assigned a submission ID (returned through the
 
 `getCompletedSubmissionId` returns the highest ID for which the submission and all earlier submissions to the queue have completed. `waitForSubmission` blocks until that is the case for a given ID, with an optional timeout. Completion is never reported early, but can be reported late: on backends without a per-submission completion signal (CUDA, D3D11, WebGPU), a submission can be reported as completed only once later submissions have completed as well.
 
-Both functions can be called from any thread, also while another thread calls `submit`. Calls to `submit` itself must be externally synchronized.
+Both functions can be called from any thread, also while another thread calls `submit` or `waitOnHost`. Calls to `submit` itself must be externally synchronized. On D3D11 and WebGPU, completion is detected using the device (the immediate context, the Dawn device), so there the two functions must not run concurrently with any other use of the device or its objects.
+
+None of the queue's functions may be called from an execute callback (`ICommandEncoder::executeCallback`), as the callback can run inside `submit`.
+
+On CUDA, a submission whose commands are captured into a graph (`SubmitDesc::cudaStream` is a capturing stream) does not execute anything. It is assigned an ID, but completion of that ID does not track execution of the graph.
 
 ## `ISurface` interface
 
