@@ -1229,17 +1229,10 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     // Wait for fences.
     for (uint32_t i = 0; i < desc.waitFenceCount; ++i)
     {
-        // TODO: wait for fence
-        uint64_t fenceValue;
-        SLANG_RETURN_ON_FAIL(desc.waitFences[i]->getCurrentValue(&fenceValue));
-        if (fenceValue < desc.waitFenceValues[i])
-        {
-            // A signal submitted earlier to this (only) queue runs before this submission anyway.
-            WGPUFuture future;
-            if (checked_cast<FenceImpl*>(desc.waitFences[i])->findPendingSignal(desc.waitFenceValues[i], future))
-                continue;
+        // WebGPU has no GPU-side wait. Accept the wait only if the value is already reached, or if a signal
+        // submitted earlier to this (only) queue reaches it, since that runs before this submission anyway.
+        if (!checked_cast<FenceImpl*>(desc.waitFences[i])->isReachedOrPending(desc.waitFenceValues[i]))
             return SLANG_FAIL;
-        }
     }
 
     // Submit command buffers.

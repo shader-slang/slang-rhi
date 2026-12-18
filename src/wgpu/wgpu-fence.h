@@ -34,6 +34,10 @@ public:
     /// Caller must hold m_mutex.
     void updateLocked();
 
+    /// True if the fence has reached `value` or a pending signal will reach it. Both are checked under one
+    /// lock, so a signal that completes on another thread in between is not missed.
+    bool isReachedOrPending(uint64_t value);
+
     /// Find the first pending signal that reaches `value`. Returns false if there is none.
     bool findPendingSignal(uint64_t value, WGPUFuture& outFuture);
 

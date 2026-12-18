@@ -7,8 +7,8 @@
 #include <thread>
 
 namespace {
-// Slice for blocking waits when any one of several fences may finish first.
-constexpr uint64_t kWaitAnySliceNs = 1000000;
+// Slice for blocking waits, so that other fences and host signals are rechecked in between.
+constexpr uint64_t kWaitSliceNs = 1000000;
 } // namespace
 
 namespace rhi::wgpu {
@@ -67,6 +67,20 @@ bool FenceImpl::findPendingSignal(uint64_t value, WGPUFuture& outFuture)
     return false;
 }
 
+bool FenceImpl::isReachedOrPending(uint64_t value)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    updateLocked();
+    if (m_currentValue >= value)
+        return true;
+    for (const PendingSignal& signal : m_pendingSignals)
+    {
+        if (signal.value >= value)
+            return true;
+    }
+    return false;
+}
+
 Result FenceImpl::getCurrentValue(uint64_t* outValue)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -116,12 +130,12 @@ Result DeviceImpl::waitForFences(
         waitFences[i] = checked_cast<FenceImpl*>(fences[i]);
     }
 
-    // Wait for all fences to be signaled.
+    // Wait for the fences to be signaled. Each pass first checks the fences and only then the deadline, so a
+    // wait that succeeds just as the deadline passes still counts.
     size_t waitCount = waitFences.size();
     uint64_t startTime = getMonotonicTimeNs();
     uint64_t endTime = timeout > UINT64_MAX - startTime ? UINT64_MAX : startTime + timeout;
-    uint64_t currentTime = startTime;
-    while (currentTime <= endTime || timeout == kTimeoutInfinite)
+    for (;;)
     {
         for (uint32_t i = 0; i < fenceCount; ++i)
         {
@@ -140,19 +154,24 @@ Result DeviceImpl::waitForFences(
             }
         }
 
-        // Return immediately if wait condition is already met.
+        // Return as soon as the wait condition is met.
         if (waitCount == 0 || (!waitForAll && waitCount < fenceCount))
         {
             return SLANG_OK;
         }
 
-        // Block on the GPU work behind an unsignaled fence instead of spinning. A wait-any blocks in
-        // short slices so that the other fences are polled too. If no submitted signal reaches the
-        // value, only a host setCurrentValue can, so poll with a short sleep.
-        currentTime = getMonotonicTimeNs();
-        uint64_t remaining =
-            timeout == kTimeoutInfinite ? UINT64_MAX : (endTime > currentTime ? endTime - currentTime : 0);
-        uint64_t slice = waitForAll ? remaining : std::min<uint64_t>(remaining, kWaitAnySliceNs);
+        uint64_t currentTime = getMonotonicTimeNs();
+        if (timeout != kTimeoutInfinite && currentTime >= endTime)
+        {
+            return SLANG_E_TIME_OUT;
+        }
+
+        // Block on the GPU work behind an unsignaled fence instead of spinning. The wait runs in short slices,
+        // so that the other fences, and values set on the host with setCurrentValue (which do not complete
+        // any future), are seen too. If no submitted signal reaches the value, only the host can, so poll
+        // with a short sleep.
+        uint64_t remaining = timeout == kTimeoutInfinite ? UINT64_MAX : endTime - currentTime;
+        uint64_t slice = std::min<uint64_t>(remaining, kWaitSliceNs);
         bool blocked = false;
         for (uint32_t i = 0; i < fenceCount && !blocked; ++i)
         {
@@ -169,10 +188,7 @@ Result DeviceImpl::waitForFences(
         {
             std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
-        currentTime = getMonotonicTimeNs();
     }
-
-    return SLANG_E_TIME_OUT;
 }
 
 } // namespace rhi::wgpu
