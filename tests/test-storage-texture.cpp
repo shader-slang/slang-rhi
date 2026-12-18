@@ -181,7 +181,8 @@ GPU_TEST_CASE("storage-texture-small-formats", D3D12 | Vulkan | WGPU)
 
     for (const Case& c : cases)
     {
-        CAPTURE(getFormatInfo(c.format).name);
+        const std::string formatName = getFormatInfo(c.format).name;
+        CAPTURE(formatName);
 
         FormatSupport formatSupport = FormatSupport::None;
         REQUIRE_CALL(device->getFormatSupport(c.format, &formatSupport));
@@ -292,7 +293,8 @@ GPU_TEST_CASE("texture-storage-usage-validation", ALL)
     }
     if (format == Format::Undefined)
         SKIP("every texture format supports storage on this device");
-    CAPTURE(getFormatInfo(format).name);
+    const std::string formatName = getFormatInfo(format).name;
+    CAPTURE(formatName);
 
     struct CaptureErrors : IDebugCallback
     {
