@@ -2232,6 +2232,9 @@ Result DeviceImpl::waitForFences(
     if (fenceCount == 0)
         return SLANG_OK;
 
+    // Close the events of earlier waits that did not complete, once their fences have reached their values.
+    closeParkedFenceWaits(false);
+
     short_vector<ID3D12Fence*> d3dFences;
     short_vector<UINT64> values;
     uint32_t reachedCount = 0;
@@ -2248,7 +2251,6 @@ Result DeviceImpl::waitForFences(
         return SLANG_OK;
     if (timeout == 0)
         return SLANG_E_TIME_OUT;
-    closeParkedFenceWaits(false);
 
     // Each call waits on its own event, so concurrent waiters cannot consume each other's wake-ups.
     HANDLE event = CreateEventEx(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
@@ -2672,8 +2674,6 @@ void* DeviceImpl::loadProc(SharedLibraryHandle module, const char* name)
 
 DeviceImpl::~DeviceImpl()
 {
-    closeParkedFenceWaits(true);
-
 #if SLANG_RHI_ENABLE_NVAPI
     if (m_raytracingValidationHandle)
     {
@@ -2700,6 +2700,9 @@ DeviceImpl::~DeviceImpl()
         m_queue->shutdown();
         m_queue.setNull();
     }
+
+    // After the queue has drained, so submitted work can no longer signal a parked event.
+    closeParkedFenceWaits(true);
 
     m_bindlessDescriptorSet.setNull();
 
