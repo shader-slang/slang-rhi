@@ -34,6 +34,10 @@ struct SimpleBindingOffset
     /// The descriptor `set` that the `binding` field should be understood as an index into
     uint32_t bindingSet = 0;
 
+    /// Register-space offset for parameter blocks, independent of descriptor bindings.
+    /// WGSL uses the register space as the `@group` index.
+    uint64_t space = 0;
+
     /// Create a default (zero) offset
     SimpleBindingOffset() {}
 
@@ -42,6 +46,7 @@ struct SimpleBindingOffset
     {
         if (varLayout)
         {
+            space = varLayout->getOffset(SLANG_PARAMETER_CATEGORY_SUB_ELEMENT_REGISTER_SPACE);
             bindingSet = (uint32_t)varLayout->getBindingSpace(SLANG_PARAMETER_CATEGORY_DESCRIPTOR_TABLE_SLOT);
             binding = (uint32_t)varLayout->getOffset(SLANG_PARAMETER_CATEGORY_DESCRIPTOR_TABLE_SLOT);
         }
@@ -50,6 +55,7 @@ struct SimpleBindingOffset
     /// Add any values in the given `offset`
     void operator+=(const SimpleBindingOffset& offset)
     {
+        space += offset.space;
         binding += offset.binding;
         bindingSet += offset.bindingSet;
     }
@@ -145,7 +151,10 @@ public:
     {
         SubObjectRangeStride() {}
 
-        SubObjectRangeStride(slang::TypeLayoutReflection* typeLayout) {}
+        SubObjectRangeStride(slang::TypeLayoutReflection* typeLayout)
+        {
+            space = typeLayout->getSize(SLANG_PARAMETER_CATEGORY_SUB_ELEMENT_REGISTER_SPACE);
+        }
     };
 
     /// Information about a logical binding range as reported by Slang reflection
@@ -156,6 +165,10 @@ public:
 
         /// Stride between consecutive objects in this range
         SubObjectRangeStride stride;
+
+        /// Register space reserved by the range's parameter-group wrapper, added to
+        /// the base of the sub-object's own nested parameter blocks.
+        uint64_t elementSpace = 0;
 
         /// The layout expected for objects bound to this range (if known)
         RefPtr<ShaderObjectLayoutImpl> layout;
@@ -350,6 +363,8 @@ public:
     slang::ProgramLayout* m_programLayout = nullptr;
     std::vector<EntryPointInfo> m_entryPoints;
     WGPUPipelineLayout m_pipelineLayout = nullptr;
+    /// Register space of the global scope's nested parameter blocks.
+    uint64_t m_globalSpace = 0;
     static_vector<WGPUBindGroupLayout, kMaxDescriptorSets> m_bindGroupLayouts;
     // Program-specific bindings after removing resources unused by every entry
     // point. Generic shader-object layouts retain the full reflected layout.
@@ -397,6 +412,7 @@ protected:
         slang::IComponentType* m_program;
         slang::ProgramLayout* m_programLayout;
         std::vector<EntryPointInfo> m_entryPoints;
+        uint64_t m_globalSpace = 0;
     };
 
     Result _init(const Builder* builder);
@@ -408,11 +424,13 @@ protected:
     /// Add all the descriptor sets implied by this root object and sub-objects
     Result addAllDescriptorSets();
 
-    /// Recurisvely add descriptor sets defined by `layout` and sub-objects
-    Result addAllDescriptorSetsRec(ShaderObjectLayoutImpl* layout);
+    /// Add the descriptor sets that `layout` itself owns.
+    /// The sets of `layout` go at bind group `space` plus their own space.
+    Result addAllDescriptorSetsRec(ShaderObjectLayoutImpl* layout, uint64_t space);
 
     /// Recurisvely add descriptor sets defined by sub-objects of `layout`
-    Result addChildDescriptorSetsRec(ShaderObjectLayoutImpl* layout);
+    /// `space` is the register space that the sub-object offsets of `layout` are relative to.
+    Result addChildDescriptorSetsRec(ShaderObjectLayoutImpl* layout, uint64_t space);
 };
 
 } // namespace rhi::wgpu

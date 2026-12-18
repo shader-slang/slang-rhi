@@ -178,6 +178,7 @@ Result BindingDataBuilder::bindAsRoot(
     m_rootLayout = specializedLayout;
 
     BindingOffset offset = {};
+    offset.space = specializedLayout->m_globalSpace;
 
     // Note: the operations here are quite similar to what `bindAsParameterBlock` does.
     // The key difference in practice is that we do *not* make use of the adjustment
@@ -228,14 +229,18 @@ Result BindingDataBuilder::allocateDescriptorSets(
     ShaderObjectLayoutImpl* specializedLayout
 )
 {
-    SLANG_RHI_ASSERT(specializedLayout->getOwnDescriptorSets().size() <= 1);
-
+    // Place each set at the object's base bind group (`offset.bindingSet`)
+    // plus its space, as `RootShaderObjectLayoutImpl::addAllDescriptorSetsRec`
+    // does for the layouts.
     const auto& descriptorSets = specializedLayout->getOwnDescriptorSets();
     for (size_t i = 0; i < descriptorSets.size(); ++i)
     {
-        m_entries.push_back(std::vector<WGPUBindGroupEntry>());
-        auto& newEntries = m_entries.back();
-        newEntries.reserve(descriptorSets[i].entries.size());
+        size_t set = size_t(offset.bindingSet) + descriptorSets[i].space;
+        if (set >= m_bindGroupLayouts.size())
+            return SLANG_FAIL;
+        if (m_entries.size() <= set)
+            m_entries.resize(set + 1);
+        m_entries[set].reserve(descriptorSets[i].entries.size());
     }
     return SLANG_OK;
 }
@@ -345,6 +350,9 @@ Result BindingDataBuilder::bindAsValue(
         rangeOffset += subObjectRange.offset;
 
         BindingOffset rangeStride = subObjectRange.stride;
+        // Separate the block's own set from the base of its nested blocks.
+        uint64_t blockSpace = rangeOffset.space;
+        rangeOffset.space += subObjectRange.elementSpace;
 
         switch (bindingRangeInfo.bindingType)
         {
@@ -379,7 +387,9 @@ Result BindingDataBuilder::bindAsValue(
                 // instead (understandably).
                 //
                 ShaderObject* subObject = shaderObject->m_objects[subObjectIndex + i];
+                objOffset.bindingSet = uint32_t(blockSpace + i * rangeStride.space);
                 SLANG_RETURN_ON_FAIL(bindAsParameterBlock(subObject, objOffset, subObjectLayout));
+                objOffset += rangeStride;
             }
         }
         break;
@@ -441,8 +451,11 @@ Result BindingDataBuilder::bindAsParameterBlock(
     // write into the sets we allocate for this object and
     // not the sets for any parent object(s).
     //
+    // WGSL bind groups are always explicit: the block's sets start at the
+    // register space Slang reflects for it (`inOffset.bindingSet`, set by
+    // `bindAsValue`), not at the next free group. This must match
+    // `RootShaderObjectLayoutImpl::addChildDescriptorSetsRec`.
     BindingOffset offset = inOffset;
-    offset.bindingSet = (uint32_t)m_entries.size();
     offset.binding = 0;
 
     // Note: Pending data layout functionality has been removed.
