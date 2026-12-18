@@ -187,6 +187,10 @@ inline bool shouldSkipFormat(Format format)
     {
     case Format::RGB9E5Ufloat:
     case Format::R11G11B10Float:
+    // 64-bit integers have no pack/unpack functions in format-conversion (the tests pack texels as 32-bit
+    // values). Vulkan reports them as textures where the device supports R64 storage images.
+    case Format::R64Uint:
+    case Format::R64Sint:
         return true;
     default:
         return false;

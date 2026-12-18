@@ -1,5 +1,9 @@
 #include "testing.h"
 
+#if SLANG_RHI_ENABLE_VULKAN
+#include "vulkan/vk-utils.h"
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -352,3 +356,45 @@ GPU_TEST_CASE("texture-storage-usage-validation", ALL)
     }
     CHECK_EQ(callback.otherErrors, "");
 }
+
+#if SLANG_RHI_ENABLE_VULKAN
+// The Vulkan format support table agrees with the format's optimal-tiling features: a format the driver supports as a
+// storage image reports ShaderUavLoad and ShaderUavStore, and one it can sample reports ShaderLoad, even when the
+// format lacks other features. A storage-only format (R64Uint and R64Sint on some adapters, which have no
+// SAMPLED_IMAGE feature) used to report FormatSupport::None: the image-format query asked for SAMPLED usage, failed,
+// and cleared the whole entry, so the debug layer rejected storage textures the driver accepts.
+GPU_TEST_CASE("format-support-vulkan-matches-format-features", Vulkan)
+{
+    DeviceNativeHandles handles;
+    REQUIRE_CALL(device->getNativeDeviceHandles(&handles));
+    vk::VulkanModule module;
+    REQUIRE_CALL(module.init());
+    vk::VulkanApi api;
+    REQUIRE_CALL(api.initGlobalProcs(module));
+    REQUIRE_CALL(api.initInstanceProcs((VkInstance)handles.handles[0].value));
+    REQUIRE_CALL(api.initPhysicalDevice((VkPhysicalDevice)handles.handles[1].value));
+
+    for (size_t i = 1; i < size_t(Format::_Count); ++i)
+    {
+        const Format format = Format(i);
+        const VkFormat vkFormat = vk::getVkFormat(format);
+        if (vkFormat == VK_FORMAT_UNDEFINED)
+            continue;
+        VkFormatProperties props = {};
+        api.vkGetPhysicalDeviceFormatProperties(api.m_physicalDevice, vkFormat, &props);
+        const VkFormatFeatureFlags otf = props.optimalTilingFeatures;
+        FormatSupport formatSupport = FormatSupport::None;
+        REQUIRE_CALL(device->getFormatSupport(format, &formatSupport));
+        const std::string formatName = getFormatInfo(format).name;
+        CAPTURE(formatName);
+        CHECK_EQ(is_set(formatSupport, FormatSupport::Texture), otf != 0);
+        if (otf & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)
+        {
+            CHECK(is_set(formatSupport, FormatSupport::ShaderUavLoad));
+            CHECK(is_set(formatSupport, FormatSupport::ShaderUavStore));
+        }
+        if (otf & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)
+            CHECK(is_set(formatSupport, FormatSupport::ShaderLoad));
+    }
+}
+#endif
