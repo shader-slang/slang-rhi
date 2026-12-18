@@ -168,7 +168,10 @@ Result DeviceImpl::waitForFences(
 
         // Block on the GPU work behind an unsignaled fence instead of spinning. The wait runs in short slices,
         // so that the other fences, and values set on the host with setCurrentValue (which do not complete
-        // any future), are seen too. If no submitted signal reaches the value, only the host can, so poll
+        // any future), are seen too. A host setCurrentValue can come at any time and nothing can wake a thread
+        // blocked in wgpuInstanceWaitAny, so every wait is sliced, not only some. The cost is one WaitAny call
+        // per slice: a future that completes still ends the wait at once, and only a host-set value can be
+        // seen up to one slice late. If no submitted signal reaches the value, only the host can, so poll
         // with a short sleep.
         uint64_t remaining = timeout == kTimeoutInfinite ? UINT64_MAX : endTime - currentTime;
         uint64_t slice = std::min<uint64_t>(remaining, kWaitSliceNs);
