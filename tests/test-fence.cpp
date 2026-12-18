@@ -276,3 +276,27 @@ GPU_TEST_CASE("fence-wait-two-threads", ALL & ~D3D11)
             break;
     }
 }
+
+// A finite timeout close to UINT64_MAX must still wait, not wrap around to an immediate timeout.
+GPU_TEST_CASE("fence-wait-huge-timeout", ALL & ~D3D11)
+{
+    FenceDesc fenceDesc = {};
+    ComPtr<IFence> fence;
+    REQUIRE_CALL(device->createFence(fenceDesc, fence.writeRef()));
+
+    std::thread signaller(
+        [&]()
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            fence->setCurrentValue(1);
+        }
+    );
+    IFence* fences[] = {fence.get()};
+    uint64_t values[] = {1};
+    Result result = device->waitForFences(1, fences, values, true, ~0ull - 1);
+    signaller.join();
+    CHECK(result == SLANG_OK);
+    uint64_t value = 0;
+    REQUIRE_CALL(fence->getCurrentValue(&value));
+    CHECK(value >= 1);
+}

@@ -2263,10 +2263,11 @@ Result DeviceImpl::waitForFences(
         CloseHandle(event);
         SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, this);
     }
-    // Round up to whole milliseconds, so a short timeout does not become a poll.
+    // Round up to whole milliseconds, so a short timeout does not become a poll. Divide first: adding before
+    // dividing would wrap for timeouts near UINT64_MAX.
     DWORD timeoutMs = INFINITE;
     if (timeout != kTimeoutInfinite)
-        timeoutMs = (DWORD)(std::min<uint64_t>)((timeout + 999999) / 1000000, INFINITE - 1);
+        timeoutMs = (DWORD)(std::min<uint64_t>)(timeout / 1000000 + (timeout % 1000000 != 0), INFINITE - 1);
     DWORD result = WaitForSingleObject(event, timeoutMs);
     CloseHandle(event);
     if (result == WAIT_TIMEOUT)
