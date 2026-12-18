@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cerrno>
 #include <climits>
 
@@ -126,15 +127,25 @@ DWORD WaitForSingleObject(const HANDLE h, const DWORD ms)
     int fd = _handleToFD(h);
     bool manualReset = _handleToFlags(h) & CREATE_EVENT_MANUAL_RESET;
     const bool isInfinite = ms == INFINITE;
-    // poll() takes an int; INFINITE waits without a limit.
-    const int pollMs = isInfinite ? -1 : (int)std::min<DWORD>(ms, INT_MAX);
+    // poll() takes an int, so a finite wait longer than INT_MAX ms polls in slices against one deadline.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(isInfinite ? 0 : ms);
     for (;;)
     {
+        int pollMs = -1;
+        if (!isInfinite)
+        {
+            auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+            pollMs = (int)std::clamp<int64_t>(left.count(), 0, INT_MAX);
+        }
         pollfd pfd{fd, POLLIN, 0};
         int nEvents = poll(&pfd, 1, pollMs);
         if (nEvents == -1)
         {
             return WAIT_FAILED;
+        }
+        if (nEvents == 0 && !isInfinite && std::chrono::steady_clock::now() < deadline)
+        {
+            continue;
         }
         // Check expiry before the event flags: a poll that timed out leaves revents at 0.
         if (nEvents == 0)
