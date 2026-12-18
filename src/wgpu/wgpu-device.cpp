@@ -267,6 +267,11 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     {
         addFeature(Feature::WaveOps);
     }
+    if (api.wgpuDeviceHasFeature(m_ctx.device, WGPUFeatureName_TextureFormatsTier1) ||
+        api.wgpuDeviceHasFeature(m_ctx.device, WGPUFeatureName_TextureFormatsTier2))
+    {
+        addFeature(Feature::TextureFormatsTier1);
+    }
     if (api.wgpuDeviceHasFeature(m_ctx.device, WGPUFeatureName_TextureFormatsTier2))
     {
         addFeature(Feature::TextureFormatsTier2);
@@ -309,6 +314,9 @@ void DeviceImpl::initializeFormatSupport()
     bool supportRG11B10UfloatRenderable =
         api.wgpuDeviceHasFeature(m_ctx.device, WGPUFeatureName_RG11B10UfloatRenderable);
     bool supportTextureFormatsTier2 = api.wgpuDeviceHasFeature(m_ctx.device, WGPUFeatureName_TextureFormatsTier2);
+    // "texture-formats-tier2" enables "texture-formats-tier1".
+    bool supportTextureFormatsTier1 =
+        supportTextureFormatsTier2 || api.wgpuDeviceHasFeature(m_ctx.device, WGPUFeatureName_TextureFormatsTier1);
 
     // clang-format off
 #define FLOAT               0x0001 // GPUTextureSampleType "float"
@@ -347,6 +355,34 @@ void DeviceImpl::initializeFormatSupport()
         if (format == Format::R11G11B10Float)
         {
             flags |= supportRG11B10UfloatRenderable ? (RENDER | BLENDABLE | MULTISAMPLING | RESOLVE) : 0;
+        }
+        if (supportTextureFormatsTier1)
+        {
+            // Formats that "texture-formats-tier1" makes usable as read-only and write-only storage textures.
+            switch (format)
+            {
+            case Format::R8Unorm:
+            case Format::R8Snorm:
+            case Format::R8Uint:
+            case Format::R8Sint:
+            case Format::RG8Unorm:
+            case Format::RG8Snorm:
+            case Format::RG8Uint:
+            case Format::RG8Sint:
+            case Format::R16Uint:
+            case Format::R16Sint:
+            case Format::R16Float:
+            case Format::RG16Uint:
+            case Format::RG16Sint:
+            case Format::RG16Float:
+            case Format::RGB10A2Uint:
+            case Format::RGB10A2Unorm:
+            case Format::R11G11B10Float:
+                flags |= STORAGE_WO | STORAGE_RO;
+                break;
+            default:
+                break;
+            }
         }
         if (supportTextureFormatsTier2)
         {
@@ -388,7 +424,10 @@ void DeviceImpl::initializeFormatSupport()
         support |= (flags & RESOLVE) ? FormatSupport::Resolvable : FormatSupport::None;
 
         support |= FormatSupport::ShaderLoad;
-        support |= FormatSupport::ShaderSample;
+        // Sampling with a filtering sampler needs sample type "float" (or "depth" for comparison samplers).
+        // "unfilterable-float" formats (32-bit floats without "float32-filterable", the 16-bit normalized
+        // formats) and integer formats can only be loaded.
+        support |= (flags & (FLOAT | DEPTH)) ? FormatSupport::ShaderSample : FormatSupport::None;
         support |= ((flags & STORAGE_WO) || (flags & STORAGE_RW)) ? FormatSupport::ShaderUavStore : FormatSupport::None;
         support |= ((flags & STORAGE_RO) || (flags & STORAGE_RW)) ? FormatSupport::ShaderUavLoad : FormatSupport::None;
 
@@ -403,6 +442,17 @@ void DeviceImpl::initializeFormatSupport()
 
         m_formatSupport[size_t(format)] = support;
     };
+
+    // "texture-formats-tier1" adds the 16-bit normalized formats ("unfilterable-float"; render
+    // attachment, blendable, multisampling, read-only and write-only storage).
+    // The WASM headers have no WebGPU enum for them (see translateTextureFormat).
+    const int NORM16 =
+        UNFILTERABLE_FLOAT | COPY_SRC | COPY_DST | RENDER | BLENDABLE | MULTISAMPLING | STORAGE_WO | STORAGE_RO;
+#if SLANG_WASM
+    bool supportNorm16 = false;
+#else
+    bool supportNorm16 = supportTextureFormatsTier1;
+#endif
 
     // clang-format off
     set(Format::R8Uint,         UINT | COPY_SRC | COPY_DST | RENDER | MULTISAMPLING);
@@ -428,20 +478,20 @@ void DeviceImpl::initializeFormatSupport()
 
     set(Format::R16Uint,        UINT | COPY_SRC | COPY_DST | RENDER | MULTISAMPLING);
     set(Format::R16Sint,        SINT | COPY_SRC | COPY_DST | RENDER | MULTISAMPLING);
-    set(Format::R16Unorm,       0);
-    set(Format::R16Snorm,       0);
+    set(Format::R16Unorm,       NORM16, supportNorm16);
+    set(Format::R16Snorm,       NORM16, supportNorm16);
     set(Format::R16Float,       FLOAT | UNFILTERABLE_FLOAT | COPY_SRC | COPY_DST | RENDER | BLENDABLE | MULTISAMPLING | RESOLVE);
 
     set(Format::RG16Uint,       UINT | COPY_SRC | COPY_DST | RENDER | MULTISAMPLING);
     set(Format::RG16Sint,       SINT | COPY_SRC | COPY_DST | RENDER | MULTISAMPLING);
-    set(Format::RG16Unorm,      0);
-    set(Format::RG16Snorm,      0);
+    set(Format::RG16Unorm,      NORM16, supportNorm16);
+    set(Format::RG16Snorm,      NORM16, supportNorm16);
     set(Format::RG16Float,      FLOAT | UNFILTERABLE_FLOAT | COPY_SRC | COPY_DST | RENDER | BLENDABLE | MULTISAMPLING | RESOLVE);
 
     set(Format::RGBA16Uint,     UINT | COPY_SRC | COPY_DST | RENDER | MULTISAMPLING | STORAGE_WO | STORAGE_RO);
     set(Format::RGBA16Sint,     SINT | COPY_SRC | COPY_DST | RENDER | MULTISAMPLING | STORAGE_WO | STORAGE_RO);
-    set(Format::RGBA16Unorm,    0);
-    set(Format::RGBA16Snorm,    0);
+    set(Format::RGBA16Unorm,    NORM16, supportNorm16);
+    set(Format::RGBA16Snorm,    NORM16, supportNorm16);
     set(Format::RGBA16Float,    FLOAT | UNFILTERABLE_FLOAT | COPY_SRC | COPY_DST | RENDER | BLENDABLE | MULTISAMPLING | RESOLVE | STORAGE_WO | STORAGE_RO);
 
     set(Format::R32Uint,        UINT | COPY_SRC | COPY_DST | RENDER | STORAGE_WO | STORAGE_RO | STORAGE_RW);

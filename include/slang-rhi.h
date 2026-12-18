@@ -201,6 +201,7 @@ enum class DeviceType
     /* CUDA specific features */                                                                  \
     x(AtomicBfloat16,                           "atomic-bfloat16"                               ) \
     /* WebGPU specific features */                                                                \
+    x(TextureFormatsTier1,                      "texture-formats-tier1"                         ) \
     x(TextureFormatsTier2,                      "texture-formats-tier2"                         )
 // clang-format on
 
