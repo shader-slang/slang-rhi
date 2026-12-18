@@ -47,6 +47,7 @@ public:
     ComPtr<IDXGIFactory> m_dxgiFactory;
     ComPtr<IDXGIAdapter> m_dxgiAdapter;
     ComPtr<ID3D12Device> m_device;
+    ComPtr<ID3D12Device1> m_device1;
     ComPtr<ID3D12Device5> m_device5;
 #if SLANG_RHI_D3D12_HAS_CHECK_FEATURE_SUPPORT1
     ComPtr<ID3D12Device16> m_device16;

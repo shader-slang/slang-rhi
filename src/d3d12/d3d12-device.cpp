@@ -548,6 +548,9 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
         m_dxgiAdapter = adapter->m_dxgiAdapter;
     }
 
+    // ID3D12Device1 is available on every supported runtime; fence waits need it.
+    SLANG_RETURN_ON_FAIL(m_device->QueryInterface<ID3D12Device1>(m_device1.writeRef()));
+
     // Query for ID3D12Device5 interface.
     m_device->QueryInterface<ID3D12Device5>(m_device5.writeRef());
 
@@ -2225,25 +2228,50 @@ Result DeviceImpl::waitForFences(
     uint64_t timeout
 )
 {
-    short_vector<HANDLE> waitHandles;
+    // Nothing to wait for, as on the other backends.
+    if (fenceCount == 0)
+        return SLANG_OK;
+
+    short_vector<ID3D12Fence*> d3dFences;
+    short_vector<UINT64> values;
+    uint32_t reachedCount = 0;
     for (uint32_t i = 0; i < fenceCount; ++i)
     {
         auto fenceImpl = checked_cast<FenceImpl*>(fences[i]);
-        waitHandles.push_back(fenceImpl->getWaitEvent());
-        SLANG_D3D_RETURN_ON_FAIL_REPORT(
-            fenceImpl->m_fence->SetEventOnCompletion(fenceValues[i], fenceImpl->getWaitEvent()),
-            this
-        );
+        d3dFences.push_back(fenceImpl->m_fence.get());
+        values.push_back(fenceValues[i]);
+        if (fenceImpl->m_fence->GetCompletedValue() >= fenceValues[i])
+            reachedCount++;
     }
-    auto result = WaitForMultipleObjects(
+    // Fast path: no kernel object when the wait is already satisfied.
+    if (waitForAll ? reachedCount == fenceCount : reachedCount > 0)
+        return SLANG_OK;
+
+    // Each call waits on its own event, so concurrent waiters cannot consume each other's wake-ups.
+    HANDLE event = CreateEventEx(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
+    if (!event)
+        return SLANG_FAIL;
+    HRESULT hr = m_device1->SetEventOnMultipleFenceCompletion(
+        d3dFences.data(),
+        values.data(),
         fenceCount,
-        waitHandles.data(),
-        waitForAll ? TRUE : FALSE,
-        timeout == kTimeoutInfinite ? INFINITE : (DWORD)(timeout / 1000000)
+        waitForAll ? D3D12_MULTIPLE_FENCE_WAIT_FLAG_ALL : D3D12_MULTIPLE_FENCE_WAIT_FLAG_ANY,
+        event
     );
+    if (FAILED(hr))
+    {
+        CloseHandle(event);
+        SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, this);
+    }
+    // Round up to whole milliseconds, so a short timeout does not become a poll.
+    DWORD timeoutMs = INFINITE;
+    if (timeout != kTimeoutInfinite)
+        timeoutMs = (DWORD)(std::min<uint64_t>)((timeout + 999999) / 1000000, INFINITE - 1);
+    DWORD result = WaitForSingleObject(event, timeoutMs);
+    CloseHandle(event);
     if (result == WAIT_TIMEOUT)
         return SLANG_E_TIME_OUT;
-    return result == WAIT_FAILED ? SLANG_FAIL : SLANG_OK;
+    return result == WAIT_OBJECT_0 ? SLANG_OK : SLANG_FAIL;
 }
 
 Result DeviceImpl::getAccelerationStructureSizes(
