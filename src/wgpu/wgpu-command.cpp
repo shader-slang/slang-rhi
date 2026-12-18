@@ -1,4 +1,5 @@
 #include "wgpu-command.h"
+#include "wgpu-fence.h"
 #include "wgpu-device.h"
 #include "wgpu-buffer.h"
 #include "wgpu-texture.h"
@@ -1228,13 +1229,10 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     // Wait for fences.
     for (uint32_t i = 0; i < desc.waitFenceCount; ++i)
     {
-        // TODO: wait for fence
-        uint64_t fenceValue;
-        SLANG_RETURN_ON_FAIL(desc.waitFences[i]->getCurrentValue(&fenceValue));
-        if (fenceValue < desc.waitFenceValues[i])
-        {
+        // WebGPU has no GPU-side wait. Accept the wait only if the value is already reached, or if a signal
+        // submitted earlier to this (only) queue reaches it, since that runs before this submission anyway.
+        if (!checked_cast<FenceImpl*>(desc.waitFences[i])->isReachedOrPending(desc.waitFenceValues[i]))
             return SLANG_FAIL;
-        }
     }
 
     // Submit command buffers.
@@ -1245,10 +1243,28 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     }
     device->m_ctx.api.wgpuQueueSubmit(m_queue, commandBuffers.size(), commandBuffers.data());
 
-    // Signal fences.
-    for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
+    // Signal fences once the submitted work is done, not when it is queued.
+    if (desc.signalFenceCount > 0)
     {
-        SLANG_RETURN_ON_FAIL(desc.signalFences[i]->setCurrentValue(desc.signalFenceValues[i]));
+        WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
+        callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
+        // The status does not change the fence: whatever it is, the fence advances when the future
+        // completes, like D3D12, whose GetCompletedValue() returns UINT64_MAX after device removal, so
+        // waiters are released instead of hanging. A lost device still completes the future (the spec
+        // resolves onSubmittedWorkDone on device loss), so the fence does not hang either.
+        // An Error is reported. CallbackCancelled only happens when the instance is going away, so the
+        // device may no longer exist and is not touched.
+        callbackInfo.callback = [](WGPUQueueWorkDoneStatus status, WGPUStringView message, void* userdata1, void*)
+        {
+            if (status == WGPUQueueWorkDoneStatus_Error)
+                static_cast<DeviceImpl*>(userdata1)->reportError("wgpuQueueOnSubmittedWorkDone", message);
+        };
+        callbackInfo.userdata1 = device;
+        WGPUFuture future = device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo);
+        for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
+        {
+            checked_cast<FenceImpl*>(desc.signalFences[i])->addPendingSignal(future, desc.signalFenceValues[i]);
+        }
     }
 
     return SLANG_OK;
