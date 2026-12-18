@@ -688,6 +688,11 @@ Result DeviceImpl::initVulkanDevice(
     m_api.m_rayTracingPipelineProperties = deviceProperties.rayTracingPipelineProperties;
     m_supportsImageView2DOn3DImage = !enabled.hasExtension(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME) ||
                                      enabled.portabilitySubsetFeatures.imageView2DOn3DImage;
+#if SLANG_WINDOWS_FAMILY
+    m_supportsSharedFence = enabled.hasExtension(VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME);
+#else
+    m_supportsSharedFence = enabled.hasExtension(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+#endif
     reportDeviceFeatures(enabled, deviceProperties, availableFeatures, availableCapabilities);
 
     // Query the properties of the enabled acceleration structure extensions.
@@ -985,6 +990,9 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
                             (basicProps.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU);
     addFeature(isSoftwareDevice ? Feature::SoftwareDevice : Feature::HardwareDevice);
     addFeature(Feature::ParameterBlock);
+    addFeature(Feature::Fence);
+    if (m_supportsSharedFence)
+        addFeature(Feature::SharedFence);
     addFeature(Feature::Rasterization);
     addFeature(Feature::CombinedTextureSampler);
     addFeature(Feature::TimestampQuery);

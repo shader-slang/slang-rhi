@@ -12,7 +12,6 @@ class BackendImpl;
 class DeviceImpl;
 class InputLayoutImpl;
 class BufferImpl;
-class FenceImpl;
 class TextureImpl;
 class TextureViewImpl;
 class SamplerImpl;

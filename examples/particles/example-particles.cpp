@@ -483,20 +483,15 @@ public:
         SLANG_RETURN_ON_FAIL(m_renderer->resize(m_surface->getConfig()->width, m_surface->getConfig()->height));
         SLANG_RETURN_ON_FAIL(initProfiler(m_device));
 
-        // Live-count telemetry is independent of simulation and profiling. D3D11
-        // has no RHI fence implementation, so it simply omits this optional HUD value.
-        if (deviceType != DeviceType::D3D11)
+        // Live-count telemetry is independent of simulation and profiling.
+        // Completion of a readback is tracked with the submission ID of the frame that issued it.
+        for (auto& slot : m_readbacks)
         {
-            FenceDesc fence = {};
-            SLANG_RETURN_ON_FAIL(m_device->createFence(fence, m_readbackFence.writeRef()));
-            for (auto& slot : m_readbacks)
-            {
-                BufferDesc desc = {};
-                desc.size = sizeof(uint32_t);
-                desc.usage = BufferUsage::CopyDestination;
-                desc.memoryType = MemoryType::ReadBack;
-                SLANG_RETURN_ON_FAIL(m_device->createBuffer(desc, nullptr, slot.buffer.writeRef()));
-            }
+            BufferDesc desc = {};
+            desc.size = sizeof(uint32_t);
+            desc.usage = BufferUsage::CopyDestination;
+            desc.memoryType = MemoryType::ReadBack;
+            SLANG_RETURN_ON_FAIL(m_device->createBuffer(desc, nullptr, slot.buffer.writeRef()));
         }
         return SLANG_OK;
     }
@@ -507,7 +502,6 @@ public:
             m_queue->waitOnHost();
         m_renderer.reset();
         m_readbacks = {};
-        m_readbackFence.setNull();
         m_surface.setNull();
         m_queue.setNull();
         m_device.setNull();
@@ -574,7 +568,7 @@ public:
         SLANG_RETURN_ON_FAIL(drawStatusOverlay(encoder, image));
 
         Readback* readback = nullptr;
-        if (m_readbackFence && m_frameNumber++ % 30 == 0)
+        if (m_frameNumber++ % 30 == 0)
         {
             for (auto& slot : m_readbacks)
                 if (!slot.value)
@@ -587,19 +581,13 @@ public:
         ComPtr<ICommandBuffer> commands;
         SLANG_RETURN_ON_FAIL(encoder->finish(commands.writeRef()));
         ICommandBuffer* commandPointer = commands;
-        IFence* fencePointer = m_readbackFence;
-        SubmitDesc submit = {};
-        submit.commandBuffers = &commandPointer;
-        submit.commandBufferCount = 1;
+        uint64_t submissionId = 0;
+        SLANG_RETURN_ON_FAIL(m_queue->submit(commandPointer, &submissionId));
         if (readback)
         {
-            readback->value = ++m_fenceValue;
+            readback->value = submissionId;
             readback->generation = m_generation;
-            submit.signalFences = &fencePointer;
-            submit.signalFenceValues = &readback->value;
-            submit.signalFenceCount = 1;
         }
-        SLANG_RETURN_ON_FAIL(m_queue->submit(submit));
         SLANG_RETURN_ON_FAIL(profile.end());
         return presentSurface();
     }
@@ -685,10 +673,8 @@ private:
 
     Result pollReadbacks()
     {
-        if (!m_readbackFence)
-            return SLANG_OK;
-        uint64_t completed;
-        SLANG_RETURN_ON_FAIL(m_readbackFence->getCurrentValue(&completed));
+        uint64_t completed = 0;
+        SLANG_RETURN_ON_FAIL(m_queue->getCompletedSubmissionId(&completed));
         for (auto& slot : m_readbacks)
         {
             if (!slot.value || slot.value > completed)
@@ -724,7 +710,7 @@ private:
         if (m_countValid)
             printOverlay("Live particles: %u / %u (delayed)\n", m_liveCount, m_renderer->capacity());
         else
-            printOverlay("Live particles: %s\n", m_readbackFence ? "pending" : "readback unavailable");
+            printOverlay("Live particles: pending\n");
         printOverlay("Phase: %s\n", m_renderer->phaseName());
         return drawOverlay(encoder, image);
     }
@@ -733,9 +719,8 @@ private:
     ComPtr<ISurface> m_surface;
     ComPtr<ICommandQueue> m_queue;
     std::unique_ptr<Renderer> m_renderer;
-    ComPtr<IFence> m_readbackFence;
     std::array<Readback, 3> m_readbacks;
-    uint64_t m_fenceValue = 0, m_lastReadback = 0, m_generation = 0, m_frameNumber = 0;
+    uint64_t m_lastReadback = 0, m_generation = 0, m_frameNumber = 0;
     FixedStepClock m_clock;
     math::float2 m_mouseWorld = {}, m_mouseSimulatedWorld = {};
     bool m_mouseValid = false;

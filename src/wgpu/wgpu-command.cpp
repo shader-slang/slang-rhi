@@ -11,6 +11,7 @@
 #include "../format-conversion.h"
 
 #include "core/deferred.h"
+#include "core/platform.h"
 
 #include <algorithm>
 #include <cstring>
@@ -1221,20 +1222,14 @@ Result CommandQueueImpl::createCommandEncoder(const CommandEncoderDesc& desc, IC
     return SLANG_OK;
 }
 
-Result CommandQueueImpl::submit(const SubmitDesc& desc)
+Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionId)
 {
     DeviceImpl* device = getDevice<DeviceImpl>();
 
-    // Wait for fences.
-    for (uint32_t i = 0; i < desc.waitFenceCount; ++i)
+    // Fences are not supported, use submission IDs to track completion.
+    if (desc.waitFenceCount > 0 || desc.signalFenceCount > 0)
     {
-        // TODO: wait for fence
-        uint64_t fenceValue;
-        SLANG_RETURN_ON_FAIL(desc.waitFences[i]->getCurrentValue(&fenceValue));
-        if (fenceValue < desc.waitFenceValues[i])
-        {
-            return SLANG_FAIL;
-        }
+        return SLANG_E_NOT_AVAILABLE;
     }
 
     // Submit command buffers.
@@ -1245,18 +1240,111 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     }
     device->m_ctx.api.wgpuQueueSubmit(m_queue, commandBuffers.size(), commandBuffers.data());
 
-    // Signal fences.
-    for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
+    // The ID is assigned after the work is queued, so that a marker requested from another thread
+    // never covers a submission that is not queued yet.
+    uint64_t submissionID;
     {
-        SLANG_RETURN_ON_FAIL(desc.signalFences[i]->setCurrentValue(desc.signalFenceValues[i]));
+        std::lock_guard<std::mutex> lock(m_mutex);
+        submissionID = ++m_lastSubmittedID;
+    }
+    if (outSubmissionId)
+        *outSubmissionId = submissionID;
+
+    return SLANG_OK;
+}
+
+Result CommandQueueImpl::updateLastFinishedID()
+{
+    DeviceImpl* device = getDevice<DeviceImpl>();
+
+    // Request a marker if there is unfinished work that is not covered by one yet.
+    uint64_t lastSubmittedID = m_lastSubmittedID;
+    uint64_t lastCoveredID =
+        m_submissionMarkers.empty() ? m_lastFinishedID.load() : m_submissionMarkers.back().submissionID;
+    if (lastCoveredID < lastSubmittedID)
+    {
+        WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
+        callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
+        callbackInfo.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void*, void*)
+        {
+        };
+        SubmissionMarker marker;
+        marker.submissionID = lastSubmittedID;
+        marker.future = device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo);
+        m_submissionMarkers.push_back(marker);
+    }
+
+    // Poll markers in order. The queue executes in order, so markers complete in order.
+    while (!m_submissionMarkers.empty())
+    {
+        const SubmissionMarker& marker = m_submissionMarkers.front();
+        WGPUWaitStatus waitStatus = wgpu::wait(device->m_ctx, marker.future, 0);
+        if (waitStatus == WGPUWaitStatus_TimedOut)
+            break;
+        if (waitStatus != WGPUWaitStatus_Success)
+            return SLANG_FAIL;
+        // m_lastFinishedID may already be ahead (after waitOnHost), so never move it backwards.
+        if (marker.submissionID > m_lastFinishedID)
+            m_lastFinishedID = marker.submissionID;
+        m_submissionMarkers.pop_front();
     }
 
     return SLANG_OK;
 }
 
+Result CommandQueueImpl::getCompletedSubmissionId(uint64_t* outId)
+{
+    if (!outId)
+        return SLANG_E_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    SLANG_RETURN_ON_FAIL(updateLastFinishedID());
+    *outId = m_lastFinishedID;
+    return SLANG_OK;
+}
+
+Result CommandQueueImpl::waitForSubmission(uint64_t id, uint64_t timeout)
+{
+    DeviceImpl* device = getDevice<DeviceImpl>();
+
+    if (id > m_lastSubmittedID)
+        return SLANG_E_INVALID_ARG;
+
+    uint64_t startTime = getMonotonicTimeNs();
+    while (true)
+    {
+        // Markers complete in order, so the oldest one is what needs to be waited for.
+        WGPUFuture future;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            SLANG_RETURN_ON_FAIL(updateLastFinishedID());
+            if (m_lastFinishedID >= id)
+                return SLANG_OK;
+            SLANG_RHI_ASSERT(!m_submissionMarkers.empty());
+            future = m_submissionMarkers.front().future;
+        }
+
+        uint64_t remaining = UINT64_MAX;
+        if (timeout != kTimeoutInfinite)
+        {
+            uint64_t elapsed = getMonotonicTimeNs() - startTime;
+            if (elapsed >= timeout)
+                return SLANG_E_TIME_OUT;
+            remaining = timeout - elapsed;
+        }
+
+        // The marker is not removed here, the next iteration polls it under the lock.
+        WGPUWaitStatus waitStatus = wgpu::wait(device->m_ctx, future, remaining);
+        if (waitStatus != WGPUWaitStatus_Success && waitStatus != WGPUWaitStatus_TimedOut)
+            return SLANG_FAIL;
+    }
+}
+
 Result CommandQueueImpl::waitOnHost()
 {
     DeviceImpl* device = getDevice<DeviceImpl>();
+
+    // Everything submitted so far is complete once the wait below returns.
+    const uint64_t lastSubmittedID = m_lastSubmittedID;
 
     // Wait for the command buffer to finish executing
     {
@@ -1274,6 +1362,13 @@ Result CommandQueueImpl::waitOnHost()
         {
             return SLANG_FAIL;
         }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (lastSubmittedID > m_lastFinishedID)
+            m_lastFinishedID = lastSubmittedID;
+        // Markers that are already covered are dropped when they are polled next.
     }
     return SLANG_OK;
 }

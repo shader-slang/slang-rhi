@@ -1239,10 +1239,10 @@ void CommandQueueImpl::init(NS::SharedPtr<MTL::CommandQueue> commandQueue)
 {
     m_commandQueue = commandQueue;
     m_queueFence = NS::TransferPtr(getDevice<DeviceImpl>()->m_device->newFence());
-    m_lastSubmittedID = 1;
-    m_lastFinishedID = 1;
+    // Submission IDs start at 1, a new shared event has a signaled value of 0.
+    m_lastSubmittedID = 0;
+    m_lastFinishedID = 0;
     m_trackingEvent = NS::TransferPtr(getDevice<DeviceImpl>()->m_device->newSharedEvent());
-    m_trackingEvent->setSignaledValue(m_lastSubmittedID);
     m_trackingEventListener = NS::TransferPtr(MTL::SharedEventListener::alloc()->init());
 }
 
@@ -1370,7 +1370,46 @@ Result CommandQueueImpl::getNativeHandle(NativeHandle* outHandle)
     return SLANG_OK;
 }
 
-Result CommandQueueImpl::submit(const SubmitDesc& desc)
+Result CommandQueueImpl::getCompletedSubmissionId(uint64_t* outId)
+{
+    if (!outId)
+        return SLANG_E_INVALID_ARG;
+    // This intentionally does not update m_lastFinishedID or retire command buffers,
+    // so that it can be called from any thread.
+    *outId = m_trackingEvent->signaledValue();
+    return SLANG_OK;
+}
+
+Result CommandQueueImpl::waitForSubmission(uint64_t id, uint64_t timeout)
+{
+    AUTORELEASEPOOL
+
+    if (id > m_lastSubmittedID)
+        return SLANG_E_INVALID_ARG;
+    if (m_trackingEvent->signaledValue() >= id)
+        return SLANG_OK;
+    if (timeout == 0)
+        return SLANG_E_TIME_OUT;
+
+    // The notification can arrive after this function timed out,
+    // so the block holds its own reference to the semaphore.
+    dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+    dispatch_retain(semaphore);
+    MTL::SharedEventNotificationBlock block = ^(MTL::SharedEvent* event, uint64_t eventValue) {
+      dispatch_semaphore_signal(semaphore);
+      dispatch_release(semaphore);
+    };
+    m_trackingEvent->notifyListener(m_trackingEventListener.get(), id, block);
+
+    dispatch_time_t dispatchTimeout =
+        (timeout & (1LLU << 63)) ? DISPATCH_TIME_FOREVER : dispatch_time(DISPATCH_TIME_NOW, (int64_t)timeout);
+    intptr_t result = dispatch_semaphore_wait(semaphore, dispatchTimeout);
+    dispatch_release(semaphore);
+
+    return result == 0 ? SLANG_OK : SLANG_E_TIME_OUT;
+}
+
+Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionId)
 {
     AUTORELEASEPOOL
 
@@ -1407,14 +1446,14 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     }
 
     // Increment submission id
-    m_lastSubmittedID++;
+    const uint64_t submissionID = ++m_lastSubmittedID;
 
     // Commit the command buffers.
     for (uint32_t i = 0; i < desc.commandBufferCount; ++i)
     {
         // Get command buffer, assign updated submission id and store in the in-flight list.
         CommandBufferImpl* commandBuffer = checked_cast<CommandBufferImpl*>(desc.commandBuffers[i]);
-        commandBuffer->m_submissionID = m_lastSubmittedID;
+        commandBuffer->m_submissionID = submissionID;
         m_commandBuffersInFlight.push_back(commandBuffer);
 
         // Signal fences if this is the last command buffer.
@@ -1427,7 +1466,7 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
             }
 
             // Signal the submission event for tracking finished command buffers.
-            commandBuffer->m_commandBuffer->encodeSignalEvent(m_trackingEvent.get(), m_lastSubmittedID);
+            commandBuffer->m_commandBuffer->encodeSignalEvent(m_trackingEvent.get(), submissionID);
         }
 
         addErrorHandler(commandBuffer->m_commandBuffer.get());
@@ -1447,7 +1486,7 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
             FenceImpl* fence = checked_cast<FenceImpl*>(desc.signalFences[i]);
             commandBuffer->encodeSignalEvent(fence->m_event.get(), desc.signalFenceValues[i]);
         }
-        commandBuffer->encodeSignalEvent(m_trackingEvent.get(), m_lastSubmittedID);
+        commandBuffer->encodeSignalEvent(m_trackingEvent.get(), submissionID);
         addErrorHandler(commandBuffer);
         commandBuffer->commit();
     }
@@ -1455,6 +1494,8 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     // Retire command buffers that are finished
     retireCommandBuffers();
 
+    if (outSubmissionId)
+        *outSubmissionId = submissionID;
     return SLANG_OK;
 }
 

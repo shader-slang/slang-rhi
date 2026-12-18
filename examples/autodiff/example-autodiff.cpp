@@ -352,8 +352,6 @@ public:
         sampler.addressU = sampler.addressV = TextureAddressingMode::ClampToEdge;
         SLANG_RETURN_ON_FAIL(m_device->createSampler(sampler, m_sampler.writeRef()));
 
-        FenceDesc fence = {};
-        SLANG_RETURN_ON_FAIL(m_device->createFence(fence, m_fence.writeRef()));
         BufferDesc buffer = {};
         buffer.size = NGP_VALIDATION_SIZE * NGP_VALIDATION_SIZE * sizeof(float);
         buffer.usage = BufferUsage::CopyDestination;
@@ -368,7 +366,6 @@ public:
         m_trainer.reset();
         m_blitter.reset();
         m_readback = {};
-        m_fence.setNull();
         m_compose.setNull();
         m_output.setNull();
         m_sampler.setNull();
@@ -431,19 +428,14 @@ public:
         ComPtr<ICommandBuffer> commands;
         SLANG_RETURN_ON_FAIL(encoder->finish(commands.writeRef()));
         ICommandBuffer* command = commands;
-        IFence* fence = m_fence;
-        SubmitDesc submit = {};
-        submit.commandBuffers = &command;
-        submit.commandBufferCount = 1;
+        // The submission ID is used to find out when the readback has completed.
+        uint64_t submissionId = 0;
+        SLANG_RETURN_ON_FAIL(m_queue->submit(command, &submissionId));
         if (readback)
         {
-            m_readback.value = ++m_fenceValue;
+            m_readback.value = submissionId;
             m_readback.generation = m_generation;
-            submit.signalFences = &fence;
-            submit.signalFenceValues = &m_readback.value;
-            submit.signalFenceCount = 1;
         }
-        SLANG_RETURN_ON_FAIL(m_queue->submit(submit));
         SLANG_RETURN_ON_FAIL(profile.end());
         return presentSurface();
     }
@@ -528,7 +520,7 @@ private:
         if (!m_readback.value)
             return SLANG_OK;
         uint64_t completed = 0;
-        SLANG_RETURN_ON_FAIL(m_fence->getCurrentValue(&completed));
+        SLANG_RETURN_ON_FAIL(m_queue->getCompletedSubmissionId(&completed));
         if (completed < m_readback.value)
             return SLANG_OK;
         if (m_readback.generation == m_generation)
@@ -558,10 +550,9 @@ private:
     ComPtr<IComputePipeline> m_compose;
     ComPtr<ITexture> m_output;
     ComPtr<ISampler> m_sampler;
-    ComPtr<IFence> m_fence;
     std::unique_ptr<Trainer> m_trainer;
     std::unique_ptr<Blitter> m_blitter;
-    uint64_t m_fenceValue = 0, m_generation = 0;
+    uint64_t m_generation = 0;
     uint32_t m_frame = 0;
     bool m_paused = false, m_reset = false, m_hasLoss = false;
     float m_loss = 0;

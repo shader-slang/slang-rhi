@@ -5,6 +5,8 @@
 
 #include "core/ring-queue.h"
 
+#include <atomic>
+
 namespace rhi::metal {
 
 /// Metal backend synchronization model
@@ -99,8 +101,9 @@ public:
     /// Signaled on the last CB of each submit() with m_lastSubmittedID.
     NS::SharedPtr<MTL::SharedEvent> m_trackingEvent;
     NS::SharedPtr<MTL::SharedEventListener> m_trackingEventListener;
-    uint64_t m_lastSubmittedID;
-    uint64_t m_lastFinishedID;
+    // Written by submit() only, read from any thread.
+    std::atomic<uint64_t> m_lastSubmittedID{0};
+    uint64_t m_lastFinishedID = 0;
     std::list<InternalRefPtr<CommandBufferImpl>> m_commandBuffersInFlight;
 
     // Deferred delete queue for GPU resources.
@@ -138,7 +141,9 @@ public:
         const CommandEncoderDesc& desc,
         ICommandEncoder** outEncoder
     ) override;
-    virtual SLANG_NO_THROW Result SLANG_MCALL submit(const SubmitDesc& desc) override;
+    virtual SLANG_NO_THROW Result SLANG_MCALL submit(const SubmitDesc& desc, uint64_t* outSubmissionId) override;
+    virtual SLANG_NO_THROW Result SLANG_MCALL getCompletedSubmissionId(uint64_t* outId) override;
+    virtual SLANG_NO_THROW Result SLANG_MCALL waitForSubmission(uint64_t id, uint64_t timeout) override;
     virtual SLANG_NO_THROW Result SLANG_MCALL waitOnHost() override;
     virtual SLANG_NO_THROW Result SLANG_MCALL getNativeHandle(NativeHandle* outHandle) override;
 };

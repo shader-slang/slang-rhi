@@ -12,6 +12,7 @@
 #include "../strings.h"
 #include "../format-conversion.h"
 
+#include "core/deferred.h"
 #include "core/platform.h"
 
 
@@ -963,20 +964,111 @@ Result CommandQueueImpl::createCommandEncoder(const CommandEncoderDesc& desc, IC
     return SLANG_OK;
 }
 
-Result CommandQueueImpl::submit(const SubmitDesc& desc)
+Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionId)
 {
-    ++m_lastSubmittedID;
+    // Fences are not supported, use submission IDs to track completion.
+    if (desc.waitFenceCount > 0 || desc.signalFenceCount > 0)
+    {
+        return SLANG_E_NOT_AVAILABLE;
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    // The ID is made visible only after the commands are issued to the immediate context,
+    // so that a marker issued from another thread never covers a submission that is still being issued.
+    const uint64_t submissionID = m_lastSubmittedID + 1;
+    SLANG_RHI_DEFERRED({ m_lastSubmittedID = submissionID; });
     for (uint32_t i = 0; i < desc.commandBufferCount; i++)
     {
-        CommandExecutor executor(getDevice<DeviceImpl>(), m_lastSubmittedID);
+        CommandExecutor executor(getDevice<DeviceImpl>(), submissionID);
         SLANG_RETURN_ON_FAIL(executor.execute(checked_cast<CommandBufferImpl*>(desc.commandBuffers[i])));
     }
+    if (outSubmissionId)
+        *outSubmissionId = submissionID;
     return SLANG_OK;
+}
+
+Result CommandQueueImpl::updateLastFinishedID()
+{
+    DeviceImpl* device = getDevice<DeviceImpl>();
+
+    // Issue a marker if there is unfinished work that is not covered by one yet.
+    uint64_t lastSubmittedID = m_lastSubmittedID;
+    uint64_t lastCoveredID =
+        m_submissionMarkers.empty() ? m_lastFinishedID.load() : m_submissionMarkers.back().submissionID;
+    if (lastCoveredID < lastSubmittedID)
+    {
+        SubmissionMarker marker;
+        marker.submissionID = lastSubmittedID;
+        if (!m_markerQueryPool.empty())
+        {
+            marker.query = m_markerQueryPool.back();
+            m_markerQueryPool.pop_back();
+        }
+        else
+        {
+            D3D11_QUERY_DESC queryDesc = {};
+            queryDesc.Query = D3D11_QUERY_EVENT;
+            SLANG_D3D_RETURN_ON_FAIL_REPORT(device->m_device->CreateQuery(&queryDesc, marker.query.writeRef()), device);
+        }
+        device->m_immediateContext->End(marker.query);
+        m_submissionMarkers.push_back(marker);
+    }
+
+    // Poll markers in order.
+    // Let GetData flush the runtime; D3D11_ASYNC_GETDATA_DONOTFLUSH can leave event queries pending.
+    while (!m_submissionMarkers.empty())
+    {
+        SubmissionMarker& marker = m_submissionMarkers.front();
+        HRESULT hr = device->m_immediateContext->GetData(marker.query, nullptr, 0, 0);
+        if (hr == S_FALSE)
+            break;
+        SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, device);
+        // m_lastFinishedID may already be ahead (after waitOnHost), so never move it backwards.
+        if (marker.submissionID > m_lastFinishedID)
+            m_lastFinishedID = marker.submissionID;
+        m_markerQueryPool.push_back(marker.query);
+        m_submissionMarkers.pop_front();
+    }
+
+    return SLANG_OK;
+}
+
+Result CommandQueueImpl::getCompletedSubmissionId(uint64_t* outId)
+{
+    if (!outId)
+        return SLANG_E_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    SLANG_RETURN_ON_FAIL(updateLastFinishedID());
+    *outId = m_lastFinishedID;
+    return SLANG_OK;
+}
+
+Result CommandQueueImpl::waitForSubmission(uint64_t id, uint64_t timeout)
+{
+    if (id > m_lastSubmittedID)
+        return SLANG_E_INVALID_ARG;
+
+    uint64_t startTime = getMonotonicTimeNs();
+    while (true)
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            SLANG_RETURN_ON_FAIL(updateLastFinishedID());
+            if (m_lastFinishedID >= id)
+                return SLANG_OK;
+        }
+        if (timeout != kTimeoutInfinite && getMonotonicTimeNs() - startTime >= timeout)
+            return SLANG_E_TIME_OUT;
+        sleepMilliseconds(1);
+    }
 }
 
 Result CommandQueueImpl::waitOnHost()
 {
     DeviceImpl* device = getDevice<DeviceImpl>();
+    std::lock_guard<std::mutex> lock(m_mutex);
+    // Everything submitted so far is complete once the wait query below is.
+    const uint64_t lastSubmittedID = m_lastSubmittedID;
 
     if (!m_waitQuery)
     {
@@ -996,6 +1088,15 @@ Result CommandQueueImpl::waitOnHost()
         sleepMilliseconds(1);
     }
     SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, device);
+
+    // Markers issued before the wait query are complete as well.
+    while (!m_submissionMarkers.empty() && m_submissionMarkers.front().submissionID <= lastSubmittedID)
+    {
+        m_markerQueryPool.push_back(m_submissionMarkers.front().query);
+        m_submissionMarkers.pop_front();
+    }
+    if (lastSubmittedID > m_lastFinishedID)
+        m_lastFinishedID = lastSubmittedID;
 
     return SLANG_OK;
 }
