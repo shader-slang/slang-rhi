@@ -193,6 +193,33 @@ TextureImpl::View TextureImpl::getView(
         createInfo.subresourceRange.layerCount = m_desc.size.depth;
     }
 
+    // A Typeless image is created with EXTENDED_USAGE, so its usage can include bits that only some view formats
+    // support (e.g. STORAGE on an sRGB image whose UAV is an R32Uint view). A view inherits the image's usage unless
+    // told otherwise, so limit each view to the usages its own format supports
+    // (VUID-VkImageViewCreateInfo-usage-02275 and its sampled/attachment counterparts).
+    VkImageViewUsageCreateInfo viewUsageInfo = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
+    if (is_set(m_desc.usage, TextureUsage::Typeless))
+    {
+        VkFormatProperties formatProps = {};
+        device->m_api
+            .vkGetPhysicalDeviceFormatProperties(device->m_api.m_physicalDevice, createInfo.format, &formatProps);
+        const VkFormatFeatureFlags features = formatProps.optimalTilingFeatures;
+        VkImageUsageFlags usage = _calcImageUsageFlags(m_desc.usage, m_desc.memoryType, nullptr);
+        if (!(features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))
+            usage &= ~VK_IMAGE_USAGE_SAMPLED_BIT;
+        if (!(features & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))
+            usage &= ~VK_IMAGE_USAGE_STORAGE_BIT;
+        if (!(features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT))
+            usage &= ~VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        if (!(features & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
+            usage &= ~VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        if (usage != 0)
+        {
+            viewUsageInfo.usage = usage;
+            createInfo.pNext = &viewUsageInfo;
+        }
+    }
+
     VkResult result = device->m_api.vkCreateImageView(device->m_api.m_device, &createInfo, nullptr, &view.imageView);
     SLANG_RHI_ASSERT(result == VK_SUCCESS);
     return view;

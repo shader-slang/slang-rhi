@@ -1,6 +1,7 @@
 #include "testing.h"
 #include "texture-test.h"
 #include "format-conversion.h"
+#include <cmath>
 #include <map>
 
 // This series of tests tests reading/writing texture from shaders.
@@ -1533,6 +1534,8 @@ GPU_TEST_CASE("texture-view-srgb-whole-texture", D3D12 | Vulkan | Metal)
 // UnorderedAccess usage when the UAV goes through a view in a compatible format. With validation on (the slang-rhi
 // debug layer, plus the Vulkan validation layer where installed), creation and getTextureMemoryRequirements must not be
 // rejected because of desc.format's own support flags, and the write through an R32Uint view must land in the texture.
+// The texture's own sRGB view is then sampled: it must be created without the storage usage its format lacks
+// (VUID-VkImageViewCreateInfo-usage-02275 on Vulkan) and decode the written bytes as sRGB.
 GPU_TEST_CASE("texture-view-typeless-srgb-storage", D3D12 | Vulkan)
 {
     FormatSupport srgbSupport = FormatSupport::None;
@@ -1577,13 +1580,29 @@ GPU_TEST_CASE("texture-view-typeless-srgb-storage", D3D12 | Vulkan)
     ComPtr<IComputePipeline> pipeline;
     REQUIRE_CALL(validationDevice->createComputePipeline(pipelineDesc, pipeline.writeRef()));
 
+    const char* readSource = R"(
+        [shader("compute")]
+        [numthreads(4, 4, 1)]
+        void computeMain(uint3 tid: SV_DispatchThreadID, Texture2D<float4> texture, RWStructuredBuffer<float4> result)
+        {
+            result[tid.y * 4 + tid.x] = texture.Load(int3(tid.xy, 0));
+        }
+    )";
+    ComPtr<IShaderProgram> readProgram;
+    REQUIRE_CALL(loadComputeProgramFromSource(validationDevice, readSource, readProgram.writeRef()));
+    ComputePipelineDesc readPipelineDesc = {};
+    readPipelineDesc.program = readProgram.get();
+    ComPtr<IComputePipeline> readPipeline;
+    REQUIRE_CALL(validationDevice->createComputePipeline(readPipelineDesc, readPipeline.writeRef()));
+
     const uint32_t kSize = 4;
     TextureDesc textureDesc = {};
     textureDesc.type = TextureType::Texture2D;
     textureDesc.size = {kSize, kSize, 1};
     textureDesc.mipCount = 1;
     textureDesc.format = Format::RGBA8UnormSrgb;
-    textureDesc.usage = TextureUsage::UnorderedAccess | TextureUsage::Typeless | TextureUsage::CopySource;
+    textureDesc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess | TextureUsage::Typeless |
+                        TextureUsage::CopySource;
     textureDesc.defaultState = ResourceState::UnorderedAccess;
     if (validationDevice->hasFeature(Feature::ResourceHeaps))
     {
@@ -1624,6 +1643,41 @@ GPU_TEST_CASE("texture-view-typeless-srgb-storage", D3D12 | Vulkan)
         }
     CHECK_EQ(mismatches, 0);
     CHECK_EQ(callback.errors, "");
+
+    // Sample the texture through its own (sRGB) view.
+    BufferDesc bufferDesc = {};
+    bufferDesc.size = kSize * kSize * 4 * sizeof(float);
+    bufferDesc.elementSize = 4 * sizeof(float);
+    bufferDesc.usage = BufferUsage::UnorderedAccess | BufferUsage::CopySource;
+    bufferDesc.defaultState = ResourceState::UnorderedAccess;
+    ComPtr<IBuffer> buffer;
+    REQUIRE_CALL(validationDevice->createBuffer(bufferDesc, nullptr, buffer.writeRef()));
+    encoder = queue->createCommandEncoder();
+    pass = encoder->beginComputePass();
+    ShaderCursor readCursor(pass->bindPipeline(readPipeline));
+    readCursor["texture"].setBinding(texture->getDefaultView());
+    readCursor["result"].setBinding(buffer);
+    pass->dispatchCompute(1, 1, 1);
+    pass->end();
+    queue->submit(encoder->finish());
+    queue->waitOnHost();
+    CHECK_EQ(callback.errors, "");
+
+    auto srgbToLinear = [](uint8_t v)
+    {
+        const float c = v / 255.f;
+        return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+    };
+    const float expected[4] = {srgbToLinear(0x11), srgbToLinear(0x22), srgbToLinear(0x33), 0x44 / 255.f};
+    ComPtr<ISlangBlob> resultBlob;
+    REQUIRE_CALL(validationDevice->readBuffer(buffer, 0, bufferDesc.size, resultBlob.writeRef()));
+    const float* result = static_cast<const float*>(resultBlob->getBufferPointer());
+    uint32_t decodeMismatches = 0;
+    for (uint32_t i = 0; i < kSize * kSize; ++i)
+        for (uint32_t c = 0; c < 4; ++c)
+            if (std::abs(result[i * 4 + c] - expected[c]) > 2e-3f)
+                decodeMismatches++;
+    CHECK_EQ(decodeMismatches, 0);
 }
 
 // Test that a typeless texture can be written through a view with a different format of the same texel size and
