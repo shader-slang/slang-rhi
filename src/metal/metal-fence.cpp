@@ -7,6 +7,26 @@
 
 namespace rhi::metal {
 
+namespace {
+/// One reference to a dispatch semaphore, for capture by a block.
+struct SemaphoreRef
+{
+    dispatch_semaphore_t semaphore;
+    explicit SemaphoreRef(dispatch_semaphore_t semaphore_)
+        : semaphore(semaphore_)
+    {
+        dispatch_retain(semaphore);
+    }
+    SemaphoreRef(const SemaphoreRef& other)
+        : semaphore(other.semaphore)
+    {
+        dispatch_retain(semaphore);
+    }
+    SemaphoreRef& operator=(const SemaphoreRef&) = delete;
+    ~SemaphoreRef() { dispatch_release(semaphore); }
+};
+} // namespace
+
 FenceImpl::FenceImpl(Device* device, const FenceDesc& desc)
     : Fence(device, desc)
 {
@@ -43,12 +63,12 @@ bool FenceImpl::waitForFence(uint64_t value, dispatch_time_t deadline)
     // Create a semaphore to synchronize the notification
     dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
 
-    // The block can fire after this call has timed out and released its reference, so it holds its own and
-    // releases it after signalling.
-    dispatch_retain(semaphore);
+    // The block can fire after this call has timed out and released its reference, so it holds its own. The
+    // reference is a captured C++ object: copying the block retains the semaphore and destroying the block releases
+    // it, whether or not the notification ever fires.
+    const SemaphoreRef semaphoreRef(semaphore);
     MTL::SharedEventNotificationBlock block = ^(MTL::SharedEvent* event, uint64_t eventValue) {
-      dispatch_semaphore_signal(semaphore);
-      dispatch_release(semaphore);
+      dispatch_semaphore_signal(semaphoreRef.semaphore);
     };
 
     // Set up notification handler
