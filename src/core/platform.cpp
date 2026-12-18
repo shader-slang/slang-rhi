@@ -244,7 +244,15 @@ void sleepNanoseconds(uint64_t nanoseconds)
                 ::CloseHandle(handle);
         }
     };
+    // The destructor runs at thread exit and closes the handle, which is intended.
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wexit-time-destructors"
+#endif
     static thread_local Timer timer;
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
     if (timer.handle)
     {
         // Relative due time in units of 100 ns (negative), rounded up.
