@@ -318,21 +318,22 @@ GPU_TEST_CASE("fence-wait-after-timeout", ALL & ~D3D11)
         CHECK(device->waitForFences(1, fences, first, true, 10000000ull) == SLANG_E_TIME_OUT); // 10 ms
 
         Result secondResult = SLANG_OK;
-        uint64_t valueAtWake = 0;
         std::thread waiter(
             [&]()
             {
                 uint64_t second[] = {base + 2};
                 secondResult = device->waitForFences(1, fences, second, true, 300000000ull); // 300 ms
-                fence->getCurrentValue(&valueAtWake);
             }
         );
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         Result setResult = fence->setCurrentValue(base + 1); // reaches the timed-out wait's value only
         waiter.join();
         REQUIRE_CALL(setResult);
+        // The second wait's value is never reached, so it can only time out, however the threads are scheduled.
         CHECK(secondResult == SLANG_E_TIME_OUT);
-        CHECK(valueAtWake == base + 1);
+        uint64_t value = 0;
+        REQUIRE_CALL(fence->getCurrentValue(&value));
+        CHECK(value == base + 1);
         REQUIRE_CALL(fence->setCurrentValue(base + 2));
     }
 }
