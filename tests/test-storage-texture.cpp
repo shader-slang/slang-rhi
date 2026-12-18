@@ -398,3 +398,51 @@ GPU_TEST_CASE("format-support-vulkan-matches-format-features", Vulkan)
     }
 }
 #endif
+
+// WebGPU reports ShaderSample only for formats with sample type "float" (or "depth"). The 16-bit normalized formats
+// that "texture-formats-tier1" adds are "unfilterable-float": they can be loaded and used as storage, not sampled
+// with a filtering sampler, and an "unfilterable-float" texture does not match a binding laid out as "float".
+// Integer formats are never filterable.
+GPU_TEST_CASE("format-support-wgpu-sample-needs-filterable", WGPU)
+{
+    const Format loadOnly[] = {Format::R32Uint, Format::RGBA8Uint, Format::RGBA16Sint};
+    for (Format format : loadOnly)
+    {
+        const std::string formatName = getFormatInfo(format).name;
+        CAPTURE(formatName);
+        FormatSupport formatSupport = FormatSupport::None;
+        REQUIRE_CALL(device->getFormatSupport(format, &formatSupport));
+        CHECK(is_set(formatSupport, FormatSupport::ShaderLoad));
+        CHECK_FALSE(is_set(formatSupport, FormatSupport::ShaderSample));
+    }
+
+    // Filterable formats keep ShaderSample.
+    FormatSupport rgba8Support = FormatSupport::None;
+    REQUIRE_CALL(device->getFormatSupport(Format::RGBA8Unorm, &rgba8Support));
+    CHECK(is_set(rgba8Support, FormatSupport::ShaderSample));
+    FormatSupport depthSupport = FormatSupport::None;
+    REQUIRE_CALL(device->getFormatSupport(Format::D32Float, &depthSupport));
+    CHECK(is_set(depthSupport, FormatSupport::ShaderSample));
+
+    if (!device->hasFeature(Feature::TextureFormatsTier1))
+        return;
+    const Format norm16[] = {
+        Format::R16Unorm,
+        Format::R16Snorm,
+        Format::RG16Unorm,
+        Format::RG16Snorm,
+        Format::RGBA16Unorm,
+        Format::RGBA16Snorm,
+    };
+    for (Format format : norm16)
+    {
+        const std::string formatName = getFormatInfo(format).name;
+        CAPTURE(formatName);
+        FormatSupport formatSupport = FormatSupport::None;
+        REQUIRE_CALL(device->getFormatSupport(format, &formatSupport));
+        if (!is_set(formatSupport, FormatSupport::Texture))
+            continue; // WASM builds have no enum for them
+        CHECK(is_set(formatSupport, FormatSupport::ShaderLoad));
+        CHECK_FALSE(is_set(formatSupport, FormatSupport::ShaderSample));
+    }
+}

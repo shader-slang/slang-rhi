@@ -424,7 +424,10 @@ void DeviceImpl::initializeFormatSupport()
         support |= (flags & RESOLVE) ? FormatSupport::Resolvable : FormatSupport::None;
 
         support |= FormatSupport::ShaderLoad;
-        support |= FormatSupport::ShaderSample;
+        // Sampling with a filtering sampler needs sample type "float" (or "depth" for comparison samplers).
+        // "unfilterable-float" formats (32-bit floats without "float32-filterable", the 16-bit normalized
+        // formats) and integer formats can only be loaded.
+        support |= (flags & (FLOAT | DEPTH)) ? FormatSupport::ShaderSample : FormatSupport::None;
         support |= ((flags & STORAGE_WO) || (flags & STORAGE_RW)) ? FormatSupport::ShaderUavStore : FormatSupport::None;
         support |= ((flags & STORAGE_RO) || (flags & STORAGE_RW)) ? FormatSupport::ShaderUavLoad : FormatSupport::None;
 
