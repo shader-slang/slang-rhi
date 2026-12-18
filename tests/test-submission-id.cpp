@@ -411,6 +411,7 @@ GPU_TEST_CASE("submission-id-cuda-multi-stream", CUDA)
     CUstream stream = nullptr;
     SLANG_CUDA_ASSERT_ON_FAIL(cuStreamCreate(&stream, kStreamNonBlocking));
 
+    int checkedCount = 0;
     for (int i = 0; i < 4; ++i)
     {
         // Long running work on the queue's stream, followed by short work on another stream.
@@ -423,10 +424,20 @@ GPU_TEST_CASE("submission-id-cuda-multi-stream", CUDA)
 
         uint64_t completedId = 0;
         REQUIRE_CALL(queue->getCompletedSubmissionId(&completedId));
-        CHECK(completedId < slowId);
-        CHECK(queue->waitForSubmission(slowId, 0) == SLANG_E_TIME_OUT);
-        // Completion is reported in order, so the later submission is not complete either.
-        CHECK(queue->waitForSubmission(fastId, 0) == SLANG_E_TIME_OUT);
+        Result slowWaitResult = queue->waitForSubmission(slowId, 0);
+        Result fastWaitResult = queue->waitForSubmission(fastId, 0);
+
+        // Streams are not guaranteed to execute concurrently (e.g. when other processes use the GPU),
+        // so the long running work can be finished by now. Only check if it is still running after the queries.
+        // The queue's stream is the default (NULL) stream.
+        if (cuStreamQuery(nullptr) == CUDA_ERROR_NOT_READY)
+        {
+            ++checkedCount;
+            CHECK(completedId < slowId);
+            CHECK(slowWaitResult == SLANG_E_TIME_OUT);
+            // Completion is reported in order, so the later submission is not complete either.
+            CHECK(fastWaitResult == SLANG_E_TIME_OUT);
+        }
 
         REQUIRE_CALL(queue->waitForSubmission(fastId, kTimeoutInfinite));
         REQUIRE_CALL(queue->getCompletedSubmissionId(&completedId));
@@ -435,6 +446,9 @@ GPU_TEST_CASE("submission-id-cuda-multi-stream", CUDA)
 
     REQUIRE_CALL(queue->waitOnHost());
     SLANG_CUDA_ASSERT_ON_FAIL(cuStreamDestroy(stream));
+
+    if (checkedCount == 0)
+        MESSAGE("Streams did not execute concurrently, ordering was not checked");
 }
 
 #endif // SLANG_RHI_ENABLE_CUDA

@@ -198,7 +198,7 @@ GPU_TEST_CASE("fence-feature", ALL)
     if (device->hasFeature(Feature::Fence))
     {
         ComPtr<IFence> fence;
-        CHECK_CALL(device->createFence({}, fence.writeRef()));
+        REQUIRE_CALL(device->createFence({}, fence.writeRef()));
         CHECK(fence);
     }
     if (device->hasFeature(Feature::SharedFence))
@@ -206,7 +206,7 @@ GPU_TEST_CASE("fence-feature", ALL)
         FenceDesc fenceDesc = {};
         fenceDesc.isShared = true;
         ComPtr<IFence> fence;
-        CHECK_CALL(device->createFence(fenceDesc, fence.writeRef()));
+        REQUIRE_CALL(device->createFence(fenceDesc, fence.writeRef()));
         NativeHandle handle = {};
         CHECK_CALL(fence->getSharedHandle(&handle));
         CHECK(handle.type != NativeHandleType::Undefined);
