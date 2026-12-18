@@ -1525,6 +1525,96 @@ GPU_TEST_CASE("texture-view-srgb-whole-texture", D3D12 | Vulkan | Metal)
     CHECK(result[3] == doctest::Approx(1.0f));
 }
 
+// A Typeless texture whose own format has no UAV support (sRGB formats have no typed UAVs on D3D12) is valid with
+// UnorderedAccess usage when the UAV goes through a view in a compatible format. With validation on (the slang-rhi
+// debug layer, plus the Vulkan validation layer where installed), creation must not be rejected because of
+// desc.format's own support flags, and the write through an R32Uint view must land in the texture.
+GPU_TEST_CASE("texture-view-typeless-srgb-storage", D3D12 | Vulkan)
+{
+    FormatSupport srgbSupport = FormatSupport::None;
+    REQUIRE_CALL(device->getFormatSupport(Format::RGBA8UnormSrgb, &srgbSupport));
+    FormatSupport uintSupport = FormatSupport::None;
+    REQUIRE_CALL(device->getFormatSupport(Format::R32Uint, &uintSupport));
+    if (!is_set(srgbSupport, FormatSupport::Texture) || !is_set(uintSupport, FormatSupport::ShaderUavStore))
+        SKIP("RGBA8UnormSrgb textures or R32Uint storage not supported");
+
+    // The debug layer only wraps devices created with validation, so create one here, with a callback that
+    // records every error (the test device's callback would turn them into failures without context).
+    struct CaptureErrors : IDebugCallback
+    {
+        std::string errors;
+        void SLANG_MCALL handleMessage(DebugMessageType type, DebugMessageSource source, const char* message) override
+        {
+            if (type == DebugMessageType::Error)
+                errors += std::string(message) + "\n";
+        }
+    };
+    CaptureErrors callback;
+    DeviceDesc deviceDesc = {};
+    deviceDesc.deviceType = device->getDeviceType();
+    deviceDesc.adapter = getSelectedDeviceAdapter(deviceDesc.deviceType);
+    deviceDesc.enableValidation = true;
+    deviceDesc.debugCallback = &callback;
+    ComPtr<IDevice> validationDevice;
+    REQUIRE_CALL(getRHI()->createDevice(deviceDesc, validationDevice.writeRef()));
+
+    const char* writeSource = R"(
+        [shader("compute")]
+        [numthreads(4, 4, 1)]
+        void computeMain(uint3 tid: SV_DispatchThreadID, RWTexture2D<uint> texture)
+        {
+            texture[tid.xy] = 0x44332211;
+        }
+    )";
+    ComPtr<IShaderProgram> shaderProgram;
+    REQUIRE_CALL(loadComputeProgramFromSource(validationDevice, writeSource, shaderProgram.writeRef()));
+    ComputePipelineDesc pipelineDesc = {};
+    pipelineDesc.program = shaderProgram.get();
+    ComPtr<IComputePipeline> pipeline;
+    REQUIRE_CALL(validationDevice->createComputePipeline(pipelineDesc, pipeline.writeRef()));
+
+    const uint32_t kSize = 4;
+    TextureDesc textureDesc = {};
+    textureDesc.type = TextureType::Texture2D;
+    textureDesc.size = {kSize, kSize, 1};
+    textureDesc.mipCount = 1;
+    textureDesc.format = Format::RGBA8UnormSrgb;
+    textureDesc.usage = TextureUsage::UnorderedAccess | TextureUsage::Typeless | TextureUsage::CopySource;
+    textureDesc.defaultState = ResourceState::UnorderedAccess;
+    ComPtr<ITexture> texture;
+    REQUIRE_CALL(validationDevice->createTexture(textureDesc, nullptr, texture.writeRef()));
+
+    TextureViewDesc uintViewDesc = {};
+    uintViewDesc.format = Format::R32Uint;
+    ComPtr<ITextureView> uintView;
+    REQUIRE_CALL(validationDevice->createTextureView(texture, uintViewDesc, uintView.writeRef()));
+
+    auto queue = validationDevice->getQueue(QueueType::Graphics);
+    auto encoder = queue->createCommandEncoder();
+    auto pass = encoder->beginComputePass();
+    ShaderCursor cursor(pass->bindPipeline(pipeline));
+    cursor["texture"].setBinding(uintView);
+    pass->dispatchCompute(1, 1, 1);
+    pass->end();
+    queue->submit(encoder->finish());
+    queue->waitOnHost();
+
+    ComPtr<ISlangBlob> blob;
+    SubresourceLayout layout;
+    REQUIRE_CALL(validationDevice->readTexture(texture, 0, 0, blob.writeRef(), &layout));
+    const uint8_t* bytes = static_cast<const uint8_t*>(blob->getBufferPointer());
+    uint32_t mismatches = 0;
+    for (uint32_t y = 0; y < kSize; ++y)
+        for (uint32_t x = 0; x < kSize; ++x)
+        {
+            const uint8_t* texel = bytes + y * layout.rowPitch + x * 4;
+            if (texel[0] != 0x11 || texel[1] != 0x22 || texel[2] != 0x33 || texel[3] != 0x44)
+                mismatches++;
+        }
+    CHECK_EQ(mismatches, 0);
+    CHECK_EQ(callback.errors, "");
+}
+
 // Test that a typeless texture can be written through a view with a different format of the same texel size and
 // read back through its own format, i.e. that both views alias the texture memory.
 GPU_TEST_CASE("texture-view-typeless-reinterpret", D3D12 | Vulkan | Metal)

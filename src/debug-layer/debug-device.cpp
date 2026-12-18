@@ -344,7 +344,10 @@ Result DebugDevice::createTexture(const TextureDesc& desc, const SubresourceData
 
     // Storage (UAV) usage needs a format the device can load or store in shaders. Without this check
     // the backend API reports it later (a Dawn validation error, a Vulkan VUID, the D3D12 debug layer).
-    if (is_set(desc.usage, TextureUsage::UnorderedAccess))
+    // A Typeless texture is skipped: its UAV goes through a view in another, compatible format (e.g. an
+    // RGBA8UnormSrgb texture written through an RGBA8Unorm or R32Uint view), so desc.format's own
+    // support flags do not apply.
+    if (is_set(desc.usage, TextureUsage::UnorderedAccess) && !is_set(desc.usage, TextureUsage::Typeless))
     {
         FormatSupport formatSupport = FormatSupport::None;
         if (SLANG_SUCCEEDED(baseObject->getFormatSupport(desc.format, &formatSupport)) &&

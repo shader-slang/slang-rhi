@@ -47,8 +47,11 @@ Result getVkImageCreateInfo(const TextureDesc& desc, bool addCopyDestination, Vk
         break;
     }
 
+    // A Typeless texture is used through views in other, compatible formats. EXTENDED_USAGE lets the image carry a
+    // usage its own format lacks when a view format supports it, e.g. STORAGE on an sRGB image written through an
+    // RGBA8Unorm or R32Uint view.
     if (is_set(desc.usage, TextureUsage::Typeless))
-        imageInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+        imageInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
 
     imageInfo.mipLevels = desc.mipCount;
     imageInfo.arrayLayers = desc.getLayerCount();
