@@ -1,6 +1,8 @@
 #include "testing.h"
 
+#include <atomic>
 #include <chrono>
+#include <thread>
 
 #if SLANG_RHI_ENABLE_WGPU
 #include "debug-layer/debug-fence.h"
@@ -267,6 +269,7 @@ GPU_TEST_CASE("fence-queue-signal-after-work-done", ALL & ~(D3D11 | CPU | CUDA))
     // depend on the GPU's speed. The doubling stops at the shader's cap, so no dispatch runs much longer.
     // The first dispatch pays one-time costs (module loading, pipeline creation), so it is not timed.
     uint32_t iterations = 1024;
+    std::chrono::steady_clock::duration busyTime{};
     queue->submit(encodeBusyWork(iterations));
     REQUIRE_CALL(queue->waitOnHost());
     for (;;)
@@ -275,6 +278,7 @@ GPU_TEST_CASE("fence-queue-signal-after-work-done", ALL & ~(D3D11 | CPU | CUDA))
         queue->submit(encodeBusyWork(iterations));
         REQUIRE_CALL(queue->waitOnHost());
         auto elapsed = std::chrono::steady_clock::now() - start;
+        busyTime = elapsed;
         if (elapsed >= std::chrono::milliseconds(20) || iterations >= (1u << 22))
             break;
         iterations *= 2;
@@ -296,18 +300,51 @@ GPU_TEST_CASE("fence-queue-signal-after-work-done", ALL & ~(D3D11 | CPU | CUDA))
     submitDesc.signalFences = signalFences;
     submitDesc.signalFenceValues = signalFenceValues;
     submitDesc.signalFenceCount = 1;
+    auto submitStart = std::chrono::steady_clock::now();
     REQUIRE_CALL(queue->submit(submitDesc));
 
-    // The work is still running, so the fence must not report the signal yet.
+    // The fence must not report the signal before the work can have finished. The host thread may be
+    // descheduled long enough for the work to finish, so a new value is only wrong if it shows up sooner than
+    // half the measured dispatch time after the submit (a fence set at submit time shows it at once).
+    auto earliestDone = submitStart + busyTime / 2;
     uint64_t value = 0;
     REQUIRE_CALL(fence->getCurrentValue(&value));
-    CHECK(value == 1);
-    // A short finite wait must time out rather than see the signal.
-    CHECK(device->waitForFences(1, signalFences, signalFenceValues, true, 1000000) == SLANG_E_TIME_OUT);
+    if (value != 1)
+        CHECK(std::chrono::steady_clock::now() >= earliestDone);
+    // A short finite wait must time out rather than see the signal, unless the work can have finished.
+    Result waitResult = device->waitForFences(1, signalFences, signalFenceValues, true, 1000000);
+    if (waitResult != SLANG_E_TIME_OUT)
+        CHECK(std::chrono::steady_clock::now() >= earliestDone);
 
     REQUIRE_CALL(device->waitForFences(1, signalFences, signalFenceValues, true, kTimeoutInfinite));
     REQUIRE_CALL(fence->getCurrentValue(&value));
     CHECK(value == 2);
+
+    // A value set on the host must end a wait-all even while a submitted signal of that value is still
+    // pending. The host sets it 1 ms into a 10 ms wait, while the GPU work takes about twice as long.
+    uint64_t hostValues[] = {3};
+    signalFenceValues[0] = 3;
+    commandBuffer = encodeBusyWork(iterations);
+    commandBuffers[0] = commandBuffer.get();
+    REQUIRE_CALL(queue->submit(submitDesc));
+    std::atomic<int64_t> setTimeNs{0};
+    std::thread hostSignal(
+        [&]()
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            fence->setCurrentValue(3);
+            setTimeNs = std::chrono::steady_clock::now().time_since_epoch().count();
+        }
+    );
+    waitResult = device->waitForFences(1, signalFences, hostValues, true, 10000000);
+    auto returnTime = std::chrono::steady_clock::now();
+    hostSignal.join();
+    // A timeout is only correct if the host set the value too late for the wait to see it.
+    if (waitResult != SLANG_OK)
+    {
+        auto setTime = std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(setTimeNs.load()));
+        CHECK(setTime + std::chrono::milliseconds(3) >= returnTime);
+    }
 
     REQUIRE_CALL(queue->waitOnHost());
 }
