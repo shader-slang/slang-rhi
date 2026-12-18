@@ -235,9 +235,21 @@ GPU_TEST_CASE("fence-wait-two-threads", ALL & ~D3D11)
         Waiter late, early;
         late.value = 2 * round + 2;
         early.value = 2 * round + 1;
+        // Join the workers on every exit path (a failed REQUIRE throws) before `late` and `early` go away.
+        struct JoinGuard
+        {
+            std::thread& thread;
+            ~JoinGuard()
+            {
+                if (thread.joinable())
+                    thread.join();
+            }
+        };
         std::thread lateThread(wait, std::ref(late));
+        JoinGuard lateGuard{lateThread};
         pause();
         std::thread earlyThread(wait, std::ref(early));
+        JoinGuard earlyGuard{earlyThread};
         pause();
         bool noneEarly = !late.done && !early.done;
 
