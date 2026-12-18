@@ -300,3 +300,39 @@ GPU_TEST_CASE("fence-wait-huge-timeout", ALL & ~D3D11)
     REQUIRE_CALL(fence->getCurrentValue(&value));
     CHECK(value >= 1);
 }
+
+// A wait that timed out leaves its registration pending. When the fence later reaches that value, the late signal
+// must not wake a different wait (on Linux the closed event's descriptor could be reused by the next wait's event).
+GPU_TEST_CASE("fence-wait-after-timeout", ALL & ~D3D11)
+{
+    FenceDesc fenceDesc = {};
+    ComPtr<IFence> fence;
+    REQUIRE_CALL(device->createFence(fenceDesc, fence.writeRef()));
+    IFence* fences[] = {fence.get()};
+
+    for (uint64_t round = 0; round < 3; ++round)
+    {
+        CAPTURE(round);
+        uint64_t base = 2 * round;
+        uint64_t first[] = {base + 1};
+        CHECK(device->waitForFences(1, fences, first, true, 10000000ull) == SLANG_E_TIME_OUT); // 10 ms
+
+        Result secondResult = SLANG_OK;
+        uint64_t valueAtWake = 0;
+        std::thread waiter(
+            [&]()
+            {
+                uint64_t second[] = {base + 2};
+                secondResult = device->waitForFences(1, fences, second, true, 300000000ull); // 300 ms
+                fence->getCurrentValue(&valueAtWake);
+            }
+        );
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        Result setResult = fence->setCurrentValue(base + 1); // reaches the timed-out wait's value only
+        waiter.join();
+        REQUIRE_CALL(setResult);
+        CHECK(secondResult == SLANG_E_TIME_OUT);
+        CHECK(valueAtWake == base + 1);
+        REQUIRE_CALL(fence->setCurrentValue(base + 2));
+    }
+}

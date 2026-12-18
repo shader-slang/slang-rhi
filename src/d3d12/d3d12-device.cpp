@@ -2243,9 +2243,12 @@ Result DeviceImpl::waitForFences(
         if (fenceImpl->m_fence->GetCompletedValue() >= fenceValues[i])
             reachedCount++;
     }
-    // Fast path: no kernel object when the wait is already satisfied.
+    // Fast path: no kernel object when the wait is already satisfied, or when the caller only polls.
     if (waitForAll ? reachedCount == fenceCount : reachedCount > 0)
         return SLANG_OK;
+    if (timeout == 0)
+        return SLANG_E_TIME_OUT;
+    closeParkedFenceWaits(false);
 
     // Each call waits on its own event, so concurrent waiters cannot consume each other's wake-ups.
     HANDLE event = CreateEventEx(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
@@ -2260,7 +2263,8 @@ Result DeviceImpl::waitForFences(
     );
     if (FAILED(hr))
     {
-        CloseHandle(event);
+        // Some fences may have registered the event before the failure.
+        parkFenceWait(event, d3dFences.data(), values.data(), fenceCount);
         SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, this);
     }
     // Round up to whole milliseconds, so a short timeout does not become a poll. Divide first: adding before
@@ -2269,10 +2273,58 @@ Result DeviceImpl::waitForFences(
     if (timeout != kTimeoutInfinite)
         timeoutMs = (DWORD)(std::min<uint64_t>)(timeout / 1000000 + (timeout % 1000000 != 0), INFINITE - 1);
     DWORD result = WaitForSingleObject(event, timeoutMs);
-    CloseHandle(event);
-    if (result == WAIT_TIMEOUT)
-        return SLANG_E_TIME_OUT;
-    return result == WAIT_OBJECT_0 ? SLANG_OK : SLANG_FAIL;
+    if (result == WAIT_OBJECT_0)
+    {
+        CloseHandle(event);
+        return SLANG_OK;
+    }
+    // The registration is still pending: closing the event now would let a late signal reach whatever reuses the
+    // handle.
+    parkFenceWait(event, d3dFences.data(), values.data(), fenceCount);
+    return result == WAIT_TIMEOUT ? SLANG_E_TIME_OUT : SLANG_FAIL;
+}
+
+void DeviceImpl::parkFenceWait(HANDLE event, ID3D12Fence* const* fences, const uint64_t* values, uint32_t count)
+{
+    ParkedFenceWait wait;
+    wait.event = event;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        wait.fences.push_back(ComPtr<ID3D12Fence>(fences[i]));
+        wait.values.push_back(values[i]);
+    }
+    std::lock_guard<std::mutex> lock(m_parkedFenceWaitsMutex);
+    m_parkedFenceWaits.push_back(std::move(wait));
+}
+
+void DeviceImpl::closeParkedFenceWaits(bool all)
+{
+    std::lock_guard<std::mutex> lock(m_parkedFenceWaitsMutex);
+    auto isDone = [](const ParkedFenceWait& wait)
+    {
+        // Every fence must have passed its value: with wait-any the other fences still hold the event until then.
+        // UINT64_MAX is also what a removed device reports, so it does not count.
+        for (size_t i = 0; i < wait.fences.size(); ++i)
+        {
+            uint64_t completed = wait.fences[i]->GetCompletedValue();
+            if (completed == UINT64_MAX || completed < wait.values[i])
+                return false;
+        }
+        return true;
+    };
+    auto it = std::remove_if(
+        m_parkedFenceWaits.begin(),
+        m_parkedFenceWaits.end(),
+        [&](ParkedFenceWait& wait)
+        {
+            if (!all && !isDone(wait))
+                return false;
+            wait.fences.clear();
+            CloseHandle(wait.event);
+            return true;
+        }
+    );
+    m_parkedFenceWaits.erase(it, m_parkedFenceWaits.end());
 }
 
 Result DeviceImpl::getAccelerationStructureSizes(
@@ -2620,6 +2672,8 @@ void* DeviceImpl::loadProc(SharedLibraryHandle module, const char* name)
 
 DeviceImpl::~DeviceImpl()
 {
+    closeParkedFenceWaits(true);
+
 #if SLANG_RHI_ENABLE_NVAPI
     if (m_raytracingValidationHandle)
     {

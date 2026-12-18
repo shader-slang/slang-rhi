@@ -323,6 +323,20 @@ public:
     D3D12_CPU_DESCRIPTOR_HANDLE getNullDescriptor(slang::BindingType bindingType, SlangResourceShape resourceShape);
     D3D12_CPU_DESCRIPTOR_HANDLE getNullSamplerDescriptor();
 
+    /// An event registered by a fence wait that did not complete. The runtime may still signal it (vkd3d-proton
+    /// keeps the raw handle), so it stays open until every fence has reached its value, or until the device goes.
+    struct ParkedFenceWait
+    {
+        HANDLE event;
+        std::vector<ComPtr<ID3D12Fence>> fences;
+        std::vector<uint64_t> values;
+    };
+    std::mutex m_parkedFenceWaitsMutex;
+    std::vector<ParkedFenceWait> m_parkedFenceWaits;
+    void parkFenceWait(HANDLE event, ID3D12Fence* const* fences, const uint64_t* values, uint32_t count);
+    /// Close parked events whose fences have all reached their values (all of them if `all`).
+    void closeParkedFenceWaits(bool all);
+
 private:
     void processExperimentalFeaturesDesc(SharedLibraryHandle d3dModule, const D3D12ExperimentalFeaturesDesc* desc);
     inline Result setupDebugLayer(SharedLibraryHandle d3dModule);
