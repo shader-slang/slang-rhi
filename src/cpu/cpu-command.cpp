@@ -5,6 +5,7 @@
 #include "../command-list.h"
 #include "../strings.h"
 
+#include "core/deferred.h"
 #include "core/platform.h"
 #include "core/task-pool.h"
 
@@ -446,36 +447,52 @@ Result CommandQueueImpl::createCommandEncoder(const CommandEncoderDesc& desc, IC
     return SLANG_OK;
 }
 
-Result CommandQueueImpl::submit(const SubmitDesc& desc)
+Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionId)
 {
-    // Wait for fences.
-    for (uint32_t i = 0; i < desc.waitFenceCount; ++i)
+    // Fences are not supported, use submission IDs to track completion.
+    if (desc.waitFenceCount > 0 || desc.signalFenceCount > 0)
     {
-        // TODO: wait for fence
-        uint64_t fenceValue;
-        SLANG_RETURN_ON_FAIL(desc.waitFences[i]->getCurrentValue(&fenceValue));
-        if (fenceValue < desc.waitFenceValues[i])
-        {
-            return SLANG_FAIL;
-        }
+        return SLANG_E_NOT_AVAILABLE;
     }
 
-    ++m_lastSubmittedID;
+    // Commands are executed synchronously, so a submission is complete once submit() returns.
+    uint64_t submissionID = ++m_lastSubmittedID;
+    SLANG_RHI_DEFERRED({ m_lastFinishedID = submissionID; });
 
     // Execute command buffers.
     for (uint32_t i = 0; i < desc.commandBufferCount; i++)
     {
-        CommandExecutor executor(getDevice<DeviceImpl>(), m_lastSubmittedID);
+        CommandExecutor executor(getDevice<DeviceImpl>(), submissionID);
         SLANG_RETURN_ON_FAIL(executor.execute(checked_cast<CommandBufferImpl*>(desc.commandBuffers[i])));
     }
 
-    // Signal fences.
-    for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
-    {
-        SLANG_RETURN_ON_FAIL(desc.signalFences[i]->setCurrentValue(desc.signalFenceValues[i]));
-    }
-
+    if (outSubmissionId)
+        *outSubmissionId = submissionID;
     return SLANG_OK;
+}
+
+Result CommandQueueImpl::getCompletedSubmissionId(uint64_t* outId)
+{
+    if (!outId)
+        return SLANG_E_INVALID_ARG;
+    *outId = m_lastFinishedID;
+    return SLANG_OK;
+}
+
+Result CommandQueueImpl::waitForSubmission(uint64_t id, uint64_t timeout)
+{
+    if (id > m_lastSubmittedID)
+        return SLANG_E_INVALID_ARG;
+    // Commands are executed synchronously in submit(). A submission can only be unfinished here
+    // if another thread is inside submit() right now.
+    return pollUntil(
+        timeout,
+        [&](bool& done)
+        {
+            done = m_lastFinishedID >= id;
+            return SLANG_OK;
+        }
+    );
 }
 
 Result CommandQueueImpl::waitOnHost()

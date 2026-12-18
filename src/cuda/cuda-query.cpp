@@ -83,13 +83,10 @@ Result QueryPoolImpl::getResultState(uint32_t queryIndex, uint32_t count, QueryR
         *outState = QueryResultState::Resolved;
         return SLANG_OK;
     }
-    if (queue->m_lastFinishedID < queryInfo.submissionID)
-    {
-        *outState = QueryResultState::Pending;
-        return SLANG_OK;
-    }
-
-    return SLANG_FAIL;
+    // The submission can be reported as finished by another thread (which does not resolve queries)
+    // right after the retirement above. The queries are resolved by the next retirement.
+    *outState = QueryResultState::Pending;
+    return SLANG_OK;
 }
 
 Result QueryPoolImpl::getResult(uint32_t queryIndex, uint32_t count, uint64_t* outData)

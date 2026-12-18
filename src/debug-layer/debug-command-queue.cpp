@@ -31,7 +31,7 @@ Result DebugCommandQueue::createCommandEncoder(const CommandEncoderDesc& desc, I
     return SLANG_OK;
 }
 
-Result DebugCommandQueue::submit(const SubmitDesc& desc)
+Result DebugCommandQueue::submit(const SubmitDesc& desc, uint64_t* outSubmissionId)
 {
     SLANG_RHI_DEBUG_API(ICommandQueue, submit);
 
@@ -39,6 +39,14 @@ Result DebugCommandQueue::submit(const SubmitDesc& desc)
     {
         RHI_VALIDATION_ERROR("'desc.commandBuffers' must not be null when 'commandBufferCount' > 0.");
         return SLANG_E_INVALID_ARG;
+    }
+    if ((desc.waitFenceCount > 0 || desc.signalFenceCount > 0) && !ctx->supportsFence)
+    {
+        RHI_VALIDATION_ERROR(
+            "Fences are not supported by this device (Feature::Fence). "
+            "Use submission IDs to track completion of submitted work."
+        );
+        return SLANG_E_NOT_AVAILABLE;
     }
     if (desc.waitFenceCount > 0 && !desc.waitFences)
     {
@@ -99,7 +107,27 @@ Result DebugCommandQueue::submit(const SubmitDesc& desc)
     innerDesc.waitFences = innerWaitFences.data();
     innerDesc.signalFences = innerSignalFences.data();
 
-    return baseObject->submit(innerDesc);
+    return baseObject->submit(innerDesc, outSubmissionId);
+}
+
+Result DebugCommandQueue::getCompletedSubmissionId(uint64_t* outId)
+{
+    SLANG_RHI_DEBUG_API(ICommandQueue, getCompletedSubmissionId);
+
+    if (!outId)
+    {
+        RHI_VALIDATION_ERROR("'outId' must not be null.");
+        return SLANG_E_INVALID_ARG;
+    }
+
+    return baseObject->getCompletedSubmissionId(outId);
+}
+
+Result DebugCommandQueue::waitForSubmission(uint64_t id, uint64_t timeout)
+{
+    SLANG_RHI_DEBUG_API(ICommandQueue, waitForSubmission);
+
+    return baseObject->waitForSubmission(id, timeout);
 }
 
 Result DebugCommandQueue::waitOnHost()

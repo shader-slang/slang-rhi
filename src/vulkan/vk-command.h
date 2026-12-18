@@ -6,6 +6,8 @@
 
 #include "core/ring-queue.h"
 
+#include <atomic>
+
 namespace rhi::vk {
 
 class CommandQueueImpl : public CommandQueue
@@ -24,7 +26,8 @@ public:
     } m_surfaceSync;
 
     VkSemaphore m_trackingSemaphore;
-    uint64_t m_lastSubmittedID = 0;
+    // Written by submit() only, read from any thread.
+    std::atomic<uint64_t> m_lastSubmittedID{0};
     uint64_t m_lastFinishedID = 0;
 
     std::mutex m_mutex;
@@ -69,13 +72,15 @@ public:
         const CommandEncoderDesc& desc,
         ICommandEncoder** outEncoder
     ) override;
-    virtual SLANG_NO_THROW Result SLANG_MCALL submit(const SubmitDesc& desc) override;
+    virtual SLANG_NO_THROW Result SLANG_MCALL submit(const SubmitDesc& desc, uint64_t* outSubmissionId) override;
+    virtual SLANG_NO_THROW Result SLANG_MCALL getCompletedSubmissionId(uint64_t* outId) override;
+    virtual SLANG_NO_THROW Result SLANG_MCALL waitForSubmission(uint64_t id, uint64_t timeout) override;
 
     // Internal submits do not wait on, signal or clear the pending surface synchronization,
     // which belongs to the application's next submit after acquiring a surface texture.
     virtual Result submitInternal(ICommandBuffer* commandBuffer) override;
 
-    Result submitImpl(const SubmitDesc& desc, bool useSurfaceSync);
+    Result submitImpl(const SubmitDesc& desc, bool useSurfaceSync, uint64_t* outSubmissionId = nullptr);
     virtual SLANG_NO_THROW Result SLANG_MCALL waitOnHost() override;
     virtual SLANG_NO_THROW Result SLANG_MCALL getNativeHandle(NativeHandle* outHandle) override;
     virtual SLANG_NO_THROW Result SLANG_MCALL getTimestampCalibration(TimestampCalibration* outCalibration) override;

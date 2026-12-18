@@ -215,4 +215,61 @@ void sleepMilliseconds(uint32_t milliseconds)
     std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
 }
 
+void sleepNanoseconds(uint64_t nanoseconds)
+{
+    if (nanoseconds == 0)
+    {
+        std::this_thread::yield();
+        return;
+    }
+
+#if SLANG_WINDOWS_FAMILY
+    // Sleep() (and with it std::this_thread::sleep_for()) is bound to the resolution of the system timer,
+    // which is 15.6 ms by default. High resolution waitable timers (Windows 10 version 1803 and later)
+    // are not. If they are not available, creating the timer fails and the regular sleep is used.
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+    struct Timer
+    {
+        HANDLE handle;
+        Timer()
+        {
+            handle =
+                ::CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        }
+        ~Timer()
+        {
+            if (handle)
+                ::CloseHandle(handle);
+        }
+    };
+    // The destructor runs at thread exit and closes the handle, which is intended.
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wexit-time-destructors"
+#endif
+    static thread_local Timer timer;
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+    if (timer.handle)
+    {
+        // Relative due time in units of 100 ns (negative), rounded up.
+        uint64_t ticks = nanoseconds / 100 + (nanoseconds % 100 ? 1 : 0);
+        if (ticks > uint64_t(INT64_MAX))
+            ticks = uint64_t(INT64_MAX);
+        LARGE_INTEGER dueTime;
+        dueTime.QuadPart = -int64_t(ticks);
+        if (::SetWaitableTimer(timer.handle, &dueTime, 0, nullptr, nullptr, FALSE) &&
+            ::WaitForSingleObject(timer.handle, INFINITE) == WAIT_OBJECT_0)
+        {
+            return;
+        }
+    }
+#endif
+
+    std::this_thread::sleep_for(std::chrono::nanoseconds(nanoseconds));
+}
+
 } // namespace rhi

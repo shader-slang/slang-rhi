@@ -2043,9 +2043,9 @@ Result CommandQueueImpl::createCommandEncoder(const CommandEncoderDesc& desc, IC
     return SLANG_OK;
 }
 
-Result CommandQueueImpl::submit(const SubmitDesc& desc)
+Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionId)
 {
-    return submitImpl(desc, true);
+    return submitImpl(desc, true, outSubmissionId);
 }
 
 Result CommandQueueImpl::submitInternal(ICommandBuffer* commandBuffer)
@@ -2058,7 +2058,7 @@ Result CommandQueueImpl::submitInternal(ICommandBuffer* commandBuffer)
     return submitImpl(desc, false);
 }
 
-Result CommandQueueImpl::submitImpl(const SubmitDesc& desc, bool useSurfaceSync)
+Result CommandQueueImpl::submitImpl(const SubmitDesc& desc, bool useSurfaceSync, uint64_t* outSubmissionId)
 {
     // Commit this ID and resource tracking only after the driver accepts the submission.
     uint64_t submissionID = m_lastSubmittedID + 1;
@@ -2151,6 +2151,49 @@ Result CommandQueueImpl::submitImpl(const SubmitDesc& desc, bool useSurfaceSync)
 
     retireCommandBuffers();
 
+    if (outSubmissionId)
+        *outSubmissionId = submissionID;
+    return SLANG_OK;
+}
+
+Result CommandQueueImpl::getCompletedSubmissionId(uint64_t* outId)
+{
+    if (!outId)
+        return SLANG_E_INVALID_ARG;
+    // This intentionally does not update m_lastFinishedID or retire command buffers,
+    // so that it can be called from any thread.
+    uint64_t completedValue = 0;
+    SLANG_VK_RETURN_ON_FAIL_REPORT(
+        m_api.vkGetSemaphoreCounterValue(m_api.m_device, m_trackingSemaphore, &completedValue),
+        m_device
+    );
+    *outId = completedValue;
+    return SLANG_OK;
+}
+
+Result CommandQueueImpl::waitForSubmission(uint64_t id, uint64_t timeout)
+{
+    // An ID of 0 is always complete, also if the device is lost.
+    if (id == 0)
+        return SLANG_OK;
+    if (id > m_lastSubmittedID)
+    {
+        // The tracking semaphore can be signaled before submit() publishes m_lastSubmittedID, so an ID reported by
+        // getCompletedSubmissionId() on another thread can be ahead of it. The semaphore never exceeds the ID
+        // of a submission that was made, so such an ID is valid (and complete).
+        uint64_t completedID = 0;
+        SLANG_RETURN_ON_FAIL(getCompletedSubmissionId(&completedID));
+        return id <= completedID ? SLANG_OK : SLANG_E_INVALID_ARG;
+    }
+
+    VkSemaphoreWaitInfo waitInfo = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+    waitInfo.semaphoreCount = 1;
+    waitInfo.pSemaphores = &m_trackingSemaphore;
+    waitInfo.pValues = &id;
+    VkResult result = m_api.vkWaitSemaphores(m_api.m_device, &waitInfo, timeout);
+    if (result == VK_TIMEOUT)
+        return SLANG_E_TIME_OUT;
+    SLANG_VK_RETURN_ON_FAIL_REPORT(result, m_device);
     return SLANG_OK;
 }
 

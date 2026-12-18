@@ -29,6 +29,9 @@ Result FenceImpl::init()
 
     if (!device->m_api.m_extendedFeatures.vulkan12Features.timelineSemaphore)
         return SLANG_E_NOT_AVAILABLE;
+    // Shared fences need exportable timeline semaphores (Feature::SharedFence).
+    if (m_desc.isShared && !device->m_supportsSharedFence)
+        return SLANG_E_NOT_AVAILABLE;
 
     VkSemaphoreTypeCreateInfo timelineCreateInfo;
     timelineCreateInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;

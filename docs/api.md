@@ -42,8 +42,8 @@
 | `getClusterOperationSizes`         | :x:     | yes  | :x:   | yes   | yes    | :x:     | :x:  |
 | `createAccelerationStructure`      | :x:     | yes  | :x:   | yes   | yes    | yes     | :x:  |
 | `createMicromap`                   | :x:     | yes  | :x:   | yes   | yes    | :x:     | :x:  |
-| `createFence`                      | yes     | yes  | :x:   | yes   | yes    | yes     | yes  |
-| `waitForFences`                    | yes     | yes  | :x:   | yes   | yes    | yes     | yes  |
+| `createFence`                      | :x:     | :x:  | :x:   | yes   | yes    | yes     | :x:  |
+| `waitForFences`                    | :x:     | :x:  | :x:   | yes   | yes    | yes     | :x:  |
 | `createHeap`                       | :x:     | yes  | :x:   | yes   | yes    | :x:     | :x:  |
 | `createResourceHeap`               | :x:     | yes  | :x:   | yes   | yes    | yes     | :x:  |
 | `getBufferMemoryRequirements`      | :x:     | yes  | :x:   | yes   | yes    | yes     | :x:  |
@@ -100,10 +100,14 @@
 
 ## `IFence` interface
 
+Fences are timeline fences, and are only available on backends that have a native primitive for them. Support is reported by `Feature::Fence`, and `Feature::SharedFence` for fences with shared handles (`FenceDesc::isShared`). On other backends, `createFence` and submissions that wait for or signal fences return `SLANG_E_NOT_AVAILABLE`.
+
+To track completion of submitted work, use submission IDs (see `ICommandQueue`), which are available on all backends.
+
 | API               | CPU | CUDA | D3D11 | D3D12 | Vulkan | Metal | WGPU |
 |-------------------|-----|------|-------|-------|--------|-------|------|
-| `getCurrentValue` | yes | yes  | :x:   | yes   | yes    | yes   | yes  |
-| `setCurrentValue` | yes | yes  | :x:   | yes   | yes    | yes   | yes  |
+| `getCurrentValue` | :x: | :x:  | :x:   | yes   | yes    | yes   | :x:  |
+| `setCurrentValue` | :x: | :x:  | :x:   | yes   | yes    | yes   | :x:  |
 | `getNativeHandle` | :x: | :x:  | :x:   | yes   | yes    | yes   | :x:  |
 | `getSharedHandle` | :x: | :x:  | :x:   | yes   | yes    | :x:   | :x:  |
 
@@ -301,6 +305,20 @@ for WebGPU recording errors and asynchronous validation.
 | `getNativeHandle`         | :x: | yes  | :x:   | yes   | yes    | yes   | yes  |
 | `waitOnHost`              | yes | yes  | yes   | yes   | yes    | yes   | yes  |
 | `getTimestampCalibration` | yes | yes  | yes   | yes   | yes    | :x:   | :x:  |
+| `getCompletedSubmissionId`| yes | yes  | yes   | yes   | yes    | yes   | yes  |
+| `waitForSubmission`       | yes | yes  | yes   | yes   | yes    | yes   | yes  |
+
+### Submission IDs
+
+Every successful `submit` call is assigned a submission ID (returned through the optional `outSubmissionId` argument), including submissions without command buffers. IDs are per queue, greater than 0 and strictly increasing, but not necessarily consecutive.
+
+`getCompletedSubmissionId` returns the highest ID for which the submission and all earlier submissions to the queue have completed. `waitForSubmission` blocks until that is the case for a given ID, with an optional timeout. Completion is never reported early, but can be reported late: on backends without a per-submission completion signal (CUDA, D3D11, WebGPU), a submission can be reported as completed only once later submissions have completed as well.
+
+Both functions can be called from any thread, also while another thread calls `submit` or `waitOnHost`. Calls to `submit` itself must be externally synchronized. On D3D11 and WebGPU, completion is detected using the device (the immediate context, the Dawn device), so there the two functions must not run concurrently with any other use of the device or its objects.
+
+None of the queue's functions may be called from an execute callback (`ICommandEncoder::executeCallback`), as the callback can run inside `submit`.
+
+On CUDA, a submission whose commands are captured into a graph (`SubmitDesc::cudaStream` is a capturing stream) does not execute anything. It is assigned an ID, but completion of that ID does not track execution of the graph.
 
 ## `ISurface` interface
 

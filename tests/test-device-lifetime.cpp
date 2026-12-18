@@ -58,7 +58,7 @@ GPU_TEST_CASE("device-lifetime", ALL | DontCreateDevice)
 
     // Create fence
     ComPtr<IFence> fence;
-    if (testDevice->getDeviceType() != DeviceType::D3D11)
+    if (testDevice->hasFeature(Feature::Fence))
     {
         FenceDesc fenceDesc = {};
         REQUIRE_CALL(testDevice->createFence(fenceDesc, fence.writeRef()));

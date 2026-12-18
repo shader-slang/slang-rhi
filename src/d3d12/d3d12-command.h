@@ -6,6 +6,8 @@
 
 #include "core/ring-queue.h"
 
+#include <atomic>
+
 namespace rhi::d3d12 {
 
 class CommandQueueImpl : public CommandQueue
@@ -18,7 +20,8 @@ public:
     HANDLE m_globalWaitHandle;
     uint32_t m_queueIndex = 0;
 
-    uint64_t m_lastSubmittedID = 0;
+    // Written by submit() and waitOnHost() only, read from any thread.
+    std::atomic<uint64_t> m_lastSubmittedID{0};
     uint64_t m_lastFinishedID = 0;
 
     std::mutex m_mutex;
@@ -67,7 +70,9 @@ public:
         const CommandEncoderDesc& desc,
         ICommandEncoder** outEncoder
     ) override;
-    virtual SLANG_NO_THROW Result SLANG_MCALL submit(const SubmitDesc& desc) override;
+    virtual SLANG_NO_THROW Result SLANG_MCALL submit(const SubmitDesc& desc, uint64_t* outSubmissionId) override;
+    virtual SLANG_NO_THROW Result SLANG_MCALL getCompletedSubmissionId(uint64_t* outId) override;
+    virtual SLANG_NO_THROW Result SLANG_MCALL waitForSubmission(uint64_t id, uint64_t timeout) override;
     virtual SLANG_NO_THROW Result SLANG_MCALL waitOnHost() override;
     virtual SLANG_NO_THROW Result SLANG_MCALL getNativeHandle(NativeHandle* outHandle) override;
     virtual SLANG_NO_THROW Result SLANG_MCALL getTimestampCalibration(TimestampCalibration* outCalibration) override;

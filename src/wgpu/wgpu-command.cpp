@@ -11,8 +11,11 @@
 #include "../format-conversion.h"
 
 #include "core/deferred.h"
+#include "core/platform.h"
 
 #include <algorithm>
+#include <memory>
+#include <thread>
 #include <cstring>
 
 namespace rhi::wgpu {
@@ -1221,20 +1224,14 @@ Result CommandQueueImpl::createCommandEncoder(const CommandEncoderDesc& desc, IC
     return SLANG_OK;
 }
 
-Result CommandQueueImpl::submit(const SubmitDesc& desc)
+Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionId)
 {
     DeviceImpl* device = getDevice<DeviceImpl>();
 
-    // Wait for fences.
-    for (uint32_t i = 0; i < desc.waitFenceCount; ++i)
+    // Fences are not supported, use submission IDs to track completion.
+    if (desc.waitFenceCount > 0 || desc.signalFenceCount > 0)
     {
-        // TODO: wait for fence
-        uint64_t fenceValue;
-        SLANG_RETURN_ON_FAIL(desc.waitFences[i]->getCurrentValue(&fenceValue));
-        if (fenceValue < desc.waitFenceValues[i])
-        {
-            return SLANG_FAIL;
-        }
+        return SLANG_E_NOT_AVAILABLE;
     }
 
     // Submit command buffers.
@@ -1243,20 +1240,131 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     {
         commandBuffers.push_back(checked_cast<CommandBufferImpl*>(desc.commandBuffers[i])->m_commandBuffer);
     }
-    device->m_ctx.api.wgpuQueueSubmit(m_queue, commandBuffers.size(), commandBuffers.data());
-
-    // Signal fences.
-    for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
+    // Dawn devices are not thread-safe, so the queue is only used while holding the mutex.
+    // The ID is assigned together with queuing the work, so that a marker requested from another thread
+    // never covers a submission that is not queued yet.
+    uint64_t submissionID;
     {
-        SLANG_RETURN_ON_FAIL(desc.signalFences[i]->setCurrentValue(desc.signalFenceValues[i]));
+        std::lock_guard<std::mutex> lock(m_mutex);
+        device->m_ctx.api.wgpuQueueSubmit(m_queue, commandBuffers.size(), commandBuffers.data());
+        submissionID = ++m_lastSubmittedID;
+    }
+    if (outSubmissionId)
+        *outSubmissionId = submissionID;
+
+    return SLANG_OK;
+}
+
+Result CommandQueueImpl::updateLastFinishedID(uint64_t timeoutNS)
+{
+    DeviceImpl* device = getDevice<DeviceImpl>();
+
+    // Request a marker if there is unfinished work that is not covered by one yet.
+    // Markers can be behind m_lastFinishedID (after waitOnHost); those are dropped by the polling below.
+    uint64_t lastSubmittedID = m_lastSubmittedID;
+    uint64_t lastCoveredID = m_lastFinishedID;
+    if (!m_submissionMarkers.empty())
+        lastCoveredID = std::max(lastCoveredID, m_submissionMarkers.back().submissionID);
+    if (lastCoveredID < lastSubmittedID)
+    {
+        SubmissionMarker marker;
+        marker.submissionID = lastSubmittedID;
+        marker.status = std::make_shared<WGPUQueueWorkDoneStatus>(WGPUQueueWorkDoneStatus(0));
+        // The callback owns a reference to the status, as it can be called after the queue is destroyed.
+        // It is called exactly once, at the latest when the instance is released.
+        WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
+        callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
+        callbackInfo.callback = [](WGPUQueueWorkDoneStatus status_, WGPUStringView, void* userdata1, void*)
+        {
+            auto status = static_cast<std::shared_ptr<WGPUQueueWorkDoneStatus>*>(userdata1);
+            **status = status_;
+            delete status;
+        };
+        callbackInfo.userdata1 = new std::shared_ptr<WGPUQueueWorkDoneStatus>(marker.status);
+        marker.future = device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo);
+        m_submissionMarkers.push_back(marker);
+    }
+
+    // Poll markers in order. The queue executes in order, so markers complete in order.
+    // Only the oldest marker is waited for, the next call continues with the following ones.
+    while (!m_submissionMarkers.empty())
+    {
+        const SubmissionMarker& marker = m_submissionMarkers.front();
+        WGPUWaitStatus waitStatus = wgpu::wait(device->m_ctx, marker.future, timeoutNS);
+        timeoutNS = 0;
+        if (waitStatus == WGPUWaitStatus_TimedOut)
+            break;
+        // The future completing does not mean that the work was done: the status reports failures.
+        bool succeeded = waitStatus == WGPUWaitStatus_Success && *marker.status == WGPUQueueWorkDoneStatus_Success;
+        if (succeeded)
+            advanceFinishedSubmissionID(m_lastFinishedID, marker.submissionID);
+        m_submissionMarkers.pop_front();
+        if (!succeeded)
+            return SLANG_FAIL;
     }
 
     return SLANG_OK;
 }
 
+Result CommandQueueImpl::getCompletedSubmissionId(uint64_t* outId)
+{
+    if (!outId)
+        return SLANG_E_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    SLANG_RETURN_ON_FAIL(updateLastFinishedID());
+    *outId = m_lastFinishedID;
+    return SLANG_OK;
+}
+
+Result CommandQueueImpl::waitForSubmission(uint64_t id, uint64_t timeout)
+{
+    if (id > m_lastSubmittedID)
+        return SLANG_E_INVALID_ARG;
+    // Submissions that are known to be complete (including ID 0) do not need to poll.
+    if (id <= m_lastFinishedID)
+        return SLANG_OK;
+
+    // The wait for a marker is done while holding the mutex: Dawn devices are not thread-safe and a future
+    // must not be waited for by several threads at once. The wait is split into short slices, so that
+    // submit() and queries on other threads are not blocked for long.
+    // In the browser there are no other threads, and waiting is what yields to the event loop.
+#if SLANG_WASM
+    static constexpr uint64_t kMaxWaitSliceNS = UINT64_MAX;
+#else
+    static constexpr uint64_t kMaxWaitSliceNS = 1000000;
+#endif
+
+    uint64_t startTime = getMonotonicTimeNs();
+    uint64_t waitSlice = 0;
+    while (true)
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            SLANG_RETURN_ON_FAIL(updateLastFinishedID(waitSlice));
+            if (m_lastFinishedID >= id)
+                return SLANG_OK;
+        }
+
+        waitSlice = kMaxWaitSliceNS;
+        if (timeout != kTimeoutInfinite)
+        {
+            uint64_t elapsed = getMonotonicTimeNs() - startTime;
+            if (elapsed >= timeout)
+                return SLANG_E_TIME_OUT;
+            waitSlice = std::min(waitSlice, timeout - elapsed);
+        }
+        // Give other threads a chance to take the mutex.
+        std::this_thread::yield();
+    }
+}
+
 Result CommandQueueImpl::waitOnHost()
 {
     DeviceImpl* device = getDevice<DeviceImpl>();
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    // Everything submitted so far is complete once the wait below returns.
+    const uint64_t lastSubmittedID = m_lastSubmittedID;
 
     // Wait for the command buffer to finish executing
     {
@@ -1275,6 +1383,9 @@ Result CommandQueueImpl::waitOnHost()
             return SLANG_FAIL;
         }
     }
+
+    // Markers that are already covered are dropped when they are polled next.
+    advanceFinishedSubmissionID(m_lastFinishedID, lastSubmittedID);
     return SLANG_OK;
 }
 

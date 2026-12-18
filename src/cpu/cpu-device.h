@@ -84,16 +84,6 @@ public:
         void* outData
     ) override;
 
-    virtual SLANG_NO_THROW Result SLANG_MCALL createFence(const FenceDesc& desc, IFence** outFence) override;
-
-    virtual SLANG_NO_THROW Result SLANG_MCALL waitForFences(
-        uint32_t fenceCount,
-        IFence** fences,
-        const uint64_t* fenceValues,
-        bool waitForAll,
-        uint64_t timeout
-    ) override;
-
     void customizeShaderObject(ShaderObject* shaderObject) override;
 
 private:
