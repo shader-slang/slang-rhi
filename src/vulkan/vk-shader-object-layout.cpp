@@ -739,7 +739,13 @@ Result RootShaderObjectLayoutImpl::create(
     }
 
     if (syntheticResources)
+    {
         SLANG_RETURN_ON_FAIL(builder.addSyntheticResources());
+    }
+    else
+    {
+        SLANG_RETURN_ON_FAIL(builder.placeDescriptorSetsBySpaceIfNeeded());
+    }
 
     SLANG_RETURN_ON_FAIL(builder.build(outLayout));
     if (syntheticResources)
@@ -955,7 +961,7 @@ Result RootShaderObjectLayoutImpl::Builder::build(RootShaderObjectLayoutImpl** o
 {
     if (m_program->getSpecializationParamCount() == 0)
     {
-        size_t totalDescriptorSetCount = m_syntheticResources
+        size_t totalDescriptorSetCount = m_placeSetsBySpace
                                              ? m_descriptorSetLayouts.size()
                                              : m_descriptorSetBuildInfos.size() + m_childDescriptorSetCount;
         if (m_device->m_bindlessDescriptorSet)

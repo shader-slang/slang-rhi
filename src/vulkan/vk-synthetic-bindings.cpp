@@ -51,6 +51,7 @@ Result RootShaderObjectLayoutImpl::Builder::collectChildDescriptorSets(
                         return SLANG_E_INVALID_ARG;
                     }
                     m_descriptorSetLayouts[size_t(setIndex)] = set.descriptorSetLayout;
+                    m_childDescriptorSetOrder.push_back(uint32_t(setIndex));
                 }
             }
             SLANG_RETURN_ON_FAIL(collectChildDescriptorSets(
@@ -61,6 +62,43 @@ Result RootShaderObjectLayoutImpl::Builder::collectChildDescriptorSets(
         }
     }
     return SLANG_OK;
+}
+
+// Vulkan binds a set by its index in the pipeline layout, and the SPIR-V
+// decorations carry the reflected set numbers. Appending sets in traversal
+// order is only correct when that order already yields 0, 1, 2, ... A
+// register-space gap (e.g. a global in space1 and an entry-point
+// ParameterBlock that Slang places in space0) breaks it, so such programs
+// place every set at its reflected number and fill gaps with empty sets.
+Result RootShaderObjectLayoutImpl::Builder::placeDescriptorSetsBySpaceIfNeeded()
+{
+    if (m_program->getSpecializationParamCount() != 0)
+        return SLANG_OK;
+
+    SLANG_RETURN_ON_FAIL(collectChildDescriptorSets(m_subObjectRanges, m_bindingRanges, m_globalSpace));
+    for (const auto& entryPoint : m_entryPoints)
+        SLANG_RETURN_ON_FAIL(collectChildDescriptorSets(
+            entryPoint.layout->getSubObjectRanges(),
+            entryPoint.layout->getBindingRanges(),
+            entryPoint.offset.space
+        ));
+
+    uint32_t expected = 0;
+    bool traversalOrderMatches = true;
+    for (const auto& set : m_descriptorSetBuildInfos)
+        traversalOrderMatches &= set.space == int32_t(expected++);
+    for (uint32_t setIndex : m_childDescriptorSetOrder)
+        traversalOrderMatches &= setIndex == expected++;
+
+    if (traversalOrderMatches)
+    {
+        m_descriptorSetLayouts.clear();
+        m_childDescriptorSetOrder.clear();
+        return SLANG_OK;
+    }
+
+    m_placeSetsBySpace = true;
+    return fillDescriptorSetGaps();
 }
 
 Result RootShaderObjectLayoutImpl::Builder::addSyntheticResources()
@@ -111,6 +149,12 @@ Result RootShaderObjectLayoutImpl::Builder::addSyntheticResources()
         SLANG_RETURN_ON_FAIL(_addSyntheticResource(resource));
     }
 
+    m_placeSetsBySpace = true;
+    return fillDescriptorSetGaps();
+}
+
+Result RootShaderObjectLayoutImpl::Builder::fillDescriptorSetGaps()
+{
     // Root-owned empty sets fill gaps through the normal layout/allocation
     // path. Child-owned sets are left intact. Each gap costs one empty
     // descriptor-set allocation per bind; gaps are expected to be rare since

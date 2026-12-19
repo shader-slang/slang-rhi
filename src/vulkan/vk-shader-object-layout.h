@@ -447,6 +447,8 @@ public:
 
         Result addEntryPoint(EntryPointLayout* entryPointLayout);
         Result addSyntheticResources();
+        Result placeDescriptorSetsBySpaceIfNeeded();
+        Result fillDescriptorSetGaps();
         Result collectChildDescriptorSets(
             const std::vector<SubObjectRangeInfo>& subObjects,
             const std::vector<BindingRangeInfo>& ranges,
@@ -464,6 +466,11 @@ public:
         // Borrowed child layouts at their absolute set numbers. Null entries
         // are filled by root-owned reflected, synthetic, or empty sets.
         std::vector<VkDescriptorSetLayout> m_descriptorSetLayouts;
+        // Absolute set numbers of borrowed child sets, in traversal order.
+        std::vector<uint32_t> m_childDescriptorSetOrder;
+        // True when sets are placed at their reflected numbers (m_descriptorSetLayouts)
+        // rather than appended in traversal order.
+        bool m_placeSetsBySpace = false;
         uint64_t m_globalSpace = 0;
         std::vector<SyntheticBindingLocation> m_syntheticLocations;
         std::vector<EntryPointInfo> m_entryPoints;
