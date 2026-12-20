@@ -384,6 +384,12 @@ void DeviceImpl::initializeFormatSupport()
                 break;
             }
         }
+        if (supportTextureFormatsTier1 &&
+            (format == Format::R8Snorm || format == Format::RG8Snorm || format == Format::RGBA8Snorm))
+        {
+            // "texture-formats-tier1" also makes the 8-bit signed normalized formats renderable.
+            flags |= RENDER | BLENDABLE | MULTISAMPLING | RESOLVE;
+        }
         if (supportTextureFormatsTier2)
         {
             // Formats that "texture-formats-tier2" makes usable as read-write storage textures.

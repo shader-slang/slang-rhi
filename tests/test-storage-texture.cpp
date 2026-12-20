@@ -446,3 +446,144 @@ GPU_TEST_CASE("format-support-wgpu-sample-needs-filterable", WGPU)
         CHECK_FALSE(is_set(formatSupport, FormatSupport::ShaderSample));
     }
 }
+
+// "texture-formats-tier1" also makes r8snorm, rg8snorm and rgba8snorm renderable, blendable, multisampled and
+// resolvable (https://www.w3.org/TR/webgpu/#texture-formats-tier1). The format table must report it, and a render
+// pass must clear such a texture to a negative value.
+GPU_TEST_CASE("format-support-wgpu-tier1-snorm-render", WGPU)
+{
+    if (!device->hasFeature(Feature::TextureFormatsTier1))
+        SKIP("texture-formats-tier1 not supported");
+
+    struct Case
+    {
+        Format format;
+        uint32_t channels;
+    };
+    const Case cases[] = {{Format::R8Snorm, 1}, {Format::RG8Snorm, 2}, {Format::RGBA8Snorm, 4}};
+    const FormatSupport renderSupport = FormatSupport::RenderTarget | FormatSupport::Blendable |
+                                        FormatSupport::Multisampling | FormatSupport::Resolvable;
+    for (const Case& c : cases)
+    {
+        const std::string formatName = getFormatInfo(c.format).name;
+        CAPTURE(formatName);
+        FormatSupport formatSupport = FormatSupport::None;
+        REQUIRE_CALL(device->getFormatSupport(c.format, &formatSupport));
+        CHECK(is_set(formatSupport, renderSupport));
+        if (!is_set(formatSupport, FormatSupport::RenderTarget))
+            continue;
+
+        const uint32_t size = 4;
+        TextureDesc textureDesc = {};
+        textureDesc.type = TextureType::Texture2D;
+        textureDesc.size = {size, size, 1};
+        textureDesc.mipCount = 1;
+        textureDesc.format = c.format;
+        textureDesc.usage = TextureUsage::RenderTarget | TextureUsage::CopySource;
+        textureDesc.defaultState = ResourceState::RenderTarget;
+        ComPtr<ITexture> texture;
+        REQUIRE_CALL(device->createTexture(textureDesc, nullptr, texture.writeRef()));
+        ComPtr<ITextureView> view;
+        REQUIRE_CALL(device->createTextureView(texture, {}, view.writeRef()));
+
+        auto queue = device->getQueue(QueueType::Graphics);
+        auto commandEncoder = queue->createCommandEncoder();
+        RenderPassColorAttachment colorAttachment = {};
+        colorAttachment.view = view;
+        colorAttachment.loadOp = LoadOp::Clear;
+        colorAttachment.storeOp = StoreOp::Store;
+        const float clearValue[4] = {-0.5f, 0.25f, -1.0f, 1.0f};
+        for (int i = 0; i < 4; ++i)
+            colorAttachment.clearValue[i] = clearValue[i];
+        RenderPassDesc renderPass = {};
+        renderPass.colorAttachments = &colorAttachment;
+        renderPass.colorAttachmentCount = 1;
+        auto passEncoder = commandEncoder->beginRenderPass(renderPass);
+        passEncoder->end();
+        ComPtr<ICommandBuffer> commands;
+        REQUIRE_CALL(commandEncoder->finish(commands.writeRef()));
+        REQUIRE_CALL(queue->submit(commands));
+        REQUIRE_CALL(queue->waitOnHost());
+
+        ComPtr<ISlangBlob> blob;
+        SubresourceLayout layout;
+        REQUIRE_CALL(device->readTexture(texture, 0, 0, blob.writeRef(), &layout));
+        for (uint32_t y = 0; y < size; ++y)
+        {
+            const int8_t* row = reinterpret_cast<const int8_t*>(
+                static_cast<const uint8_t*>(blob->getBufferPointer()) + y * layout.rowPitch
+            );
+            for (uint32_t x = 0; x < size; ++x)
+                for (uint32_t ch = 0; ch < c.channels; ++ch)
+                    CHECK(std::abs(row[x * c.channels + ch] / 127.0f - clearValue[ch]) <= 1.0f / 127.0f);
+        }
+    }
+}
+
+// A load-only Texture2D<float> binding of a format WebGPU calls "unfilterable-float" (the tier-1 16-bit normalized
+// formats) must work wherever the format table reports ShaderLoad: Texture2D<float>.Load returns the stored values.
+GPU_TEST_CASE("texture-load-wgpu-unfilterable-float", WGPU)
+{
+    if (!device->hasFeature(Feature::TextureFormatsTier1))
+        SKIP("texture-formats-tier1 not supported");
+    FormatSupport formatSupport = FormatSupport::None;
+    REQUIRE_CALL(device->getFormatSupport(Format::R16Unorm, &formatSupport));
+    if (!is_set(formatSupport, FormatSupport::Texture) || !is_set(formatSupport, FormatSupport::ShaderLoad))
+        SKIP("R16Unorm cannot be loaded in shaders");
+
+    const uint32_t size = 4;
+    std::vector<uint16_t> initialData(size * size);
+    for (uint32_t i = 0; i < size * size; ++i)
+        initialData[i] = uint16_t(i * 4096);
+    SubresourceData subresourceData = {initialData.data(), size * sizeof(uint16_t), 0};
+    TextureDesc textureDesc = {};
+    textureDesc.type = TextureType::Texture2D;
+    textureDesc.size = {size, size, 1};
+    textureDesc.mipCount = 1;
+    textureDesc.format = Format::R16Unorm;
+    textureDesc.usage = TextureUsage::ShaderResource | TextureUsage::CopyDestination;
+    ComPtr<ITexture> texture;
+    REQUIRE_CALL(device->createTexture(textureDesc, &subresourceData, texture.writeRef()));
+
+    const char* source = R"(
+        [shader("compute")]
+        [numthreads(4, 4, 1)]
+        void computeMain(uint3 tid: SV_DispatchThreadID, Texture2D<float> texture, RWStructuredBuffer<float> result)
+        {
+            result[tid.y * 4 + tid.x] = texture.Load(int3(tid.xy, 0));
+        }
+    )";
+    ComPtr<IShaderProgram> program;
+    REQUIRE_CALL(loadComputeProgramFromSource(device, source, program.writeRef()));
+    ComputePipelineDesc pipelineDesc = {};
+    pipelineDesc.program = program.get();
+    ComPtr<IComputePipeline> pipeline;
+    REQUIRE_CALL(device->createComputePipeline(pipelineDesc, pipeline.writeRef()));
+
+    BufferDesc bufferDesc = {};
+    bufferDesc.size = size * size * sizeof(float);
+    bufferDesc.elementSize = sizeof(float);
+    bufferDesc.usage = BufferUsage::UnorderedAccess | BufferUsage::CopySource;
+    bufferDesc.defaultState = ResourceState::UnorderedAccess;
+    ComPtr<IBuffer> buffer;
+    REQUIRE_CALL(device->createBuffer(bufferDesc, nullptr, buffer.writeRef()));
+
+    auto queue = device->getQueue(QueueType::Graphics);
+    auto commandEncoder = queue->createCommandEncoder();
+    auto passEncoder = commandEncoder->beginComputePass();
+    ShaderCursor cursor(passEncoder->bindPipeline(pipeline));
+    REQUIRE_CALL(cursor["texture"].setBinding(texture));
+    REQUIRE_CALL(cursor["result"].setBinding(buffer));
+    passEncoder->dispatchCompute(1, 1, 1);
+    passEncoder->end();
+    ComPtr<ICommandBuffer> commands;
+    REQUIRE_CALL(commandEncoder->finish(commands.writeRef()));
+    REQUIRE_CALL(queue->submit(commands));
+    REQUIRE_CALL(queue->waitOnHost());
+
+    ComPtr<ISlangBlob> blob;
+    REQUIRE_CALL(device->readBuffer(buffer, 0, bufferDesc.size, blob.writeRef()));
+    const float* result = static_cast<const float*>(blob->getBufferPointer());
+    for (uint32_t i = 0; i < size * size; ++i)
+        CHECK(std::abs(result[i] - initialData[i] / 65535.0f) <= 1.0f / 65535.0f);
+}
