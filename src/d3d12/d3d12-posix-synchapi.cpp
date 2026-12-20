@@ -141,6 +141,9 @@ DWORD WaitForSingleObject(const HANDLE h, const DWORD ms)
         int nEvents = poll(&pfd, 1, pollMs);
         if (nEvents == -1)
         {
+            // A handled signal interrupts poll(); keep waiting against the same deadline.
+            if (errno == EINTR)
+                continue;
             return WAIT_FAILED;
         }
         if (nEvents == 0 && !isInfinite && std::chrono::steady_clock::now() < deadline)
