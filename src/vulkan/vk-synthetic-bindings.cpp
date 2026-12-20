@@ -1,6 +1,10 @@
-// Adapts explicit extra-resource descriptors to ordinary Vulkan binding ranges.
-// Synthetic resources own separate sets. Runtime binding consumes the same
-// resource slots and offsets as reflected bindings and has no synthetic IDs.
+// Places descriptor sets at their reflected set numbers, for two kinds of program:
+// - programs with synthetic resources, whose explicit extra-resource descriptors
+//   are adapted to ordinary Vulkan binding ranges in sets of their own;
+// - ordinary programs whose traversal order does not yield sets 0, 1, 2, ...
+//   (placeDescriptorSetsBySpaceIfNeeded).
+// Runtime binding consumes the same resource slots and offsets as reflected
+// bindings and has no synthetic IDs.
 #include "vk-shader-object-layout.h"
 #include "vk-device.h"
 #include "synthetic-resource-bindings.h"
@@ -11,6 +15,9 @@ namespace rhi::vk {
 
 // Collect borrowed child layouts using the same relative offsets as runtime
 // binding. No per-program placement tree or merged child layout is needed.
+// Two outputs: each child set lands in m_descriptorSetLayouts at its absolute
+// set number, and m_childDescriptorSetOrder records those numbers in traversal
+// order. Both follow the order in which runtime binding visits the child sets.
 Result RootShaderObjectLayoutImpl::Builder::collectChildDescriptorSets(
     const std::vector<SubObjectRangeInfo>& subObjects,
     const std::vector<BindingRangeInfo>& ranges,
@@ -67,11 +74,17 @@ Result RootShaderObjectLayoutImpl::Builder::collectChildDescriptorSets(
 // Vulkan binds a set by its index in the pipeline layout, and the SPIR-V
 // decorations carry the reflected set numbers. Appending sets in traversal
 // order is only correct when that order already yields 0, 1, 2, ... A
-// register-space gap (e.g. a global in space1 and an entry-point
-// ParameterBlock that Slang places in space0) breaks it, so such programs
-// place every set at its reflected number and fill gaps with empty sets.
+// register-space assignment can break it in two ways: a reordering (a global
+// in space1 and a ParameterBlock that Slang places in space0) or a true hole
+// (a global in space2 and a ParameterBlock in space0, leaving set 1 unused).
+// Such programs place every set at its reflected number and fill holes with
+// empty sets.
+// Programs with synthetic resources never come here: addSyntheticResources()
+// always places sets by number, so this check would be redundant for them.
 Result RootShaderObjectLayoutImpl::Builder::placeDescriptorSetsBySpaceIfNeeded()
 {
+    // An unspecialized program gets no pipeline layout (build() skips it under the
+    // same condition), and each specialization builds its own layout.
     if (m_program->getSpecializationParamCount() != 0)
         return SLANG_OK;
 
@@ -83,6 +96,8 @@ Result RootShaderObjectLayoutImpl::Builder::placeDescriptorSetsBySpaceIfNeeded()
             entryPoint.offset.space
         ));
 
+    // `&=` rather than `&&`: `expected` must advance on every set, even after a
+    // mismatch.
     uint32_t expected = 0;
     bool traversalOrderMatches = true;
     for (const auto& set : m_descriptorSetBuildInfos)
@@ -90,6 +105,9 @@ Result RootShaderObjectLayoutImpl::Builder::placeDescriptorSetsBySpaceIfNeeded()
     for (uint32_t setIndex : m_childDescriptorSetOrder)
         traversalOrderMatches &= setIndex == expected++;
 
+    // The order matches on the common path, and the collected sets are dropped.
+    // collectChildDescriptorSets changes only these two vectors, so clearing them
+    // restores the state from before the call.
     if (traversalOrderMatches)
     {
         m_descriptorSetLayouts.clear();

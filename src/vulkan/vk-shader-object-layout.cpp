@@ -738,6 +738,8 @@ Result RootShaderObjectLayoutImpl::create(
         SLANG_RETURN_ON_FAIL(builder.addEntryPoint(entryPointLayout));
     }
 
+    // Two modes: synthetic-resource programs always place sets by number;
+    // other programs do so only when traversal order does not match.
     if (syntheticResources)
     {
         SLANG_RETURN_ON_FAIL(builder.addSyntheticResources());

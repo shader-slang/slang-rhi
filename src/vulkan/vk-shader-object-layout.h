@@ -448,6 +448,9 @@ public:
         Result addEntryPoint(EntryPointLayout* entryPointLayout);
         Result addSyntheticResources();
         Result placeDescriptorSetsBySpaceIfNeeded();
+        // Checks the root-owned set spaces, grows m_descriptorSetLayouts to the
+        // highest used set and fills every null entry with an empty set. Afterwards
+        // there are no null entries, so its size is the explicit set count.
         Result fillDescriptorSetGaps();
         Result collectChildDescriptorSets(
             const std::vector<SubObjectRangeInfo>& subObjects,
@@ -466,10 +469,14 @@ public:
         // Borrowed child layouts at their absolute set numbers. Null entries
         // are filled by root-owned reflected, synthetic, or empty sets.
         std::vector<VkDescriptorSetLayout> m_descriptorSetLayouts;
-        // Absolute set numbers of borrowed child sets, in traversal order.
+        // Absolute set numbers of borrowed child sets, in traversal order. Only
+        // placeDescriptorSetsBySpaceIfNeeded() reads it, to compare against
+        // 0, 1, 2, ...; it is cleared when the order matches.
         std::vector<uint32_t> m_childDescriptorSetOrder;
         // True when sets are placed at their reflected numbers (m_descriptorSetLayouts)
-        // rather than appended in traversal order.
+        // rather than appended in traversal order. Both places that set it call
+        // fillDescriptorSetGaps() right away, so build() can take the vector's size as
+        // the set count and _init can copy it as it is.
         bool m_placeSetsBySpace = false;
         uint64_t m_globalSpace = 0;
         std::vector<SyntheticBindingLocation> m_syntheticLocations;
@@ -496,8 +503,9 @@ public:
     /// (transitive) sub-objects
     const std::vector<VkPushConstantRange>& getAllPushConstantRanges() { return m_allPushConstantRanges; }
 
-    /// Synthetic-resource programs bind sets at explicit locations, so the count
-    /// includes gaps and every set below the highest used location.
+    /// Programs that place sets by number (synthetic-resource programs, and programs whose
+    /// traversal order does not match their set numbers) bind sets at explicit locations,
+    /// so the count includes gaps and every set below the highest used location.
     virtual uint32_t getTotalDescriptorSetCount() override
     {
         return m_explicitDescriptorSetCount ? m_explicitDescriptorSetCount : Super::getTotalDescriptorSetCount();
@@ -537,7 +545,8 @@ public:
     ComPtr<slang::IComponentType> m_program;
     slang::ProgramLayout* m_programLayout = nullptr;
     std::vector<EntryPointInfo> m_entryPoints;
-    // Nonzero for synthetic-resource programs that use explicit set numbers.
+    // Nonzero for programs that place sets by number: synthetic-resource programs, and
+    // programs whose traversal order does not match their set numbers.
     uint32_t m_explicitDescriptorSetCount = 0;
     uint64_t m_globalSpace = 0;
     VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
