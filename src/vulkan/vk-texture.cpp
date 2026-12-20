@@ -213,11 +213,15 @@ TextureImpl::View TextureImpl::getView(
             usage &= ~VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         if (!(features & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
             usage &= ~VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-        if (usage != 0)
+        if (usage == 0)
         {
-            viewUsageInfo.usage = usage;
-            createInfo.pNext = &viewUsageInfo;
+            // No usage of the image is valid for this view's format (e.g. the sRGB view of an image whose only usage
+            // is storage through a compatible view). Omitting the usage chain would inherit the image's usage, which
+            // is just as invalid, so create no view; callers see a null image view.
+            return view;
         }
+        viewUsageInfo.usage = usage;
+        createInfo.pNext = &viewUsageInfo;
     }
 
     VkResult result = device->m_api.vkCreateImageView(device->m_api.m_device, &createInfo, nullptr, &view.imageView);
@@ -247,6 +251,8 @@ TextureViewImpl::~TextureViewImpl()
 Result TextureViewImpl::getNativeHandle(NativeHandle* outHandle)
 {
     TextureImpl::View view = getView();
+    if (!view.imageView)
+        return SLANG_E_INVALID_ARG;
     outHandle->type = NativeHandleType::VkImageView;
     outHandle->value = (uint64_t)view.imageView;
     return SLANG_OK;

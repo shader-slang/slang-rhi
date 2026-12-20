@@ -1768,3 +1768,42 @@ GPU_TEST_CASE("texture-view-typeless-reinterpret", D3D12 | Vulkan | Metal)
                 mismatches++;
     CHECK_EQ(mismatches, 0);
 }
+
+// A Typeless RGBA8UnormSrgb texture whose only shader usage is UnorderedAccess (through a compatible R32Uint view)
+// leaves its own sRGB view no valid usage: sRGB formats have no storage support, and the image has no sampled or
+// attachment usage. Vulkan cannot create that view (a zero VkImageViewUsageCreateInfo is invalid, and omitting it
+// inherits STORAGE, VUID-VkImageViewCreateInfo-usage-02275), so asking for its native handle must fail instead of
+// returning an invalid view.
+GPU_TEST_CASE("texture-view-typeless-srgb-storage-only-default-view", Vulkan)
+{
+    FormatSupport srgbSupport = FormatSupport::None;
+    REQUIRE_CALL(device->getFormatSupport(Format::RGBA8UnormSrgb, &srgbSupport));
+    if (!is_set(srgbSupport, FormatSupport::Texture))
+        SKIP("RGBA8UnormSrgb textures not supported");
+    if (is_set(srgbSupport, FormatSupport::ShaderUavStore))
+        SKIP("RGBA8UnormSrgb supports storage on this device");
+
+    TextureDesc textureDesc = {};
+    textureDesc.type = TextureType::Texture2D;
+    textureDesc.size = {4, 4, 1};
+    textureDesc.mipCount = 1;
+    textureDesc.format = Format::RGBA8UnormSrgb;
+    textureDesc.usage = TextureUsage::UnorderedAccess | TextureUsage::Typeless;
+    textureDesc.defaultState = ResourceState::UnorderedAccess;
+    ComPtr<ITexture> texture;
+    REQUIRE_CALL(device->createTexture(textureDesc, nullptr, texture.writeRef()));
+
+    // The compatible R32Uint view keeps its storage usage.
+    TextureViewDesc uintViewDesc = {};
+    uintViewDesc.format = Format::R32Uint;
+    ComPtr<ITextureView> uintView;
+    REQUIRE_CALL(device->createTextureView(texture, uintViewDesc, uintView.writeRef()));
+    NativeHandle uintHandle;
+    REQUIRE_CALL(uintView->getNativeHandle(&uintHandle));
+    CHECK(uintHandle.value != 0);
+
+    ComPtr<ITextureView> srgbView;
+    REQUIRE_CALL(device->createTextureView(texture, {}, srgbView.writeRef()));
+    NativeHandle srgbHandle;
+    CHECK(SLANG_FAILED(srgbView->getNativeHandle(&srgbHandle)));
+}
