@@ -223,10 +223,13 @@ Result BindlessDescriptorSet::allocTextureHandle(
     DescriptorHandle* outHandle
 )
 {
+    TextureViewImpl* textureViewImpl = checked_cast<TextureViewImpl*>(textureView);
+    // A view whose format supports none of its image's usages has no image view; refuse it before taking a slot.
+    if (!textureViewImpl->getView().imageView)
+        return SLANG_E_INVALID_ARG;
+
     uint32_t slot;
     SLANG_RETURN_ON_FAIL(m_textureAllocator.allocate(&slot));
-
-    TextureViewImpl* textureViewImpl = checked_cast<TextureViewImpl*>(textureView);
 
     VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     write.dstSet = m_descriptorSet;
@@ -296,10 +299,13 @@ Result BindlessDescriptorSet::allocCombinedTextureSamplerHandle(
     DescriptorHandle* outHandle
 )
 {
+    TextureViewImpl* textureViewImpl = checked_cast<TextureViewImpl*>(textureView);
+    // See allocTextureHandle: a view with no image view gets no slot.
+    if (!textureViewImpl->getView().imageView)
+        return SLANG_E_INVALID_ARG;
+
     uint32_t slot;
     SLANG_RETURN_ON_FAIL(m_combinedTextureSamplerAllocator.allocate(&slot));
-
-    TextureViewImpl* textureViewImpl = checked_cast<TextureViewImpl*>(textureView);
     SamplerImpl* samplerImpl = checked_cast<SamplerImpl*>(sampler);
 
     VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};

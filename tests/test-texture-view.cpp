@@ -1806,4 +1806,11 @@ GPU_TEST_CASE("texture-view-typeless-srgb-storage-only-default-view", Vulkan)
     REQUIRE_CALL(device->createTextureView(texture, {}, srgbView.writeRef()));
     NativeHandle srgbHandle;
     CHECK(SLANG_FAILED(srgbView->getNativeHandle(&srgbHandle)));
+
+    // A bindless handle for that view is refused too, instead of a slot holding a null descriptor.
+    if (device->hasFeature(Feature::Bindless))
+    {
+        DescriptorHandle handle;
+        CHECK(SLANG_FAILED(srgbView->getDescriptorHandle(DescriptorHandleAccess::Read, &handle)));
+    }
 }
