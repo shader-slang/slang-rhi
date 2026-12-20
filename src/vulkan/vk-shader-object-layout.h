@@ -449,8 +449,12 @@ public:
         Result addSyntheticResources();
         Result placeDescriptorSetsBySpaceIfNeeded();
         // Checks the root-owned set spaces, grows m_descriptorSetLayouts to the
-        // highest used set and fills every null entry with an empty set. Afterwards
-        // there are no null entries, so its size is the explicit set count.
+        // highest used set and registers a root-owned set (an empty one if nothing
+        // else uses that space) for every entry that holds no borrowed child layout.
+        // It only adds build records: the handles of root-owned sets are created and
+        // installed later, during initialization, so null entries remain on return.
+        // Afterwards every set number below the vector's size has an owner, so its
+        // size is the explicit set count.
         Result fillDescriptorSetGaps();
         Result collectChildDescriptorSets(
             const std::vector<SubObjectRangeInfo>& subObjects,
