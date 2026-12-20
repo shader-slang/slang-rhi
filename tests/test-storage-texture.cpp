@@ -469,7 +469,7 @@ GPU_TEST_CASE("format-support-wgpu-tier1-snorm-render", WGPU)
         CAPTURE(formatName);
         FormatSupport formatSupport = FormatSupport::None;
         REQUIRE_CALL(device->getFormatSupport(c.format, &formatSupport));
-        CHECK(is_set(formatSupport, renderSupport));
+        CHECK((formatSupport & renderSupport) == renderSupport);
         if (!is_set(formatSupport, FormatSupport::RenderTarget))
             continue;
 
