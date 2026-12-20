@@ -2228,12 +2228,12 @@ Result DeviceImpl::waitForFences(
     uint64_t timeout
 )
 {
+    // Close the events of earlier waits that did not complete, once their fences have reached their values.
+    closeParkedFenceWaits(false);
+
     // Nothing to wait for, as on the other backends.
     if (fenceCount == 0)
         return SLANG_OK;
-
-    // Close the events of earlier waits that did not complete, once their fences have reached their values.
-    closeParkedFenceWaits(false);
 
     short_vector<ID3D12Fence*> d3dFences;
     short_vector<UINT64> values;
