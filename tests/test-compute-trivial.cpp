@@ -232,3 +232,21 @@ GPU_TEST_CASE("compute-register-space-gap-global-parameter-block", D3D12 | Vulka
     )";
     testRegisterSpaceGapParameterBlock(device, "compute-register-space-gap-global-parameter-block", source, false);
 }
+
+// A true hole: the global takes space 2 and the block space 0, so set 1 is unused and gets an empty set.
+GPU_TEST_CASE("compute-register-space-hole-global-parameter-block", D3D12 | Vulkan)
+{
+    const char* source = R"(
+        struct X { RWStructuredBuffer<uint> b; }
+        RWStructuredBuffer<uint> a : register(u0, space2);
+        ParameterBlock<X> gpb;
+        [shader("compute")]
+        [numthreads(1, 1, 1)]
+        void computeMain(uint3 tid: SV_DispatchThreadID)
+        {
+            a[0] = 1234;
+            gpb.b[0] = 5678;
+        }
+    )";
+    testRegisterSpaceGapParameterBlock(device, "compute-register-space-hole-global-parameter-block", source, false);
+}
