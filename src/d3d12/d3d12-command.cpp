@@ -18,6 +18,7 @@
 
 #include "core/short_vector.h"
 #include "core/common.h"
+#include "core/deferred.h"
 #include "core/platform.h"
 
 namespace rhi::d3d12 {
@@ -2056,6 +2057,10 @@ Result CommandQueueImpl::init(uint32_t queueIndex)
         m_d3dDevice->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(m_trackingFence.writeRef())),
         m_device
     );
+    SLANG_D3D_RETURN_ON_FAIL_REPORT(
+        m_d3dDevice->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(m_waitFence.writeRef())),
+        m_device
+    );
     m_globalWaitHandle =
         CreateEventEx(nullptr, nullptr, CREATE_EVENT_INITIAL_SET | CREATE_EVENT_MANUAL_RESET, EVENT_ALL_ACCESS);
 
@@ -2191,10 +2196,11 @@ Result CommandQueueImpl::createCommandEncoder(const CommandEncoderDesc& desc, IC
     return SLANG_OK;
 }
 
-Result CommandQueueImpl::submit(const SubmitDesc& desc)
+Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionID)
 {
     // Increment last submitted ID which is used to track command buffer completion.
-    ++m_lastSubmittedID;
+    // If the submission fails below, the ID is skipped.
+    const uint64_t submissionID = ++m_lastSubmittedID;
 
     // Wait on fences.
     for (uint32_t i = 0; i < desc.waitFenceCount; ++i)
@@ -2208,11 +2214,11 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     for (uint32_t i = 0; i < desc.commandBufferCount; i++)
     {
         CommandBufferImpl* commandBuffer = checked_cast<CommandBufferImpl*>(desc.commandBuffers[i]);
-        commandBuffer->m_submissionID = m_lastSubmittedID;
+        commandBuffer->m_submissionID = submissionID;
         for (const auto& queryWrite : commandBuffer->m_commandList.getQueryWrites())
         {
             checked_cast<QueryPool*>(queryWrite.queryPool)
-                ->markQueryRangeSubmitted(queryWrite.index, queryWrite.count, m_lastSubmittedID);
+                ->markQueryRangeSubmitted(queryWrite.index, queryWrite.count, submissionID);
         }
         m_commandBuffersInFlight.push_back(commandBuffer);
         commandLists.push_back(commandBuffer->m_d3dCommandList);
@@ -2229,9 +2235,12 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
         SLANG_D3D_RETURN_ON_FAIL_REPORT(m_d3dQueue->Signal(fence->m_fence.get(), desc.signalFenceValues[i]), m_device);
     }
 
-    SLANG_D3D_RETURN_ON_FAIL_REPORT(m_d3dQueue->Signal(m_trackingFence.get(), m_lastSubmittedID), m_device);
+    SLANG_D3D_RETURN_ON_FAIL_REPORT(m_d3dQueue->Signal(m_trackingFence.get(), submissionID), m_device);
 
     retireCommandBuffers();
+
+    if (outSubmissionID)
+        *outSubmissionID = submissionID;
 
 #if SLANG_RHI_ENABLE_AFTERMATH
     // Check for device removal. When not using a swapchain, we cannot rely on present calls to detect device removal.
@@ -2247,16 +2256,62 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     return SLANG_OK;
 }
 
+Result CommandQueueImpl::getCompletedSubmissionID(uint64_t* outID)
+{
+    if (!outID)
+        return SLANG_E_INVALID_ARG;
+    // This intentionally does not update m_lastFinishedID or retire command buffers,
+    // so that it can be called from any thread.
+    uint64_t completedValue = m_trackingFence->GetCompletedValue();
+    // The fence reports UINT64_MAX once the device is removed.
+    if (completedValue == UINT64_MAX)
+    {
+        SLANG_D3D_RETURN_ON_FAIL_REPORT(m_d3dDevice->GetDeviceRemovedReason(), m_device);
+        return SLANG_FAIL;
+    }
+    *outID = completedValue;
+    return SLANG_OK;
+}
+
+Result CommandQueueImpl::waitForSubmissionImpl(uint64_t id, uint64_t timeout)
+{
+    if (timeout == kTimeoutInfinite)
+    {
+        // Passing a null event blocks until the fence reaches the value.
+        SLANG_D3D_RETURN_ON_FAIL_REPORT(m_trackingFence->SetEventOnCompletion(id, nullptr), m_device);
+    }
+    else
+    {
+        // Use an event per call, so that concurrent waits do not interfere with each other.
+        HANDLE waitHandle = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!waitHandle)
+            return SLANG_FAIL;
+        SLANG_RHI_DEFERRED({ ::CloseHandle(waitHandle); });
+        SLANG_D3D_RETURN_ON_FAIL_REPORT(m_trackingFence->SetEventOnCompletion(id, waitHandle), m_device);
+        // Round up to milliseconds, stay below INFINITE.
+        uint64_t timeoutMs = timeout / 1000000 + (timeout % 1000000 ? 1 : 0);
+        DWORD waitResult = ::WaitForSingleObject(waitHandle, (DWORD)std::min(timeoutMs, uint64_t(INFINITE - 1)));
+        if (waitResult == WAIT_TIMEOUT)
+            return SLANG_E_TIME_OUT;
+        if (waitResult != WAIT_OBJECT_0)
+            return SLANG_FAIL;
+    }
+
+    // The wait also returns when the device is removed.
+    uint64_t completedID = 0;
+    return getCompletedSubmissionID(&completedID);
+}
+
 Result CommandQueueImpl::waitOnHost()
 {
     DeviceImpl* device = getDevice<DeviceImpl>();
-    m_lastSubmittedID++;
-    SLANG_D3D_RETURN_ON_FAIL_REPORT(m_d3dQueue->Signal(m_trackingFence.get(), m_lastSubmittedID), m_device);
+    // Signal a separate fence, so that work not submitted through submit() is waited for as well,
+    // without reporting a submission ID that was never returned by submit().
+    // The queue executes in order, so all earlier signals of the tracking fence are complete as well.
+    const uint64_t waitValue = ++m_lastWaitValue;
+    SLANG_D3D_RETURN_ON_FAIL_REPORT(m_d3dQueue->Signal(m_waitFence.get(), waitValue), m_device);
     ResetEvent(m_globalWaitHandle);
-    SLANG_D3D_RETURN_ON_FAIL_REPORT(
-        m_trackingFence->SetEventOnCompletion(m_lastSubmittedID, m_globalWaitHandle),
-        m_device
-    );
+    SLANG_D3D_RETURN_ON_FAIL_REPORT(m_waitFence->SetEventOnCompletion(waitValue, m_globalWaitHandle), m_device);
     WaitForSingleObject(m_globalWaitHandle, INFINITE);
     device->flushValidationMessages();
     retireCommandBuffers();

@@ -14,11 +14,15 @@ class CommandQueueImpl : public CommandQueue
 public:
     ComPtr<ID3D12Device> m_d3dDevice;
     ComPtr<ID3D12CommandQueue> m_d3dQueue;
+    /// Signaled with the submission ID by submit().
     ComPtr<ID3D12Fence> m_trackingFence;
+    /// Signaled by waitOnHost(), so that waiting also covers work not submitted through submit()
+    /// without using up a submission ID.
+    ComPtr<ID3D12Fence> m_waitFence;
+    uint64_t m_lastWaitValue = 0;
     HANDLE m_globalWaitHandle;
     uint32_t m_queueIndex = 0;
 
-    uint64_t m_lastSubmittedID = 0;
     uint64_t m_lastFinishedID = 0;
 
     std::mutex m_mutex;
@@ -67,7 +71,9 @@ public:
         const CommandEncoderDesc& desc,
         ICommandEncoder** outEncoder
     ) override;
-    virtual SLANG_NO_THROW Result SLANG_MCALL submit(const SubmitDesc& desc) override;
+    virtual SLANG_NO_THROW Result SLANG_MCALL submit(const SubmitDesc& desc, uint64_t* outSubmissionID) override;
+    virtual SLANG_NO_THROW Result SLANG_MCALL getCompletedSubmissionID(uint64_t* outID) override;
+    virtual Result waitForSubmissionImpl(uint64_t id, uint64_t timeout) override;
     virtual SLANG_NO_THROW Result SLANG_MCALL waitOnHost() override;
     virtual SLANG_NO_THROW Result SLANG_MCALL getNativeHandle(NativeHandle* outHandle) override;
     virtual SLANG_NO_THROW Result SLANG_MCALL getTimestampCalibration(TimestampCalibration* outCalibration) override;

@@ -42,8 +42,8 @@
 | `getClusterOperationSizes`         | :x:     | yes  | :x:   | yes   | yes    | :x:     | :x:  |
 | `createAccelerationStructure`      | :x:     | yes  | :x:   | yes   | yes    | yes     | :x:  |
 | `createMicromap`                   | :x:     | yes  | :x:   | yes   | yes    | :x:     | :x:  |
-| `createFence`                      | yes     | yes  | :x:   | yes   | yes    | yes     | yes  |
-| `waitForFences`                    | yes     | yes  | :x:   | yes   | yes    | yes     | yes  |
+| `createFence`                      | :x:     | :x:  | :x:   | yes   | yes    | yes     | :x:  |
+| `waitForFences`                    | :x:     | :x:  | :x:   | yes   | yes    | yes     | :x:  |
 | `createHeap`                       | :x:     | yes  | :x:   | yes   | yes    | :x:     | :x:  |
 | `createResourceHeap`               | :x:     | yes  | :x:   | yes   | yes    | yes     | :x:  |
 | `getBufferMemoryRequirements`      | :x:     | yes  | :x:   | yes   | yes    | yes     | :x:  |
@@ -100,10 +100,12 @@
 
 ## `IFence` interface
 
+Fences are only available on backends with a native primitive for them, reported by `Feature::Fence`. See [Submission tracking](submission-tracking.md#fences).
+
 | API               | CPU | CUDA | D3D11 | D3D12 | Vulkan | Metal | WGPU |
 |-------------------|-----|------|-------|-------|--------|-------|------|
-| `getCurrentValue` | yes | yes  | :x:   | yes   | yes    | yes   | yes  |
-| `setCurrentValue` | yes | yes  | :x:   | yes   | yes    | yes   | yes  |
+| `getCurrentValue` | :x: | :x:  | :x:   | yes   | yes    | yes   | :x:  |
+| `setCurrentValue` | :x: | :x:  | :x:   | yes   | yes    | yes   | :x:  |
 | `getNativeHandle` | :x: | :x:  | :x:   | yes   | yes    | yes   | :x:  |
 | `getSharedHandle` | :x: | :x:  | :x:   | yes   | yes    | :x:   | :x:  |
 
@@ -293,6 +295,8 @@ for WebGPU recording errors and asynchronous validation.
 
 ## `ICommandQueue` interface
 
+For submission IDs (`submit`, `getCompletedSubmissionID`, `waitForSubmission`), their thread safety and their relation to fences, see [Submission tracking](submission-tracking.md).
+
 | API                       | CPU | CUDA | D3D11 | D3D12 | Vulkan | Metal | WGPU |
 |---------------------------|-----|------|-------|-------|--------|-------|------|
 | `getType`                 | yes | yes  | yes   | yes   | yes    | yes   | yes  |
@@ -301,6 +305,8 @@ for WebGPU recording errors and asynchronous validation.
 | `getNativeHandle`         | :x: | yes  | :x:   | yes   | yes    | yes   | yes  |
 | `waitOnHost`              | yes | yes  | yes   | yes   | yes    | yes   | yes  |
 | `getTimestampCalibration` | yes | yes  | yes   | yes   | yes    | :x:   | :x:  |
+| `getCompletedSubmissionID`| yes | yes  | yes   | yes   | yes    | yes   | yes  |
+| `waitForSubmission`       | yes | yes  | yes   | yes   | yes    | yes   | yes  |
 
 ## `ISurface` interface
 

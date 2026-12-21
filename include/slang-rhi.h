@@ -125,6 +125,8 @@ enum class DeviceType
     x(PipelineCache,                            "pipeline-cache"                                ) \
     x(ResourceHeaps,                            "resource-heaps"                                ) \
     x(ResourceAliasing,                         "resource-aliasing"                             ) \
+    x(Fence,                                    "fence"                                         ) \
+    x(SharedFence,                              "shared-fence"                                  ) \
     /* Rasterization features */                                                                  \
     x(Rasterization,                            "rasterization"                                 ) \
     x(Barycentrics,                             "barycentrics"                                  ) \
@@ -2850,6 +2852,7 @@ typedef void(SLANG_MCALL* ExecuteCallbackObjectFunc)(void* userObject);
 struct ExecuteCallbackDesc
 {
     /// Function to call when the callback command is recorded/executed.
+    /// The callback must not call `ICommandQueue::submit()` or `ICommandQueue::waitOnHost()`.
     ExecuteCallbackFunc callback = nullptr;
 
     /// Optional object retained until the command buffer is reset or destroyed.
@@ -3182,9 +3185,13 @@ public:
         return encoder;
     }
 
-    virtual SLANG_NO_THROW Result SLANG_MCALL submit(const SubmitDesc& desc) = 0;
+    /// Submit command buffers for execution.
+    /// On success, the ID of the submission is returned in `outSubmissionID` (if not null).
+    /// Submission IDs are per queue, greater than 0 and strictly increasing.
+    /// Calls must be externally synchronized.
+    virtual SLANG_NO_THROW Result SLANG_MCALL submit(const SubmitDesc& desc, uint64_t* outSubmissionID = nullptr) = 0;
 
-    inline Result submit(ICommandBuffer* commandBuffer)
+    inline Result submit(ICommandBuffer* commandBuffer, uint64_t* outSubmissionID = nullptr)
     {
         // TODO: Remove this check once debug layer is correctly wrapping queue.
         // Right now, internally accessed queues aren't guaranteed to be wrapped
@@ -3195,7 +3202,7 @@ public:
         SubmitDesc desc = {};
         desc.commandBuffers = &commandBuffer;
         desc.commandBufferCount = 1;
-        return submit(desc);
+        return submit(desc, outSubmissionID);
     }
 
     virtual SLANG_NO_THROW Result SLANG_MCALL waitOnHost() = 0;
@@ -3203,6 +3210,16 @@ public:
     virtual SLANG_NO_THROW Result SLANG_MCALL getNativeHandle(NativeHandle* outHandle) = 0;
 
     virtual SLANG_NO_THROW Result SLANG_MCALL getTimestampCalibration(TimestampCalibration* outCalibration) = 0;
+
+    /// Get the highest submission ID for which the submission and all earlier submissions to this queue
+    /// have completed. Returns 0 if no submission has completed yet.
+    /// Thread-safe, except on D3D11 and WebGPU. See docs/submission-tracking.md for details.
+    virtual SLANG_NO_THROW Result SLANG_MCALL getCompletedSubmissionID(uint64_t* outID) = 0;
+
+    /// Wait until the submission with the given ID and all earlier submissions to this queue have completed.
+    /// `timeout` is in nanoseconds. Returns SLANG_E_TIME_OUT if it expires.
+    /// Thread-safe, except on D3D11 and WebGPU.
+    virtual SLANG_NO_THROW Result SLANG_MCALL waitForSubmission(uint64_t id, uint64_t timeout = kTimeoutInfinite) = 0;
 };
 
 struct SurfaceInfo

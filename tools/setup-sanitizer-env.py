@@ -74,9 +74,11 @@ def main() -> int:
     test_working_dir = workspace / args.build_dir / args.config
 
     if args.sanitizer == "tsan":
+        tsan_suppressions = os.path.relpath(workspace / "tools" / "tsan-suppressions.txt", test_working_dir)
         tsan_options = [
             "halt_on_error=1",
             "second_deadlock_stack=1",
+            f"suppressions={sanitizer_path(pathlib.Path(tsan_suppressions))}",
         ]
         if args.os == "linux":
             # Vendor GPU runtimes are not TSAN-instrumented, so their internal

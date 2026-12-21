@@ -5,7 +5,47 @@
 #include "format-conversion.h"
 #include "pipeline-resolver.h"
 
+#include "core/platform.h"
+
 namespace rhi {
+
+// ----------------------------------------------------------------------------
+// CommandQueue
+// ----------------------------------------------------------------------------
+
+Result CommandQueue::waitForSubmission(uint64_t id, uint64_t timeout)
+{
+    // An ID of 0 is always complete, also if the device is lost.
+    if (id == 0)
+        return SLANG_OK;
+
+    // Check for completion before validating the ID: on some backends completion can be observed (by
+    // getCompletedSubmissionID() on another thread) before submit() has published m_lastSubmittedID.
+    uint64_t completedID = 0;
+    SLANG_RETURN_ON_FAIL(getCompletedSubmissionID(&completedID));
+    if (completedID >= id)
+        return SLANG_OK;
+    if (id > m_lastSubmittedID)
+        return SLANG_E_INVALID_ARG;
+    if (timeout == 0)
+        return SLANG_E_TIME_OUT;
+
+    return waitForSubmissionImpl(id, timeout);
+}
+
+Result CommandQueue::waitForSubmissionImpl(uint64_t id, uint64_t timeout)
+{
+    return pollUntil(
+        timeout,
+        [&](bool& done)
+        {
+            uint64_t completedID = 0;
+            SLANG_RETURN_ON_FAIL(getCompletedSubmissionID(&completedID));
+            done = completedID >= id;
+            return SLANG_OK;
+        }
+    );
+}
 
 // ----------------------------------------------------------------------------
 // RenderPassEncoder

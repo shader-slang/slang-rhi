@@ -688,6 +688,36 @@ Result DeviceImpl::initVulkanDevice(
     m_api.m_rayTracingPipelineProperties = deviceProperties.rayTracingPipelineProperties;
     m_supportsImageView2DOn3DImage = !enabled.hasExtension(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME) ||
                                      enabled.portabilitySubsetFeatures.imageView2DOn3DImage;
+    // Shared fences are exportable timeline semaphores. The platform extension being enabled is not enough:
+    // some drivers (e.g. software implementations) do not support exporting timeline semaphores.
+    {
+#if SLANG_WINDOWS_FAMILY
+        const char* extensionName = VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME;
+        VkExternalSemaphoreHandleTypeFlagBits handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+#else
+        const char* extensionName = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
+        VkExternalSemaphoreHandleTypeFlagBits handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
+#endif
+        m_supportsSharedFence = false;
+        if (enabled.hasExtension(extensionName) && m_api.vkGetPhysicalDeviceExternalSemaphoreProperties)
+        {
+            VkSemaphoreTypeCreateInfo typeInfo = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+            typeInfo.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+            VkPhysicalDeviceExternalSemaphoreInfo semaphoreInfo = {
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO
+            };
+            semaphoreInfo.pNext = &typeInfo;
+            semaphoreInfo.handleType = handleType;
+            VkExternalSemaphoreProperties semaphoreProperties = {VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES};
+            m_api.vkGetPhysicalDeviceExternalSemaphoreProperties(
+                m_api.m_physicalDevice,
+                &semaphoreInfo,
+                &semaphoreProperties
+            );
+            m_supportsSharedFence =
+                (semaphoreProperties.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT) != 0;
+        }
+    }
     reportDeviceFeatures(enabled, deviceProperties, availableFeatures, availableCapabilities);
 
     // Query the properties of the enabled acceleration structure extensions.
@@ -985,6 +1015,9 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
                             (basicProps.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU);
     addFeature(isSoftwareDevice ? Feature::SoftwareDevice : Feature::HardwareDevice);
     addFeature(Feature::ParameterBlock);
+    addFeature(Feature::Fence);
+    if (m_supportsSharedFence)
+        addFeature(Feature::SharedFence);
     addFeature(Feature::Rasterization);
     addFeature(Feature::CombinedTextureSampler);
     addFeature(Feature::TimestampQuery);

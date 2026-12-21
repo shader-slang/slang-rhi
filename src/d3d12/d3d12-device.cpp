@@ -844,6 +844,8 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     bool isSoftwareDevice = adapter->m_info.adapterType == AdapterType::Software;
     addFeature(isSoftwareDevice ? Feature::SoftwareDevice : Feature::HardwareDevice);
     addFeature(Feature::ParameterBlock);
+    addFeature(Feature::Fence);
+    addFeature(Feature::SharedFence);
     addFeature(Feature::Surface);
     addFeature(Feature::PipelineCache);
     addFeature(Feature::Rasterization);

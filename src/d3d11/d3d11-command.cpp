@@ -12,6 +12,7 @@
 #include "../strings.h"
 #include "../format-conversion.h"
 
+#include "core/deferred.h"
 #include "core/platform.h"
 
 
@@ -963,20 +964,73 @@ Result CommandQueueImpl::createCommandEncoder(const CommandEncoderDesc& desc, IC
     return SLANG_OK;
 }
 
-Result CommandQueueImpl::submit(const SubmitDesc& desc)
+Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionID)
 {
-    ++m_lastSubmittedID;
+    SLANG_RETURN_ON_FAIL(rejectFences(desc));
+
+    // The ID is made visible only after the commands are issued to the immediate context, so that a marker
+    // issued by an execute callback (which runs in here) never covers a submission that is still being issued.
+    const uint64_t submissionID = m_lastSubmittedID + 1;
+    SLANG_RHI_DEFERRED({ m_lastSubmittedID = submissionID; });
     for (uint32_t i = 0; i < desc.commandBufferCount; i++)
     {
-        CommandExecutor executor(getDevice<DeviceImpl>(), m_lastSubmittedID);
+        CommandExecutor executor(getDevice<DeviceImpl>(), submissionID);
         SLANG_RETURN_ON_FAIL(executor.execute(checked_cast<CommandBufferImpl*>(desc.commandBuffers[i])));
     }
+    if (outSubmissionID)
+        *outSubmissionID = submissionID;
+    return SLANG_OK;
+}
+
+Result CommandQueueImpl::updateLastFinishedID()
+{
+    DeviceImpl* device = getDevice<DeviceImpl>();
+
+    // Issue a marker if none is pending and there is unfinished work.
+    if (m_markerID == 0 && m_lastFinishedID < m_lastSubmittedID)
+    {
+        if (!m_markerQuery)
+        {
+            D3D11_QUERY_DESC queryDesc = {};
+            queryDesc.Query = D3D11_QUERY_EVENT;
+            SLANG_D3D_RETURN_ON_FAIL_REPORT(
+                device->m_device->CreateQuery(&queryDesc, m_markerQuery.writeRef()),
+                device
+            );
+        }
+        device->m_immediateContext->End(m_markerQuery);
+        m_markerID = m_lastSubmittedID;
+    }
+
+    // Poll the pending marker.
+    // Let GetData flush the runtime; D3D11_ASYNC_GETDATA_DONOTFLUSH can leave event queries pending.
+    if (m_markerID != 0)
+    {
+        HRESULT hr = device->m_immediateContext->GetData(m_markerQuery, nullptr, 0, 0);
+        if (hr == S_FALSE)
+            return SLANG_OK;
+        SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, device);
+        advanceFinishedSubmissionID(m_lastFinishedID, m_markerID);
+        m_markerID = 0;
+    }
+
+    return SLANG_OK;
+}
+
+Result CommandQueueImpl::getCompletedSubmissionID(uint64_t* outID)
+{
+    if (!outID)
+        return SLANG_E_INVALID_ARG;
+    SLANG_RETURN_ON_FAIL(updateLastFinishedID());
+    *outID = m_lastFinishedID;
     return SLANG_OK;
 }
 
 Result CommandQueueImpl::waitOnHost()
 {
     DeviceImpl* device = getDevice<DeviceImpl>();
+    // Everything submitted so far is complete once the wait query below is.
+    const uint64_t lastSubmittedID = m_lastSubmittedID;
 
     if (!m_waitQuery)
     {
@@ -996,6 +1050,8 @@ Result CommandQueueImpl::waitOnHost()
         sleepMilliseconds(1);
     }
     SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, device);
+
+    advanceFinishedSubmissionID(m_lastFinishedID, lastSubmittedID);
 
     return SLANG_OK;
 }

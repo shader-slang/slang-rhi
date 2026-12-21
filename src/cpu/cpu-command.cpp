@@ -5,6 +5,7 @@
 #include "../command-list.h"
 #include "../strings.h"
 
+#include "core/deferred.h"
 #include "core/platform.h"
 #include "core/task-pool.h"
 
@@ -446,35 +447,31 @@ Result CommandQueueImpl::createCommandEncoder(const CommandEncoderDesc& desc, IC
     return SLANG_OK;
 }
 
-Result CommandQueueImpl::submit(const SubmitDesc& desc)
+Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionID)
 {
-    // Wait for fences.
-    for (uint32_t i = 0; i < desc.waitFenceCount; ++i)
-    {
-        // TODO: wait for fence
-        uint64_t fenceValue;
-        SLANG_RETURN_ON_FAIL(desc.waitFences[i]->getCurrentValue(&fenceValue));
-        if (fenceValue < desc.waitFenceValues[i])
-        {
-            return SLANG_FAIL;
-        }
-    }
+    SLANG_RETURN_ON_FAIL(rejectFences(desc));
 
-    ++m_lastSubmittedID;
+    // Commands are executed synchronously, so a submission is complete once submit() returns.
+    uint64_t submissionID = ++m_lastSubmittedID;
+    SLANG_RHI_DEFERRED({ m_lastFinishedID = submissionID; });
 
     // Execute command buffers.
     for (uint32_t i = 0; i < desc.commandBufferCount; i++)
     {
-        CommandExecutor executor(getDevice<DeviceImpl>(), m_lastSubmittedID);
+        CommandExecutor executor(getDevice<DeviceImpl>(), submissionID);
         SLANG_RETURN_ON_FAIL(executor.execute(checked_cast<CommandBufferImpl*>(desc.commandBuffers[i])));
     }
 
-    // Signal fences.
-    for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
-    {
-        SLANG_RETURN_ON_FAIL(desc.signalFences[i]->setCurrentValue(desc.signalFenceValues[i]));
-    }
+    if (outSubmissionID)
+        *outSubmissionID = submissionID;
+    return SLANG_OK;
+}
 
+Result CommandQueueImpl::getCompletedSubmissionID(uint64_t* outID)
+{
+    if (!outID)
+        return SLANG_E_INVALID_ARG;
+    *outID = m_lastFinishedID;
     return SLANG_OK;
 }
 

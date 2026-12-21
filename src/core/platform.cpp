@@ -215,4 +215,36 @@ void sleepMilliseconds(uint32_t milliseconds)
     std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
 }
 
+void sleepNanoseconds(uint64_t nanoseconds)
+{
+    if (nanoseconds == 0)
+    {
+        std::this_thread::yield();
+        return;
+    }
+
+#if SLANG_WINDOWS_FAMILY
+    // Sleep() is bound to the resolution of the system timer, which is 15.6 ms by default.
+    // High resolution waitable timers are not. They need Windows 10 version 1803; without them,
+    // creating the timer fails and the regular sleep below is used.
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+    if (HANDLE timer =
+            ::CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS))
+    {
+        // Relative due time (negative) in units of 100 ns.
+        LARGE_INTEGER dueTime;
+        dueTime.QuadPart = -int64_t(nanoseconds / 100 + 1);
+        bool waited = ::SetWaitableTimer(timer, &dueTime, 0, nullptr, nullptr, FALSE) &&
+                      ::WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0;
+        ::CloseHandle(timer);
+        if (waited)
+            return;
+    }
+#endif
+
+    std::this_thread::sleep_for(std::chrono::nanoseconds(nanoseconds));
+}
+
 } // namespace rhi

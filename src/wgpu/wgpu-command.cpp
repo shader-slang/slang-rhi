@@ -11,8 +11,10 @@
 #include "../format-conversion.h"
 
 #include "core/deferred.h"
+#include "core/platform.h"
 
 #include <algorithm>
+#include <memory>
 #include <cstring>
 
 namespace rhi::wgpu {
@@ -1221,21 +1223,11 @@ Result CommandQueueImpl::createCommandEncoder(const CommandEncoderDesc& desc, IC
     return SLANG_OK;
 }
 
-Result CommandQueueImpl::submit(const SubmitDesc& desc)
+Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionID)
 {
     DeviceImpl* device = getDevice<DeviceImpl>();
 
-    // Wait for fences.
-    for (uint32_t i = 0; i < desc.waitFenceCount; ++i)
-    {
-        // TODO: wait for fence
-        uint64_t fenceValue;
-        SLANG_RETURN_ON_FAIL(desc.waitFences[i]->getCurrentValue(&fenceValue));
-        if (fenceValue < desc.waitFenceValues[i])
-        {
-            return SLANG_FAIL;
-        }
-    }
+    SLANG_RETURN_ON_FAIL(rejectFences(desc));
 
     // Submit command buffers.
     short_vector<WGPUCommandBuffer, 16> commandBuffers;
@@ -1244,19 +1236,89 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
         commandBuffers.push_back(checked_cast<CommandBufferImpl*>(desc.commandBuffers[i])->m_commandBuffer);
     }
     device->m_ctx.api.wgpuQueueSubmit(m_queue, commandBuffers.size(), commandBuffers.data());
+    const uint64_t submissionID = ++m_lastSubmittedID;
+    if (outSubmissionID)
+        *outSubmissionID = submissionID;
 
-    // Signal fences.
-    for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
+    return SLANG_OK;
+}
+
+Result CommandQueueImpl::updateLastFinishedID(uint64_t timeoutNS)
+{
+    DeviceImpl* device = getDevice<DeviceImpl>();
+
+    // Request a marker if none is pending and there is unfinished work.
+    if (m_markerID == 0 && m_lastFinishedID < m_lastSubmittedID)
     {
-        SLANG_RETURN_ON_FAIL(desc.signalFences[i]->setCurrentValue(desc.signalFenceValues[i]));
+        m_markerStatus = std::make_shared<WGPUQueueWorkDoneStatus>(WGPUQueueWorkDoneStatus(0));
+        // The callback owns a reference to the status, as it can be called after the queue is destroyed.
+        // It is called exactly once, at the latest when the instance is released.
+        WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
+        callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
+        callbackInfo.callback = [](WGPUQueueWorkDoneStatus status_, WGPUStringView, void* userdata1, void*)
+        {
+            auto status = static_cast<std::shared_ptr<WGPUQueueWorkDoneStatus>*>(userdata1);
+            **status = status_;
+            delete status;
+        };
+        callbackInfo.userdata1 = new std::shared_ptr<WGPUQueueWorkDoneStatus>(m_markerStatus);
+        m_markerFuture = device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo);
+        m_markerID = m_lastSubmittedID;
+    }
+
+    // Wait for the pending marker.
+    if (m_markerID != 0)
+    {
+        WGPUWaitStatus waitStatus = wgpu::wait(device->m_ctx, m_markerFuture, timeoutNS);
+        if (waitStatus == WGPUWaitStatus_TimedOut)
+            return SLANG_OK;
+        const uint64_t markerID = m_markerID;
+        m_markerID = 0;
+        // The future completing does not mean that the work was done: the status reports failures.
+        if (waitStatus != WGPUWaitStatus_Success || *m_markerStatus != WGPUQueueWorkDoneStatus_Success)
+            return SLANG_FAIL;
+        advanceFinishedSubmissionID(m_lastFinishedID, markerID);
     }
 
     return SLANG_OK;
 }
 
+Result CommandQueueImpl::getCompletedSubmissionID(uint64_t* outID)
+{
+    if (!outID)
+        return SLANG_E_INVALID_ARG;
+    SLANG_RETURN_ON_FAIL(updateLastFinishedID());
+    *outID = m_lastFinishedID;
+    return SLANG_OK;
+}
+
+Result CommandQueueImpl::waitForSubmissionImpl(uint64_t id, uint64_t timeout)
+{
+    // Block on the marker instead of polling it. The pending marker can have been requested before
+    // the submission was made, so repeat until a marker covering the submission has completed.
+    uint64_t startTime = getMonotonicTimeNs();
+    while (true)
+    {
+        uint64_t remaining = kTimeoutInfinite;
+        if (timeout != kTimeoutInfinite)
+        {
+            uint64_t elapsed = getMonotonicTimeNs() - startTime;
+            remaining = elapsed < timeout ? timeout - elapsed : 0;
+        }
+        SLANG_RETURN_ON_FAIL(updateLastFinishedID(remaining));
+        if (m_lastFinishedID >= id)
+            return SLANG_OK;
+        if (remaining == 0)
+            return SLANG_E_TIME_OUT;
+    }
+}
+
 Result CommandQueueImpl::waitOnHost()
 {
     DeviceImpl* device = getDevice<DeviceImpl>();
+
+    // Everything submitted so far is complete once the wait below returns.
+    const uint64_t lastSubmittedID = m_lastSubmittedID;
 
     // Wait for the command buffer to finish executing
     {
@@ -1275,6 +1337,8 @@ Result CommandQueueImpl::waitOnHost()
             return SLANG_FAIL;
         }
     }
+
+    advanceFinishedSubmissionID(m_lastFinishedID, lastSubmittedID);
     return SLANG_OK;
 }
 

@@ -5,6 +5,10 @@
 
 #include "core/ring-queue.h"
 
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+
 namespace rhi::metal {
 
 /// Metal backend synchronization model
@@ -70,14 +74,13 @@ namespace rhi::metal {
 ///     The first encoder in the first-ever command buffer waits on a
 ///     never-updated fence, which completes immediately.
 ///
-///   m_trackingEvent (MTL::SharedEvent) -- CPU-side tracking
-///     Analogous to a VkFence/ID3D12Fence signaled at the end of each
-///     submit. A monotonic counter signaled on the last command buffer of
-///     each submit() call. Used solely for:
+///   m_tracking (completion handlers) -- CPU-side tracking
+///     The last command buffer of each submit() call has a completion
+///     handler that records the submission ID as completed. Used solely for:
 ///       - Deferred deletion: resources are tagged with the submission ID
-///         and freed once signaledValue() passes that ID.
-///       - waitOnHost(): blocks CPU until all submitted work completes.
-///     This event does NOT participate in GPU-side memory visibility.
+///         and freed once that ID has completed.
+///       - Submission IDs and waitOnHost().
+///     This does NOT participate in GPU-side memory visibility.
 ///
 /// Device-level operations (readBuffer, createBuffer with init data,
 /// createTexture with init data) create ad-hoc blit encoders that participate
@@ -95,12 +98,22 @@ public:
     /// for untracked resources. See synchronization model above.
     NS::SharedPtr<MTL::Fence> m_queueFence;
 
-    /// Tracking event for deferred deletion and CPU-side waiting.
-    /// Signaled on the last CB of each submit() with m_lastSubmittedID.
-    NS::SharedPtr<MTL::SharedEvent> m_trackingEvent;
-    NS::SharedPtr<MTL::SharedEventListener> m_trackingEventListener;
-    uint64_t m_lastSubmittedID;
-    uint64_t m_lastFinishedID;
+    /// Submission tracking for deferred deletion and CPU-side waiting.
+    /// The queue executes command buffers in order, so a submission and all earlier ones have completed
+    /// (successfully or with an error) once the completion handler of its last command buffer has run.
+    /// The handlers can run after the queue is destroyed, so they share ownership of this state.
+    struct Tracking
+    {
+        std::mutex mutex;
+        std::condition_variable condition;
+        uint64_t completedID = 0;
+    };
+    std::shared_ptr<Tracking> m_tracking = std::make_shared<Tracking>();
+    /// Value of Tracking::completedID when it was last read by updateLastFinishedID().
+    uint64_t m_lastFinishedID = 0;
+
+    /// Add a completion handler that records the submission as completed.
+    void addTrackingHandler(MTL::CommandBuffer* commandBuffer, uint64_t submissionID);
     std::list<InternalRefPtr<CommandBufferImpl>> m_commandBuffersInFlight;
 
     // Deferred delete queue for GPU resources.
@@ -138,7 +151,9 @@ public:
         const CommandEncoderDesc& desc,
         ICommandEncoder** outEncoder
     ) override;
-    virtual SLANG_NO_THROW Result SLANG_MCALL submit(const SubmitDesc& desc) override;
+    virtual SLANG_NO_THROW Result SLANG_MCALL submit(const SubmitDesc& desc, uint64_t* outSubmissionID) override;
+    virtual SLANG_NO_THROW Result SLANG_MCALL getCompletedSubmissionID(uint64_t* outID) override;
+    virtual Result waitForSubmissionImpl(uint64_t id, uint64_t timeout) override;
     virtual SLANG_NO_THROW Result SLANG_MCALL waitOnHost() override;
     virtual SLANG_NO_THROW Result SLANG_MCALL getNativeHandle(NativeHandle* outHandle) override;
 };

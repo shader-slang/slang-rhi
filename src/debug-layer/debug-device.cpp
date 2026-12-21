@@ -1492,6 +1492,20 @@ Result DebugDevice::createFence(const FenceDesc& desc, IFence** outFence)
         return SLANG_E_INVALID_ARG;
     }
 
+    if (!ctx->supportsFence)
+    {
+        RHI_VALIDATION_ERROR(
+            "Fences are not supported by this device (Feature::Fence). "
+            "Use submission IDs to track completion of submitted work."
+        );
+        return SLANG_E_NOT_AVAILABLE;
+    }
+    if (desc.isShared && !baseObject->hasFeature(Feature::SharedFence))
+    {
+        RHI_VALIDATION_ERROR("Shared fences are not supported by this device (Feature::SharedFence).");
+        return SLANG_E_NOT_AVAILABLE;
+    }
+
     FenceDesc patchedDesc = desc;
     std::string label;
     if (!patchedDesc.label)

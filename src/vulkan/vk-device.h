@@ -276,6 +276,8 @@ public:
 
     VkDevice m_device = VK_NULL_HANDLE;
     bool m_supportsImageView2DOn3DImage = true;
+    /// True if fences with shared handles can be created (platform external semaphore extension enabled).
+    bool m_supportsSharedFence = false;
     /// VkPhysicalDeviceMaintenance4Properties::maxBufferSize (core in Vulkan 1.3).
     VkDeviceSize m_maxBufferSize = 0;
     CalibratedTimestampSupport m_calibratedTimestampSupport;
