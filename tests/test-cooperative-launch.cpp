@@ -133,7 +133,7 @@ ComPtr<IDevice> createDeviceWithCallback(GpuTestContext* ctx, ErrorCapture& call
 
 // The grid-sync kernels include <cooperative_groups.h>, which Slang's NVRTC compiles cannot use with a CUDA 13+
 // toolkit yet: NVRTC does not search the toolkit's CCCL directory
-// (https://github.com/shader-slang/slang/issues/CCCL_ISSUE), and the CUDA prelude's intptr_t/uintptr_t clash with
+// (https://github.com/shader-slang/slang/issues/15369), and the CUDA prelude's intptr_t/uintptr_t clash with
 // CCCL's on Linux (https://github.com/shader-slang/slang/pull/15358). Returns true when the grid-sync tests must skip.
 bool gridSyncUnsupportedByToolkit()
 {
@@ -157,7 +157,7 @@ bool gridSyncUnsupportedByToolkit()
         if (!(device)->hasFeature(Feature::CooperativeLaunch))                                                         \
             SKIP("cooperative launch not supported");                                                                  \
         if (gridSyncUnsupportedByToolkit())                                                                            \
-            SKIP("grid sync needs Slang fixes on CUDA 13+ toolkits (slang#CCCL_ISSUE, slang#15358)");                 \
+            SKIP("grid sync needs Slang fixes on CUDA 13+ toolkits (slang#15369, slang#15358)");                 \
     }                                                                                                                  \
     while (false)
 
