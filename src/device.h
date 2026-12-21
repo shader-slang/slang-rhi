@@ -236,6 +236,11 @@ public:
         IRayTracingPipeline** outPipeline
     ) override;
 
+    virtual SLANG_NO_THROW Result SLANG_MCALL preparePipelines(
+        uint32_t pipelineCount,
+        IPipeline* const* pipelines
+    ) override;
+
     virtual SLANG_NO_THROW Result SLANG_MCALL getCompilationReportList(ISlangBlob** outReportListBlob) override;
 
     virtual SLANG_NO_THROW Result SLANG_MCALL createShaderObject(
@@ -474,21 +479,7 @@ public:
         ShaderProgram** outSpecializedProgram
     );
 
-    Result getConcretePipeline(
-        Pipeline* pipeline,
-        ExtendedShaderObjectTypeList* specializationArgs,
-        Pipeline*& outPipeline
-    );
-
     Result createConcretePipeline(Pipeline* pipeline, ShaderProgram* program, RefPtr<Pipeline>& outPipeline);
-
-    /// Backends opt individual pipelines into creation on the global task pool.
-    /// Pipelines that perform nested work on that pool must return false.
-    virtual bool canCreatePipelineOnTaskPool(const Pipeline* pipeline) const
-    {
-        SLANG_UNUSED(pipeline);
-        return false;
-    }
 
     virtual Result createShaderObjectLayout(
         slang::ISession* session,
@@ -590,6 +581,14 @@ public:
 
     /// Serializes resolution/publication across command encoders. Work within one resolver may still run concurrently.
     std::mutex m_pipelineResolutionMutex;
+
+    /// Set by backends that can create backend pipeline objects concurrently on the global task pool.
+    /// Pipeline creation may submit nested work to the same pool (e.g. OptiX module compilation or
+    /// Vulkan deferred host operations), provided it does so through runWorkSharing() or parallelFor().
+    /// It must never wait on the task pool (e.g. waitAndReleaseTaskGroup()): the wait can run unrelated
+    /// tasks that block on locks held by the resolving thread, such as the pipeline resolution mutex,
+    /// and deadlock the device.
+    bool m_supportsParallelPipelineCreation = false;
 
     LiveDeviceTracker m_liveDeviceTracker;
 };

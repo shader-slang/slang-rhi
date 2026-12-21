@@ -4,7 +4,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <deque>
+#include <mutex>
 #include <thread>
+#include <vector>
 
 using namespace rhi;
 
@@ -602,4 +605,293 @@ TEST_CASE("task-pool-work-stealing")
 TEST_CASE("task-pool-nested-group-wait-saturated-workers")
 {
     testNestedGroupWaitWithSaturatedWorkers();
+}
+
+// ----------------------------------------------------------------------------
+// Work sharing
+// ----------------------------------------------------------------------------
+
+/// A task pool whose waits execute any queued task, on any thread, like nanothread and other
+/// work-stealing pools. slang-rhi must not rely on its group waits being restricted to the group.
+class StealingTaskPool : public ITaskPool
+{
+public:
+    explicit StealingTaskPool(uint32_t workerCount)
+    {
+        for (uint32_t i = 0; i < workerCount; ++i)
+            m_workers.emplace_back(
+                [this]
+                {
+                    while (true)
+                    {
+                        if (runOne())
+                            continue;
+                        if (m_stop.load(std::memory_order_acquire))
+                            break;
+                        std::this_thread::yield();
+                    }
+                }
+            );
+    }
+
+    ~StealingTaskPool()
+    {
+        // Workers drain the queue before they exit.
+        m_stop.store(true, std::memory_order_release);
+        for (auto& worker : m_workers)
+            worker.join();
+    }
+
+    // The pool is owned by the test and not reference counted.
+    SLANG_NO_THROW SlangResult SLANG_MCALL queryInterface(const SlangUUID& uuid, void** outObject) override
+    {
+        if (uuid == ISlangUnknown::getTypeGuid() || uuid == ITaskPool::getTypeGuid())
+        {
+            *outObject = static_cast<ITaskPool*>(this);
+            return SLANG_OK;
+        }
+        *outObject = nullptr;
+        return SLANG_E_NO_INTERFACE;
+    }
+    SLANG_NO_THROW uint32_t SLANG_MCALL addRef() override { return 2; }
+    SLANG_NO_THROW uint32_t SLANG_MCALL release() override { return 2; }
+
+    SLANG_NO_THROW TaskHandle SLANG_MCALL submitTask(
+        void (*func)(void*),
+        void* payload,
+        void (*payloadDeleter)(void*),
+        TaskGroupHandle group
+    ) override
+    {
+        // One reference for the queue and one for the returned handle.
+        Task* task = new Task{func, payload, payloadDeleter};
+        task->refs.store(2);
+        if (group)
+        {
+            task->refs.fetch_add(1);
+            Group* g = static_cast<Group*>(group);
+            std::lock_guard<std::mutex> lock(g->mutex);
+            g->tasks.push_back(task);
+        }
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_queue.push_back(task);
+        return task;
+    }
+
+    SLANG_NO_THROW void SLANG_MCALL releaseTask(TaskHandle task) override { unref(static_cast<Task*>(task)); }
+
+    SLANG_NO_THROW void SLANG_MCALL waitAndReleaseTask(TaskHandle task) override
+    {
+        Task* t = static_cast<Task*>(task);
+        // Execute any queued task while waiting.
+        while (!t->done.load(std::memory_order_acquire))
+        {
+            if (!runOne())
+                std::this_thread::yield();
+        }
+        unref(t);
+    }
+
+    SLANG_NO_THROW TaskGroupHandle SLANG_MCALL createTaskGroup() override { return new Group(); }
+
+    SLANG_NO_THROW void SLANG_MCALL waitAndReleaseTaskGroup(TaskGroupHandle group) override
+    {
+        Group* g = static_cast<Group*>(group);
+        std::vector<Task*> tasks;
+        while (true)
+        {
+            {
+                std::lock_guard<std::mutex> lock(g->mutex);
+                if (g->tasks.empty())
+                    break;
+                tasks.swap(g->tasks);
+            }
+            for (Task* task : tasks)
+                waitAndReleaseTask(task);
+            tasks.clear();
+        }
+        delete g;
+    }
+
+    SLANG_NO_THROW uint32_t SLANG_MCALL getWorkerCount() override { return uint32_t(m_workers.size()); }
+
+private:
+    struct Task
+    {
+        void (*func)(void*);
+        void* payload;
+        void (*payloadDeleter)(void*);
+        std::atomic<bool> done{false};
+        std::atomic<int> refs{0};
+    };
+
+    struct Group
+    {
+        std::mutex mutex;
+        std::vector<Task*> tasks;
+    };
+
+    static void unref(Task* task)
+    {
+        if (task->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
+            delete task;
+    }
+
+    bool runOne()
+    {
+        Task* task = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_queue.empty())
+                return false;
+            task = m_queue.front();
+            m_queue.pop_front();
+        }
+        task->func(task->payload);
+        if (task->payloadDeleter)
+            task->payloadDeleter(task->payload);
+        task->done.store(true, std::memory_order_release);
+        unref(task);
+        return true;
+    }
+
+    std::mutex m_mutex;
+    std::deque<Task*> m_queue;
+    std::atomic<bool> m_stop{false};
+    std::vector<std::thread> m_workers;
+};
+
+/// Submit a task that occupies one worker until `release` is set. Returns once the task started.
+ITaskPool::TaskHandle submitBlocker(ITaskPool* pool, std::atomic<bool>& started, std::atomic<bool>& release)
+{
+    struct State
+    {
+        std::atomic<bool>* started;
+        std::atomic<bool>* release;
+    };
+    ITaskPool::TaskHandle handle = pool->submitTask(
+        [](void* data)
+        {
+            auto* state = static_cast<State*>(data);
+            state->started->store(true, std::memory_order_release);
+            while (!state->release->load(std::memory_order_acquire))
+                std::this_thread::yield();
+        },
+        new State{&started, &release},
+        [](void* data)
+        {
+            delete static_cast<State*>(data);
+        },
+        nullptr
+    );
+    while (!started.load(std::memory_order_acquire))
+        std::this_thread::yield();
+    return handle;
+}
+
+TEST_CASE("task-pool-work-sharing")
+{
+    auto setFlag = [](void* data)
+    {
+        static_cast<std::atomic<bool>*>(data)->store(true, std::memory_order_release);
+    };
+
+    SUBCASE("parallel-for-does-not-run-unrelated-tasks")
+    {
+        // The caller of parallelFor may hold locks, so it must not execute unrelated tasks, which a
+        // work-stealing pool's own waits would do. With the only worker blocked, the caller runs every
+        // item itself and returns without waiting for the queued helper tasks.
+        StealingTaskPool pool(1);
+        std::atomic<bool> blockerStarted{false};
+        std::atomic<bool> releaseBlocker{false};
+        ITaskPool::TaskHandle blocker = submitBlocker(&pool, blockerStarted, releaseBlocker);
+
+        std::atomic<bool> unrelatedExecuted{false};
+        ITaskPool::TaskHandle unrelated = pool.submitTask(setFlag, &unrelatedExecuted, nullptr, nullptr);
+
+        std::thread::id caller = std::this_thread::get_id();
+        std::atomic<int> sum{0};
+        std::atomic<int> itemsOnOtherThreads{0};
+        parallelFor(
+            &pool,
+            8,
+            [&](size_t i)
+            {
+                sum.fetch_add(int(i));
+                if (std::this_thread::get_id() != caller)
+                    itemsOnOtherThreads.fetch_add(1);
+            }
+        );
+        CHECK_EQ(sum.load(), 28);
+        CHECK_EQ(itemsOnOtherThreads.load(), 0);
+        CHECK_FALSE(unrelatedExecuted.load(std::memory_order_acquire));
+
+        releaseBlocker.store(true, std::memory_order_release);
+        pool.waitAndReleaseTask(blocker);
+        pool.waitAndReleaseTask(unrelated);
+        CHECK(unrelatedExecuted.load(std::memory_order_acquire));
+    }
+
+    SUBCASE("late-helpers-skip-work")
+    {
+        // Helpers that start after the caller's work returned do not call the helper work, which may
+        // reference the caller's stack.
+        std::atomic<int> helperCalls{0};
+        bool callerCalled = false;
+        {
+            StealingTaskPool pool(1);
+            std::atomic<bool> blockerStarted{false};
+            std::atomic<bool> releaseBlocker{false};
+            ITaskPool::TaskHandle blocker = submitBlocker(&pool, blockerStarted, releaseBlocker);
+
+            runWorkSharing(
+                &pool,
+                2,
+                [&]()
+                {
+                    callerCalled = true;
+                },
+                [&helperCalls]()
+                {
+                    helperCalls.fetch_add(1);
+                }
+            );
+
+            releaseBlocker.store(true, std::memory_order_release);
+            pool.waitAndReleaseTask(blocker);
+            // The pool's destructor runs the queued helper tasks.
+        }
+        CHECK(callerCalled);
+        CHECK_EQ(helperCalls.load(), 0);
+    }
+
+    SUBCASE("parallel-for-stress")
+    {
+        // Nested parallelFor calls with running helpers, on both the built-in and a stealing pool.
+        ComPtr<ITaskPool> threadedPool(new ThreadedTaskPool(4));
+        StealingTaskPool stealingPool(4);
+        for (ITaskPool* pool : {static_cast<ITaskPool*>(threadedPool.get()), static_cast<ITaskPool*>(&stealingPool)})
+        {
+            for (int iteration = 0; iteration < 200; ++iteration)
+            {
+                std::atomic<int> count{0};
+                parallelFor(
+                    pool,
+                    16,
+                    [&](size_t)
+                    {
+                        parallelFor(
+                            pool,
+                            16,
+                            [&](size_t)
+                            {
+                                count.fetch_add(1, std::memory_order_relaxed);
+                            }
+                        );
+                    }
+                );
+                CHECK_EQ(count.load(), 256);
+            }
+        }
+    }
 }

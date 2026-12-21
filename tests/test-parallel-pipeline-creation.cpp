@@ -1,14 +1,61 @@
 #include "testing.h"
 #include "shader-cache.h"
+#include "device.h"
+#include "pipeline.h"
+#include "debug-layer/debug-device.h"
 
 using namespace rhi;
 using namespace rhi::testing;
 
 namespace {
 
+enum class PrepareMode
+{
+    /// Pipelines are resolved when the command encoder is finished.
+    None,
+    /// A subset of the pipelines is prepared before recording.
+    Explicit,
+    /// Every pipeline is prepared before recording.
+    All,
+};
+
+/// Backends whose concrete pipelines expose a native handle (all but CPU and D3D11).
+bool hasPipelineNativeHandles(IDevice* device)
+{
+    DeviceType type = device->getInfo().deviceType;
+    return type != DeviceType::CPU && type != DeviceType::D3D11;
+}
+
+/// Check whether a pipeline has been compiled. Uses the public native handle where the backend exposes one,
+/// otherwise (CPU, D3D11) the internal concrete pipeline.
+void checkPipelinePrepared(IDevice* device, IPipeline* pipeline, bool expectPrepared)
+{
+    if (!hasPipelineNativeHandles(device))
+    {
+        Pipeline* impl = Pipeline::fromInterface(pipeline);
+        REQUIRE(impl);
+        bool prepared = !impl->isVirtual() || impl->getConcretePipeline() != nullptr;
+        CHECK_EQ(prepared, expectPrepared);
+        return;
+    }
+    NativeHandle nativeHandle = {};
+    Result result = pipeline->getNativeHandle(&nativeHandle);
+    if (expectPrepared)
+    {
+        CHECK(SLANG_SUCCEEDED(result));
+        CHECK(nativeHandle);
+        CHECK(nativeHandle.value != 0);
+    }
+    else
+    {
+        CHECK(result == SLANG_E_NOT_AVAILABLE);
+    }
+}
+
 void runDeferredPipelineBatch(
     IDevice* device,
-    PipelineCompilationPolicy compilationPolicy = PipelineCompilationPolicy::Default
+    PipelineCompilationPolicy compilationPolicy = PipelineCompilationPolicy::Default,
+    PrepareMode prepareMode = PrepareMode::None
 )
 {
     const char* entryPointNames[] = {"computeAdd", "computeMul", "computeSub", "computeNeg"};
@@ -72,6 +119,32 @@ void runDeferredPipelineBatch(
         REQUIRE_CALL(device->createTextureView(colorTexture, colorViewDesc, colorView.writeRef()));
     }
 
+    if (prepareMode == PrepareMode::Explicit)
+    {
+        // Prepare only the add and mul pipelines. The duplicate add pipeline exercises deduplication.
+        IPipeline* preparedPipelines[] = {pipelines[0], pipelines[1], pipelines[0]};
+        REQUIRE_CALL(device->preparePipelines(SLANG_COUNT_OF(preparedPipelines), preparedPipelines));
+        checkPipelinePrepared(device, pipelines[0], true);
+        checkPipelinePrepared(device, pipelines[1], true);
+        checkPipelinePrepared(device, pipelines[2], false);
+        checkPipelinePrepared(device, pipelines[3], false);
+        checkPipelinePrepared(device, pipelines[4], false);
+        // Preparing an already prepared pipeline is a no-op, and so is preparing nothing.
+        REQUIRE_CALL(device->preparePipelines(1, preparedPipelines));
+        REQUIRE_CALL(device->preparePipelines(0, nullptr));
+    }
+    else if (prepareMode == PrepareMode::All)
+    {
+        std::vector<IPipeline*> allPipelines;
+        for (auto& pipeline : pipelines)
+            allPipelines.push_back(pipeline);
+        if (renderPipeline)
+            allPipelines.push_back(renderPipeline);
+        REQUIRE_CALL(device->preparePipelines(uint32_t(allPipelines.size()), allPipelines.data()));
+        for (IPipeline* pipeline : allPipelines)
+            checkPipelinePrepared(device, pipeline, true);
+    }
+
     float initialData[] = {1.0f, 2.0f, 3.0f, 4.0f};
     BufferDesc bufferDesc = {};
     bufferDesc.size = sizeof(initialData);
@@ -132,6 +205,10 @@ void runDeferredPipelineBatch(
     REQUIRE_CALL(queue->waitOnHost());
 
     compareComputeResult(device, buffer, makeArray<float>(-7.5f, -9.5f, -11.5f, -13.5f));
+
+    // All pipelines have been resolved by the command encoder.
+    for (auto& pipeline : pipelines)
+        checkPipelinePrepared(device, pipeline, true);
 
     if (colorTexture)
     {
@@ -295,4 +372,109 @@ GPU_TEST_CASE("parallel-pipeline-creation-cuda-ray-tracing", CUDA | DontCreateDe
         SKIP("ray tracing not supported");
 
     runDeferredCudaRayTracingPipelineBatch(device);
+}
+
+GPU_TEST_CASE("prepare-pipelines-explicit-parallel", ALL | DontCreateDevice)
+{
+    DeviceExtraOptions options;
+    options.pipelineCompilationMode = PipelineCompilationMode::Parallel;
+    device = createTestingDevice(ctx, ctx->deviceType, false, &options);
+    REQUIRE(device);
+    runDeferredPipelineBatch(device, PipelineCompilationPolicy::Default, PrepareMode::Explicit);
+}
+
+GPU_TEST_CASE("prepare-pipelines-all-parallel", ALL | DontCreateDevice)
+{
+    DeviceExtraOptions options;
+    options.pipelineCompilationMode = PipelineCompilationMode::Parallel;
+    device = createTestingDevice(ctx, ctx->deviceType, false, &options);
+    REQUIRE(device);
+    runDeferredPipelineBatch(device, PipelineCompilationPolicy::Default, PrepareMode::All);
+}
+
+GPU_TEST_CASE("prepare-pipelines-explicit-serial", ALL | DontCreateDevice)
+{
+    DeviceExtraOptions options;
+    options.pipelineCompilationMode = PipelineCompilationMode::Serial;
+    device = createTestingDevice(ctx, ctx->deviceType, false, &options);
+    REQUIRE(device);
+    runDeferredPipelineBatch(device, PipelineCompilationPolicy::Deferred, PrepareMode::Explicit);
+}
+
+GPU_TEST_CASE("prepare-pipelines-all-serial", ALL | DontCreateDevice)
+{
+    DeviceExtraOptions options;
+    options.pipelineCompilationMode = PipelineCompilationMode::Serial;
+    device = createTestingDevice(ctx, ctx->deviceType, false, &options);
+    REQUIRE(device);
+    runDeferredPipelineBatch(device, PipelineCompilationPolicy::Deferred, PrepareMode::All);
+}
+
+GPU_TEST_CASE("prepare-pipelines-immediate", D3D12 | Vulkan)
+{
+    // Preparing a pipeline that was compiled immediately is a no-op.
+    ComPtr<IShaderProgram> program;
+    REQUIRE_CALL(loadProgram(device, "test-parallel-pipeline-creation", "computeAdd", program.writeRef()));
+    ComputePipelineDesc desc = {};
+    desc.program = program;
+    desc.compilationPolicy = PipelineCompilationPolicy::Immediate;
+    ComPtr<IComputePipeline> pipeline;
+    REQUIRE_CALL(device->createComputePipeline(desc, pipeline.writeRef()));
+
+    IPipeline* pipelines[] = {pipeline};
+    REQUIRE_CALL(device->preparePipelines(1, pipelines));
+    checkPipelinePrepared(device, pipeline, true);
+}
+
+GPU_TEST_CASE("prepare-pipelines-other-device", D3D12 | Vulkan | DontCreateDevice)
+{
+    // Pipelines created by another device are rejected, with and without the debug layer.
+    struct DebugCallback : IDebugCallback
+    {
+        std::string error;
+
+        void SLANG_MCALL handleMessage(DebugMessageType type, DebugMessageSource source, const char* message) override
+        {
+            if (type == DebugMessageType::Error)
+            {
+                CHECK(source == DebugMessageSource::Layer);
+                error = message;
+            }
+        }
+    } callback;
+
+    DeviceExtraOptions options;
+    options.pipelineCompilationMode = PipelineCompilationMode::Parallel;
+    ComPtr<IDevice> otherDevice = createTestingDevice(ctx, ctx->deviceType, false, &options);
+    REQUIRE(otherDevice);
+
+    ComPtr<IShaderProgram> program;
+    REQUIRE_CALL(loadProgram(otherDevice, "test-parallel-pipeline-creation", "computeAdd", program.writeRef()));
+    ComputePipelineDesc desc = {};
+    desc.program = program;
+    desc.compilationPolicy = PipelineCompilationPolicy::Deferred;
+    ComPtr<IComputePipeline> pipeline;
+    REQUIRE_CALL(otherDevice->createComputePipeline(desc, pipeline.writeRef()));
+    IPipeline* pipelines[] = {pipeline};
+
+    for (bool enableValidation : {false, true})
+    {
+        callback.error.clear();
+        DeviceDesc deviceDesc = {};
+        deviceDesc.deviceType = ctx->deviceType;
+        deviceDesc.adapter = getSelectedDeviceAdapter(ctx->deviceType);
+        deviceDesc.enableValidation = enableValidation;
+        deviceDesc.debugCallback = &callback;
+        deviceDesc.slang.slangGlobalSession = ctx->slangGlobalSession;
+        ComPtr<IDevice> testDevice;
+        REQUIRE_CALL(getRHI()->createDevice(deviceDesc, testDevice.writeRef()));
+
+        CHECK(testDevice->preparePipelines(1, pipelines) == SLANG_E_INVALID_ARG);
+        CHECK(callback.error.empty() == !enableValidation);
+    }
+
+    // The pipeline is still pending on its own device.
+    checkPipelinePrepared(otherDevice, pipeline, false);
+    REQUIRE_CALL(otherDevice->preparePipelines(1, pipelines));
+    checkPipelinePrepared(otherDevice, pipeline, true);
 }

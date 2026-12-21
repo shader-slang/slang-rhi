@@ -4161,6 +4161,28 @@ public:
         return pipeline;
     }
 
+    /// Compile pipelines whose compilation was deferred, ahead of their first use by a command encoder.
+    ///
+    /// A pipeline is pending when it was created with `PipelineCompilationPolicy::Deferred`, or with
+    /// `PipelineCompilationPolicy::Default` on a device using `PipelineCompilationMode::Parallel`, and has not
+    /// been compiled yet. Pipelines that are already compiled are ignored. Pipelines whose program requires
+    /// specialization are skipped, since their specialization arguments are only known once shader objects are
+    /// bound; they continue to be compiled when a command encoder using them is finished.
+    ///
+    /// Pipelines are compiled according to the device's `PipelineCompilationMode`: concurrently on the task
+    /// pool in `Parallel` mode, one after another in `Serial` mode. In `Serial` mode the backend may still use
+    /// the task pool to compile a single pipeline. This call blocks until compilation completes.
+    ///
+    /// This call has the same threading requirements as finishing a command encoder: it uses the Slang session,
+    /// which is not thread-safe, so it must not run concurrently with other operations on the device that use
+    /// the session, such as creating shader programs or shader objects, or finishing a command encoder.
+    ///
+    /// \param pipelineCount Number of pipelines in `pipelines`. Passing 0 does nothing.
+    /// \param pipelines Pipelines to prepare. The caller keeps them alive for the duration of the call.
+    /// \return SLANG_OK if all pipelines were prepared, or the first error encountered. A pipeline that fails to
+    /// compile does not prevent the other pipelines from being prepared, and is compiled again on its next use.
+    virtual SLANG_NO_THROW Result SLANG_MCALL preparePipelines(uint32_t pipelineCount, IPipeline* const* pipelines) = 0;
+
     virtual SLANG_NO_THROW Result SLANG_MCALL getCompilationReportList(ISlangBlob** outReportListBlob) = 0;
 
     /// Read back texture resource and stores the result in `outData`.

@@ -5,6 +5,7 @@
 #include "heap.h"
 #include "resource-heap.h"
 #include "debug-layer/debug-device.h"
+#include "pipeline-resolver.h"
 
 #include <algorithm>
 #include <cstdarg>
@@ -232,97 +233,6 @@ Result Device::specializeProgram(
     }
     SLANG_RETURN_ON_FAIL(createShaderProgram(programDesc, (IShaderProgram**)specializedProgram.writeRef()));
     returnRefPtr(outSpecializedProgram, specializedProgram);
-    return SLANG_OK;
-}
-
-Result Device::getConcretePipeline(
-    Pipeline* pipeline,
-    ExtendedShaderObjectTypeList* specializationArgs,
-    Pipeline*& outPipeline
-)
-{
-    // Virtual pipelines are created due to 2 reasons:
-    //
-    // 1) When the user creates a pipeline with a program that has undefined specialization arguments, there is no way
-    // to compile target code to create the backend pipeline resources during creation time. Therefore, a virtual
-    // pipeline is created which needs to be specialized later (during dispatch time, when specialization arguments are
-    // known).
-    //
-    // 2) The user requests deferred compilation of target code when creating a pipeline, in which case the
-    // backend resources are not created until they are needed (during dispatch time).
-    //
-    // This code handles both these cases. For the specialization case, we query the device's pipeline cache for
-    // a specialized pipeline that matches the specialization arguments provided. If not found, we specialize
-    // the program, compile the target code, create the backend resources and cache the specialized pipeline
-    // For the deferred case, we simply create the backend resources and keep a reference to the concrete pipeline
-    // in the virtual one for later use.
-
-    // If this is already a concrete pipeline, then we are done.
-    if (!pipeline->isVirtual())
-    {
-        outPipeline = pipeline;
-        return SLANG_OK;
-    }
-
-    // Return early if we previously created a concrete pipeline for this virtual pipeline.
-    outPipeline = pipeline->getConcretePipeline();
-    if (outPipeline)
-    {
-        return SLANG_OK;
-    }
-
-    // Check if program is specializable (if it has specialization arguments).
-    bool isSpecializable = pipeline->m_program->isSpecializable();
-
-    // If the pipeline is specializable, collect specialization arguments from bound shader objects
-    // and lookup the cache.
-    PipelineKey pipelineKey(pipeline);
-    if (isSpecializable)
-    {
-        if (!specializationArgs)
-        {
-            return SLANG_FAIL;
-        }
-        for (const auto& componentID : specializationArgs->componentIDs)
-        {
-            pipelineKey.specializationArgs.push_back(componentID);
-        }
-        pipelineKey.updateHash();
-        outPipeline = m_shaderCache.getSpecializedPipeline(pipelineKey);
-        if (outPipeline)
-        {
-            return SLANG_OK;
-        }
-    }
-
-    // At this point we need to create a new concrete pipeline.
-    RefPtr<ShaderProgram> program = pipeline->m_program;
-    if (isSpecializable)
-    {
-        RefPtr<ShaderProgram> specializedProgram;
-        SLANG_RETURN_ON_FAIL(getSpecializedProgram(program, *specializationArgs, specializedProgram.writeRef()));
-        program = specializedProgram;
-    }
-
-    // Ensure sure shaders are compiled.
-    SLANG_RETURN_ON_FAIL(program->compileShaders(this));
-
-    // Create a new concrete pipeline.
-    RefPtr<Pipeline> concretePipeline;
-    SLANG_RETURN_ON_FAIL(createConcretePipeline(pipeline, program, concretePipeline));
-
-    if (isSpecializable)
-    {
-        // Cache the specialized pipeline for later use.
-        m_shaderCache.addSpecializedPipeline(pipelineKey, concretePipeline);
-    }
-    else
-    {
-        // Store the concrete pipeline in the virtual one.
-        pipeline->setConcretePipeline(concretePipeline);
-    }
-
-    outPipeline = concretePipeline;
     return SLANG_OK;
 }
 
@@ -716,6 +626,31 @@ Result Device::createRayTracingPipeline(const RayTracingPipelineDesc& desc, IRay
         SLANG_RETURN_ON_FAIL(program->compileShaders(this));
         return createRayTracingPipeline2(desc, outPipeline);
     }
+}
+
+Result Device::preparePipelines(uint32_t pipelineCount, IPipeline* const* pipelines)
+{
+    if (pipelineCount == 0)
+        return SLANG_OK;
+    if (!pipelines)
+        return SLANG_E_INVALID_ARG;
+
+    // The caller owns the pipelines it passes and keeps them alive across this call.
+    std::vector<Pipeline*> pipelineList;
+    pipelineList.reserve(pipelineCount);
+    for (uint32_t i = 0; i < pipelineCount; i++)
+    {
+        Pipeline* pipeline = Pipeline::fromInterface(pipelines[i]);
+        // Pipelines are compiled with and published by their owning device only.
+        if (!pipeline || pipeline->getDevice() != this)
+            return SLANG_E_INVALID_ARG;
+        pipelineList.push_back(pipeline);
+    }
+
+    SLANG_RETURN_ON_FAIL(pushCudaContext());
+    Result result = rhi::preparePipelines(this, pipelineList);
+    Result popResult = popCudaContext();
+    return SLANG_SUCCEEDED(result) ? popResult : result;
 }
 
 Result Device::getCompilationReportList(ISlangBlob** outReportListBlob)

@@ -85,6 +85,8 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
 {
     SLANG_RETURN_ON_FAIL(Device::initialize(desc));
 
+    m_supportsParallelPipelineCreation = true;
+
     if (!rhiCudaDriverApiInit())
     {
         printError("Failed to initialize CUDA driver API.");

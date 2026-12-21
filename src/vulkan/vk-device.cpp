@@ -688,6 +688,7 @@ Result DeviceImpl::initVulkanDevice(
     m_api.m_rayTracingPipelineProperties = deviceProperties.rayTracingPipelineProperties;
     m_supportsImageView2DOn3DImage = !enabled.hasExtension(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME) ||
                                      enabled.portabilitySubsetFeatures.imageView2DOn3DImage;
+    bool deferredHostOperationsEnabled = enabled.hasExtension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
     reportDeviceFeatures(enabled, deviceProperties, availableFeatures, availableCapabilities);
 
     // Query the properties of the enabled acceleration structure extensions.
@@ -751,6 +752,12 @@ Result DeviceImpl::initVulkanDevice(
         );
         return SLANG_FAIL;
     }
+
+    // Deferred host operations are only usable once their entry points are loaded.
+    m_hasDeferredHostOperations = deferredHostOperationsEnabled && m_api.vkCreateDeferredOperationKHR &&
+                                  m_api.vkDestroyDeferredOperationKHR &&
+                                  m_api.vkGetDeferredOperationMaxConcurrencyKHR &&
+                                  m_api.vkGetDeferredOperationResultKHR && m_api.vkDeferredOperationJoinKHR;
 
     // Report the features that also depend on device entry points.
     if (m_calibratedTimestampSupport.available && m_api.vkGetCalibratedTimestampsKHR)
@@ -845,6 +852,8 @@ Result DeviceImpl::createVulkanDevice(
 Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
 {
     SLANG_RETURN_ON_FAIL(Device::initialize(desc));
+
+    m_supportsParallelPipelineCreation = true;
 
     // During shutdown we need to know if existing device handles were used.
     m_existingDeviceHandles = desc.existingDeviceHandles;

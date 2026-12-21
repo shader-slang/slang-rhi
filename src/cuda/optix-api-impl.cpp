@@ -17,8 +17,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <span>
+#include <vector>
 
 // Set to 0 to disable parallel module compilation via the OptiX task API.
 #define SLANG_RHI_OPTIX_USE_TASK_API 1
@@ -629,87 +632,61 @@ public:
 
 #if SLANG_RHI_OPTIX_USE_TASK_API
 
-/// Execute a list of OptiX tasks in parallel using the global task pool.
-/// Each task may spawn additional sub-tasks which are also submitted to the pool.
-/// If any task fails, remaining sub-tasks are skipped and SLANG_FAIL is returned.
+/// Execute a list of OptiX tasks in parallel on the calling thread and the task pool's workers.
+/// Each task may spawn additional sub-tasks, which are added to a shared queue.
+/// If any task fails, remaining tasks are skipped and SLANG_FAIL is returned.
+/// Uses runWorkSharing, so it never waits on the task pool.
 Result executeOptixTasks(ITaskPool* taskPool, std::span<OptixTask> initialTasks)
 {
     static constexpr unsigned int MAX_OPTIX_ADDITIONAL_TASKS = 16;
 
-    ITaskPool::TaskGroupHandle group = taskPool->createTaskGroup();
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<OptixTask> queue(initialTasks.begin(), initialTasks.end());
+    uint32_t inFlight = 0;
+    bool failed = false;
 
-    // Shared flag so tasks can detect a failure in a sibling and skip further work.
-    std::atomic<bool> failed(false);
-
-    struct OptixTaskPayload
+    // Execute queued tasks until the queue is empty and no task is in flight. While tasks are in flight, wait for
+    // them, since they may spawn sub-tasks. Waiting only depends on threads that are already executing tasks.
+    auto work = [&]()
     {
-        OptixTask task;
-        ITaskPool* taskPool;
-        ITaskPool::TaskGroupHandle group;
-        std::atomic<bool>* failed;
-    };
-
-    // Forward declaration - the task function submits newly spawned sub-tasks.
-    static void (*executeFunc)(void*) = [](void* payload_)
-    {
-        auto* payload = static_cast<OptixTaskPayload*>(payload_);
-
-        // Skip execution if a previous task already failed.
-        if (payload->failed->load(std::memory_order_relaxed))
-            return;
-
-        OptixTask additionalTasks[MAX_OPTIX_ADDITIONAL_TASKS];
-        unsigned int numAdditionalTasks = 0;
-        OptixResult result =
-            optixTaskExecute(payload->task, additionalTasks, MAX_OPTIX_ADDITIONAL_TASKS, &numAdditionalTasks);
-
-        if (result != OPTIX_SUCCESS)
+        std::unique_lock<std::mutex> lock(mutex);
+        while (true)
         {
-            payload->failed->store(true, std::memory_order_relaxed);
-            return;
-        }
-
-        // Submit any spawned sub-tasks.
-        for (unsigned int i = 0; i < numAdditionalTasks; ++i)
-        {
-            auto* subPayload =
-                new OptixTaskPayload{additionalTasks[i], payload->taskPool, payload->group, payload->failed};
-            ITaskPool::TaskHandle handle = payload->taskPool->submitTask(
-                executeFunc,
-                subPayload,
-                [](void* p)
-                {
-                    delete static_cast<OptixTaskPayload*>(p);
-                },
-                payload->group
-            );
-            payload->taskPool->releaseTask(handle);
-        }
-    };
-
-    // Submit all initial tasks.
-    for (OptixTask& task : initialTasks)
-    {
-        auto* payload = new OptixTaskPayload{task, taskPool, group, &failed};
-        ITaskPool::TaskHandle handle = taskPool->submitTask(
-            executeFunc,
-            payload,
-            [](void* p)
+            if (!failed && !queue.empty())
             {
-                delete static_cast<OptixTaskPayload*>(p);
-            },
-            group
-        );
-        taskPool->releaseTask(handle);
-    }
+                OptixTask task = queue.back();
+                queue.pop_back();
+                inFlight++;
+                lock.unlock();
 
-    // Wait for all tasks (including recursively spawned sub-tasks) to complete.
-    taskPool->waitAndReleaseTaskGroup(group);
+                OptixTask additionalTasks[MAX_OPTIX_ADDITIONAL_TASKS];
+                unsigned int numAdditionalTasks = 0;
+                OptixResult result =
+                    optixTaskExecute(task, additionalTasks, MAX_OPTIX_ADDITIONAL_TASKS, &numAdditionalTasks);
 
-    if (failed.load(std::memory_order_relaxed))
-        return SLANG_FAIL;
+                lock.lock();
+                inFlight--;
+                if (result != OPTIX_SUCCESS)
+                    failed = true;
+                else
+                    queue.insert(queue.end(), additionalTasks, additionalTasks + numAdditionalTasks);
+                changed.notify_all();
+                continue;
+            }
+            if (inFlight == 0)
+                return;
+            changed.wait(lock);
+        }
+    };
 
-    return SLANG_OK;
+    // Each task can spawn up to MAX_OPTIX_ADDITIONAL_TASKS sub-tasks, so the initial tasks bound the useful
+    // parallelism of the first round. Limiting the helpers avoids flooding the shared pool with idle helpers when
+    // many pipelines are created in parallel.
+    size_t maxUsefulHelpers = initialTasks.size() * MAX_OPTIX_ADDITIONAL_TASKS;
+    runWorkSharing(taskPool, uint32_t(std::min<size_t>(maxUsefulHelpers, UINT32_MAX)), work, work);
+
+    return failed ? SLANG_FAIL : SLANG_OK;
 }
 
 #endif // SLANG_RHI_OPTIX_USE_TASK_API
