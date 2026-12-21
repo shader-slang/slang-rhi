@@ -198,6 +198,8 @@ public:
 
     bool m_hasArgumentBufferTier2 = false;
     bool m_supportsPlacementHeaps = false;
+    // The device reads a row-major 3x4 BLAS pre-transform (macOS 15 / iOS 18, GPU family Apple9).
+    bool m_hasRowMajorPreTransform = false;
 
     /// True if every pipeline of this device is created with Metal shader validation enabled.
     /// It follows `DebugLayerOptions::coreValidation` and needs macOS 15.0 or later.
