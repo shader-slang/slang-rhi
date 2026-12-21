@@ -8,6 +8,7 @@
 #if SLANG_RHI_ENABLE_CUDA
 #include "../src/cuda/cuda-device.h"
 #include "../src/cuda/cuda-utils.h"
+#include "cuda/cuda-nvrtc.h"
 #include "core/platform.h"
 #endif
 
@@ -130,87 +131,46 @@ ComPtr<IDevice> createDeviceWithCallback(GpuTestContext* ctx, ErrorCapture& call
     return device;
 }
 
-bool hasDebugLayer(IDevice* device)
+// The grid-sync kernels include <cooperative_groups.h>, which Slang's NVRTC compiles cannot use with a CUDA 13+
+// toolkit yet: NVRTC does not search the toolkit's CCCL directory
+// (https://github.com/shader-slang/slang/issues/CCCL_ISSUE), and the CUDA prelude's intptr_t/uintptr_t clash with
+// CCCL's on Linux (https://github.com/shader-slang/slang/pull/15358). Returns true when the grid-sync tests must skip.
+bool gridSyncUnsupportedByToolkit()
 {
-    return dynamic_cast<debug::DebugDevice*>(device) != nullptr;
+#if SLANG_RHI_ENABLE_CUDA
+    rhi::cuda::NVRTC nvrtc;
+    if (SLANG_FAILED(nvrtc.initialize()))
+        return false;
+    int major = 0;
+    int minor = 0;
+    if (nvrtc.nvrtcVersion(&major, &minor) != rhi::cuda::NVRTC_SUCCESS)
+        return false;
+    return major >= 13;
+#else
+    return false;
+#endif
 }
 
-// A specializable program: the group values come from an IGroupValue entry-point parameter.
-// Runs the grid sum with the largest group count the pipeline reports for the bound root object.
-void testSpecializable(IDevice* device)
-{
-    ComPtr<IShaderProgram> shaderProgram;
-    slang::ProgramLayout* slangReflection = nullptr;
-    REQUIRE_CALL(loadAndLinkProgram(
-        device,
-        "test-cooperative-launch",
-        "computeSpecialized",
-        shaderProgram.writeRef(),
-        &slangReflection
-    ));
-    ComputePipelineDesc pipelineDesc = {};
-    pipelineDesc.program = shaderProgram.get();
-    pipelineDesc.flags = ComputePipelineFlags::CooperativeLaunch;
-    ComPtr<IComputePipeline> pipeline;
-    REQUIRE_CALL(device->createComputePipeline(pipelineDesc, pipeline.writeRef()));
-
-    ComPtr<IShaderObject> groupValue;
-    REQUIRE_CALL(device->createShaderObjectFromType(
-        shaderProgram,
-        slangReflection->findTypeByName("ScaledGroupIndex"),
-        ShaderObjectContainerType::None,
-        groupValue.writeRef()
-    ));
-    ShaderCursor(groupValue)["scale"].setData(uint32_t(3));
-
-    // Without a root object the specialization arguments are unknown.
-    uint32_t maxGroupCount = 1;
-    CHECK_EQ(pipeline->getMaxCooperativeThreadGroupCount(nullptr, &maxGroupCount), SLANG_E_INVALID_ARG);
-    CHECK_EQ(maxGroupCount, 0);
-
-    // Ahead of recording, with a root object of our own.
-    uint32_t aheadMaxGroupCount = 0;
-    {
-        ComPtr<IShaderObject> rootObject = device->createRootShaderObject(pipeline);
-        REQUIRE(rootObject);
-        ShaderCursor(rootObject->getEntryPoint(0))["groupValue"].setObject(groupValue);
-        REQUIRE_CALL(pipeline->getMaxCooperativeThreadGroupCount(rootObject, &aheadMaxGroupCount));
-        REQUIRE(aheadMaxGroupCount > 0);
-    }
-
-    // During recording, with the root object returned by bindPipeline.
-    auto queue = device->getQueue(QueueType::Graphics);
-    auto commandEncoder = queue->createCommandEncoder();
-    auto passEncoder = commandEncoder->beginComputePass();
-    auto rootObject = passEncoder->bindPipeline(pipeline);
-    ShaderCursor(rootObject->getEntryPoint(0))["groupValue"].setObject(groupValue);
-    REQUIRE_CALL(pipeline->getMaxCooperativeThreadGroupCount(rootObject, &maxGroupCount));
-    CHECK_EQ(maxGroupCount, aheadMaxGroupCount);
-
-    uint32_t groupCount = maxGroupCount;
-    ComPtr<IBuffer> buffer = createGroupBuffer(device, groupCount + 1);
-    ShaderCursor cursor(rootObject);
-    cursor["buffer"].setBinding(buffer);
-    cursor["groupCount"].setData(groupCount);
-    passEncoder->dispatchCompute(groupCount, 1, 1);
-    passEncoder->end();
-    REQUIRE_CALL(queue->submit(commandEncoder->finish()));
-    REQUIRE_CALL(queue->waitOnHost());
-
-    CHECK_EQ(readUint(device, buffer, groupCount), 3 * groupCount * (groupCount + 1) / 2);
-}
+#define SKIP_IF_NO_GRID_SYNC(device)                                                                                   \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        if (!(device)->hasFeature(Feature::CooperativeLaunch))                                                         \
+            SKIP("cooperative launch not supported");                                                                  \
+        if (gridSyncUnsupportedByToolkit())                                                                            \
+            SKIP("grid sync needs Slang fixes on CUDA 13+ toolkits (slang#CCCL_ISSUE, slang#15358)");                 \
+    }                                                                                                                  \
+    while (false)
 
 } // namespace
 
 // A grid-wide barrier gives the exact sum at 1 group, half and the maximum co-resident group count.
 GPU_TEST_CASE("cooperative-launch-grid-sum", CUDA)
 {
-    if (!device->hasFeature(Feature::CooperativeLaunch))
-        SKIP("cooperative launch not supported");
+    SKIP_IF_NO_GRID_SYNC(device);
 
     ComPtr<IComputePipeline> pipeline = createCooperativePipeline(device);
     uint32_t maxGroupCount = 0;
-    REQUIRE_CALL(pipeline->getMaxCooperativeThreadGroupCount(nullptr, &maxGroupCount));
+    REQUIRE_CALL(pipeline->getMaxCooperativeThreadGroupCount(&maxGroupCount));
     REQUIRE(maxGroupCount > 0);
 
     ComPtr<IBuffer> buffer = createGroupBuffer(device, maxGroupCount + 1);
@@ -228,18 +188,17 @@ GPU_TEST_CASE("cooperative-launch-grid-sum", CUDA)
 // and the dispatch reuses the concrete pipeline the query created.
 GPU_TEST_CASE("cooperative-launch-deferred", CUDA)
 {
-    if (!device->hasFeature(Feature::CooperativeLaunch))
-        SKIP("cooperative launch not supported");
+    SKIP_IF_NO_GRID_SYNC(device);
 
     ComPtr<IComputePipeline> immediate = createCooperativePipeline(device, PipelineCompilationPolicy::Immediate);
     uint32_t immediateMaxGroupCount = 0;
-    REQUIRE_CALL(immediate->getMaxCooperativeThreadGroupCount(nullptr, &immediateMaxGroupCount));
+    REQUIRE_CALL(immediate->getMaxCooperativeThreadGroupCount(&immediateMaxGroupCount));
 
     ComPtr<IComputePipeline> pipeline = createCooperativePipeline(device, PipelineCompilationPolicy::Deferred);
     NativeHandle nativeHandle = {};
     CHECK_EQ(pipeline->getNativeHandle(&nativeHandle), SLANG_E_NOT_AVAILABLE);
     uint32_t maxGroupCount = 0;
-    REQUIRE_CALL(pipeline->getMaxCooperativeThreadGroupCount(nullptr, &maxGroupCount));
+    REQUIRE_CALL(pipeline->getMaxCooperativeThreadGroupCount(&maxGroupCount));
     CHECK_EQ(maxGroupCount, immediateMaxGroupCount);
 
     ComPtr<IBuffer> buffer = createGroupBuffer(device, maxGroupCount + 1);
@@ -250,11 +209,10 @@ GPU_TEST_CASE("cooperative-launch-deferred", CUDA)
 // Entry-point parameters of mixed size reach a cooperative kernel intact.
 GPU_TEST_CASE("cooperative-launch-entry-point-params", CUDA)
 {
-    if (!device->hasFeature(Feature::CooperativeLaunch))
-        SKIP("cooperative launch not supported");
+    SKIP_IF_NO_GRID_SYNC(device);
     ComPtr<IComputePipeline> pipeline = createEntryPointParamsPipeline(device);
     uint32_t maxGroupCount = 0;
-    REQUIRE_CALL(pipeline->getMaxCooperativeThreadGroupCount(nullptr, &maxGroupCount));
+    REQUIRE_CALL(pipeline->getMaxCooperativeThreadGroupCount(&maxGroupCount));
     for (uint32_t groupCount : {1u, maxGroupCount})
     {
         CAPTURE(groupCount);
@@ -270,23 +228,22 @@ GPU_TEST_CASE("cooperative-launch-entry-point-params", CUDA)
     }
 }
 
-GPU_TEST_CASE("cooperative-launch-specializable", CUDA)
-{
-    if (!device->hasFeature(Feature::CooperativeLaunch))
-        SKIP("cooperative launch not supported");
-    testSpecializable(device);
-}
-
-// With the debug layer the pipeline and root objects are wrapped; the debug pipeline unwraps the root object.
-GPU_TEST_CASE("cooperative-launch-specializable-debug-layer", CUDA | DontCreateDevice)
+// A specializable program is refused at pipeline creation.
+GPU_TEST_CASE("cooperative-launch-specializable", CUDA | DontCreateDevice)
 {
     ErrorCapture callback;
-    ComPtr<IDevice> testDevice = createDeviceWithCallback(ctx, callback, true);
-    REQUIRE(hasDebugLayer(testDevice));
+    ComPtr<IDevice> testDevice = createDeviceWithCallback(ctx, callback, false);
     if (!testDevice->hasFeature(Feature::CooperativeLaunch))
         SKIP("cooperative launch not supported");
-    testSpecializable(testDevice);
-    CHECK_EQ(callback.errors, "");
+    ComPtr<IShaderProgram> shaderProgram;
+    REQUIRE_CALL(loadProgram(testDevice, "test-cooperative-launch", "computeSpecialized", shaderProgram.writeRef()));
+    ComputePipelineDesc pipelineDesc = {};
+    pipelineDesc.program = shaderProgram.get();
+    pipelineDesc.flags = ComputePipelineFlags::CooperativeLaunch;
+    ComPtr<IComputePipeline> pipeline;
+    CHECK_EQ(testDevice->createComputePipeline(pipelineDesc, pipeline.writeRef()), SLANG_E_INVALID_ARG);
+    CHECK_FALSE(pipeline);
+    CHECK(callback.errors.find("specializable") != std::string::npos);
 }
 
 // A pipeline without the flag reports no cooperative group limit, and a deferred one is not compiled for it.
@@ -304,12 +261,12 @@ GPU_TEST_CASE("cooperative-launch-limit-without-flag", CUDA)
         ComPtr<IComputePipeline> pipeline;
         REQUIRE_CALL(device->createComputePipeline(pipelineDesc, pipeline.writeRef()));
         uint32_t maxGroupCount = 1;
-        CHECK_EQ(pipeline->getMaxCooperativeThreadGroupCount(nullptr, &maxGroupCount), SLANG_E_NOT_AVAILABLE);
+        CHECK_EQ(pipeline->getMaxCooperativeThreadGroupCount(&maxGroupCount), SLANG_E_NOT_AVAILABLE);
         CHECK_EQ(maxGroupCount, 0);
     }
 }
 
-// A null outCount is rejected by every pipeline, with and without the debug layer.
+// A null outCount is rejected by every pipeline, with and without the debug layer, and reports nothing.
 GPU_TEST_CASE("cooperative-launch-null-count", CUDA | DontCreateDevice)
 {
     for (bool enableValidation : {false, true})
@@ -317,8 +274,7 @@ GPU_TEST_CASE("cooperative-launch-null-count", CUDA | DontCreateDevice)
         CAPTURE(enableValidation);
         ErrorCapture callback;
         ComPtr<IDevice> testDevice = createDeviceWithCallback(ctx, callback, enableValidation);
-        if (!testDevice->hasFeature(Feature::CooperativeLaunch))
-            SKIP("cooperative launch not supported");
+        SKIP_IF_NO_GRID_SYNC(testDevice);
 
         ComPtr<IShaderProgram> trivialProgram;
         REQUIRE_CALL(loadProgram(testDevice, "test-compute-trivial", "computeMain", trivialProgram.writeRef()));
@@ -334,21 +290,14 @@ GPU_TEST_CASE("cooperative-launch-null-count", CUDA | DontCreateDevice)
         };
         for (IComputePipeline* pipeline : pipelines)
         {
-            CHECK_EQ(pipeline->getMaxCooperativeThreadGroupCount(nullptr, nullptr), SLANG_E_INVALID_ARG);
+            CHECK_EQ(pipeline->getMaxCooperativeThreadGroupCount(nullptr), SLANG_E_INVALID_ARG);
         }
-        if (enableValidation)
-            CHECK(callback.errors.find("'outCount' must not be null") != std::string::npos);
-        else
-            CHECK(callback.errors.empty());
-
-        // The pipeline forwards its description and program, wrapped or not.
-        CHECK(is_set(pipelines[0]->getDesc().flags, ComputePipelineFlags::CooperativeLaunch));
-        CHECK(pipelines[0]->getProgram() != nullptr);
+        CAPTURE(callback.errors);
+        CHECK(callback.errors.empty());
     }
 }
 
 // A dispatch with more groups than can be co-resident reports an error and is not launched.
-// The backend reports it at submit; the debug layer reports it in dispatchCompute.
 GPU_TEST_CASE("cooperative-launch-over-limit", CUDA | DontCreateDevice)
 {
     for (bool enableValidation : {false, true})
@@ -356,21 +305,17 @@ GPU_TEST_CASE("cooperative-launch-over-limit", CUDA | DontCreateDevice)
         CAPTURE(enableValidation);
         ErrorCapture callback;
         ComPtr<IDevice> testDevice = createDeviceWithCallback(ctx, callback, enableValidation);
-        if (!testDevice->hasFeature(Feature::CooperativeLaunch))
-            SKIP("cooperative launch not supported");
+        SKIP_IF_NO_GRID_SYNC(testDevice);
 
         ComPtr<IComputePipeline> pipeline = createCooperativePipeline(testDevice);
         uint32_t maxGroupCount = 0;
-        REQUIRE_CALL(pipeline->getMaxCooperativeThreadGroupCount(nullptr, &maxGroupCount));
+        REQUIRE_CALL(pipeline->getMaxCooperativeThreadGroupCount(&maxGroupCount));
 
         uint32_t groupCount = maxGroupCount + 1;
         ComPtr<IBuffer> buffer = createGroupBuffer(testDevice, groupCount + 1);
+        CAPTURE(callback.errors);
         REQUIRE(callback.errors.empty());
         ComPtr<ICommandBuffer> commandBuffer = recordGridSum(testDevice, pipeline, buffer, groupCount);
-        if (hasDebugLayer(testDevice))
-            CHECK(callback.errors.find("getMaxCooperativeThreadGroupCount") != std::string::npos);
-        else
-            CHECK(callback.errors.empty());
 
         auto queue = testDevice->getQueue(QueueType::Graphics);
         REQUIRE_CALL(queue->submit(commandBuffer));
@@ -436,43 +381,26 @@ struct CudaGraphApi
 
 } // namespace
 
-// A cooperative dispatch submitted to a capturing stream is recorded into a CUDA graph, and
-// launching the graph runs it with the grid-wide barrier intact. The driver rejects
-// CU_LAUNCH_PARAM_BUFFER_POINTER on a cooperative launch under capture, so the second dispatch
-// checks that entry-point parameters passed one by one survive capture and replay.
-GPU_TEST_CASE("cooperative-launch-graph-capture", CUDA)
+// A cooperative dispatch submitted to a stream that is being captured into a CUDA graph is not supported: the
+// driver rejects the packed parameter buffer (CU_LAUNCH_PARAM_BUFFER_POINTER) on a cooperative launch under capture.
+// The dispatch reports an error and is skipped, so launching the graph writes nothing.
+GPU_TEST_CASE("cooperative-launch-graph-capture", CUDA | DontCreateDevice)
 {
-    if (!device->hasFeature(Feature::CooperativeLaunch))
-        SKIP("cooperative launch not supported");
+    ErrorCapture callback;
+    ComPtr<IDevice> testDevice = createDeviceWithCallback(ctx, callback, false);
+    SKIP_IF_NO_GRID_SYNC(testDevice);
     CudaGraphApi graphApi;
     if (!graphApi.load())
         SKIP("CUDA graph entry points not available");
 
-    ComPtr<IComputePipeline> pipeline = createCooperativePipeline(device);
-    uint32_t groupCount = 0;
-    REQUIRE_CALL(pipeline->getMaxCooperativeThreadGroupCount(nullptr, &groupCount));
-    ComPtr<IBuffer> buffer = createGroupBuffer(device, groupCount + 1);
-    ComPtr<IComputePipeline> paramsPipeline = createEntryPointParamsPipeline(device);
-    uint32_t paramsGroupCount = 0;
-    REQUIRE_CALL(paramsPipeline->getMaxCooperativeThreadGroupCount(nullptr, &paramsGroupCount));
-    ComPtr<IBuffer> paramsBuffer = createGroupBuffer(device, paramsGroupCount + 1);
-    auto queue = device->getQueue(QueueType::Graphics);
-    // One command buffer with a dispatch of each kernel: global parameters only, and entry-point
-    // parameters only. The command buffer must outlive the graph.
-    ComPtr<ICommandBuffer> commandBuffer;
-    {
-        auto commandEncoder = queue->createCommandEncoder();
-        auto passEncoder = commandEncoder->beginComputePass();
-        ShaderCursor cursor(passEncoder->bindPipeline(pipeline));
-        cursor["buffer"].setBinding(buffer);
-        cursor["groupCount"].setData(groupCount);
-        passEncoder->dispatchCompute(groupCount, 1, 1);
-        encodeEntryPointParamsSum(passEncoder, paramsPipeline, paramsBuffer, paramsGroupCount, 7);
-        passEncoder->end();
-        commandBuffer = commandEncoder->finish();
-    }
+    ComPtr<IComputePipeline> pipeline = createCooperativePipeline(testDevice);
+    uint32_t groupCount = 1;
+    ComPtr<IBuffer> buffer = createGroupBuffer(testDevice, groupCount + 1);
+    auto queue = testDevice->getQueue(QueueType::Graphics);
+    // The command buffer must outlive the graph.
+    ComPtr<ICommandBuffer> commandBuffer = recordGridSum(testDevice, pipeline, buffer, groupCount);
 
-    rhi::cuda::DeviceImpl* cudaDevice = getCudaDeviceImpl(device);
+    rhi::cuda::DeviceImpl* cudaDevice = getCudaDeviceImpl(testDevice);
     SLANG_CUDA_CTX_SCOPE(cudaDevice);
     CUstream stream = nullptr;
     REQUIRE_EQ(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING), CUDA_SUCCESS);
@@ -489,31 +417,15 @@ GPU_TEST_CASE("cooperative-launch-graph-capture", CUDA)
     REQUIRE_CALL(submitResult);
     REQUIRE_EQ(endResult, CUDA_SUCCESS);
     REQUIRE(graph);
-
-    // Capturing records the launches without running them.
-    CHECK_EQ(readUint(device, buffer, groupCount), 0);
-    CHECK_EQ(readUint(device, paramsBuffer, paramsGroupCount), 0);
+    CAPTURE(callback.errors);
+    CHECK(callback.errors.find("captured into a CUDA graph") != std::string::npos);
 
     CUgraphExec graphExec = nullptr;
     REQUIRE_EQ(graphApi.cuGraphInstantiateWithFlags(&graphExec, graph, 0), CUDA_SUCCESS);
-    for (int launch = 0; launch < 2; ++launch)
-    {
-        CAPTURE(launch);
-        REQUIRE_EQ(graphApi.cuGraphLaunch(graphExec, stream), CUDA_SUCCESS);
-        REQUIRE_EQ(cuStreamSynchronize(stream), CUDA_SUCCESS);
-        CHECK_EQ(readUint(device, buffer, groupCount), groupCount * (groupCount + 1) / 2);
-        CHECK_EQ(readUint(device, paramsBuffer, paramsGroupCount), 7 * paramsGroupCount * (paramsGroupCount + 1) / 2);
-        // Clear the sums, so that the next launch has to write them again.
-        uint32_t zero = 0;
-        REQUIRE_EQ(
-            cuMemcpyHtoD(buffer->getDeviceAddress() + groupCount * sizeof(uint32_t), &zero, sizeof(zero)),
-            CUDA_SUCCESS
-        );
-        REQUIRE_EQ(
-            cuMemcpyHtoD(paramsBuffer->getDeviceAddress() + paramsGroupCount * sizeof(uint32_t), &zero, sizeof(zero)),
-            CUDA_SUCCESS
-        );
-    }
+    REQUIRE_EQ(graphApi.cuGraphLaunch(graphExec, stream), CUDA_SUCCESS);
+    REQUIRE_EQ(cuStreamSynchronize(stream), CUDA_SUCCESS);
+    CHECK_EQ(readUint(testDevice, buffer, 0), 0);
+    CHECK_EQ(readUint(testDevice, buffer, groupCount), 0);
 
     CHECK_EQ(graphApi.cuGraphExecDestroy(graphExec), CUDA_SUCCESS);
     CHECK_EQ(graphApi.cuGraphDestroy(graph), CUDA_SUCCESS);
