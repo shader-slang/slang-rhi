@@ -64,12 +64,12 @@ public:
     virtual Result submitInternal(ICommandBuffer* commandBuffer) { return submit(commandBuffer); }
 
     /// Handles what is common to all backends (ID 0, submissions that are already complete, IDs that were
-    /// never returned by submit(), a timeout of 0), then calls `waitForSubmissionImpl()`.
+    /// never returned by submit()), then calls `waitForSubmissionImpl()`.
     virtual SLANG_NO_THROW Result SLANG_MCALL waitForSubmission(uint64_t id, uint64_t timeout) override;
 
     /// Wait until the submission with the given ID has completed.
-    /// Only called for an ID of a submission that was made and that was not complete when checked,
-    /// and with a timeout other than 0.
+    /// Only called for an ID of a submission that was made and that was not complete when checked.
+    /// The timeout can be 0, in which case this must not block.
     /// The default implementation polls `getCompletedSubmissionID()`. Backends that can block on the
     /// submission override this.
     virtual Result waitForSubmissionImpl(uint64_t id, uint64_t timeout);

@@ -1280,11 +1280,9 @@ Result CommandQueueImpl::updateLastFinishedID()
         }
         else if (result != CUDA_ERROR_NOT_READY)
         {
-            // Unexpected error - assert in debug builds to catch bugs
-            // Don't fail in release to avoid deadlocks during cleanup
-            SLANG_RHI_ASSERT_FAILURE("Unexpected cuStreamQuery error");
+            // CUDA_ERROR_NOT_READY means work is still pending. Anything else is an error.
+            SLANG_CUDA_RETURN_ON_FAIL_REPORT(result, this);
         }
-        // CUDA_ERROR_NOT_READY means work is still pending - that's fine, we're async
     }
 
     return SLANG_OK;

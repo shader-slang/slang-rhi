@@ -164,6 +164,7 @@ GPU_TEST_CASE("submission-id-concurrent-query", ALL & ~D3D11 & ~WGPU)
     std::atomic<uint64_t> lastSubmittedId{0};
     std::atomic<bool> done{false};
     std::atomic<bool> failed{false};
+    std::atomic<uint32_t> iterations{0};
 
     uint64_t baseId = submitClear(queue, buffer);
     lastSubmittedId = baseId;
@@ -194,6 +195,7 @@ GPU_TEST_CASE("submission-id-concurrent-query", ALL & ~D3D11 & ~WGPU)
                         failed = true;
                     lastCompletedId = completedId;
                 }
+                iterations++;
             }
         }
     );
@@ -219,10 +221,16 @@ GPU_TEST_CASE("submission-id-concurrent-query", ALL & ~D3D11 & ~WGPU)
             lastSubmittedId = id;
         }
         REQUIRE_CALL(queue->waitForSubmission(lastSubmittedId, kTimeoutInfinite));
+
+        // Make sure the thread has queried and waited at least once after all submissions were made.
+        uint32_t startIterations = iterations;
+        while (iterations < startIterations + 2 && !failed)
+            std::this_thread::yield();
     }
     uint64_t finalId = lastSubmittedId;
 
     CHECK(!failed);
+    CHECK(iterations > 0);
 
     uint64_t completedId = 0;
     REQUIRE_CALL(queue->getCompletedSubmissionID(&completedId));

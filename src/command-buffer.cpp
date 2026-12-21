@@ -27,9 +27,9 @@ Result CommandQueue::waitForSubmission(uint64_t id, uint64_t timeout)
         return SLANG_OK;
     if (id > m_lastSubmittedID)
         return SLANG_E_INVALID_ARG;
-    if (timeout == 0)
-        return SLANG_E_TIME_OUT;
 
+    // A timeout of 0 is passed on as well: the backend can know more about the submission than
+    // getCompletedSubmissionID() reports (e.g. that it failed).
     return waitForSubmissionImpl(id, timeout);
 }
 

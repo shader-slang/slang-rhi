@@ -2275,6 +2275,10 @@ Result CommandQueueImpl::getCompletedSubmissionID(uint64_t* outID)
 
 Result CommandQueueImpl::waitForSubmissionImpl(uint64_t id, uint64_t timeout)
 {
+    // The caller has just checked that the submission is not complete.
+    if (timeout == 0)
+        return SLANG_E_TIME_OUT;
+
     if (timeout == kTimeoutInfinite)
     {
         // Passing a null event blocks until the fence reaches the value.
