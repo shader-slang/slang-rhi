@@ -99,6 +99,8 @@ Result ShaderProgramImpl::compileEntryPoint(Device* device, CompiledEntryPoint& 
     if (device->m_persistentShaderCache)
     {
         // v2: used-binding records are indexed by register space (bind group), not by layout enumeration order.
+        // A v1 artifact for a shader with a register-space gap would mark the wrong groups as used, so v1
+        // artifacts must miss.
         SHA1 hash("slang-rhi.wgpu.shader-artifact.v2");
         hash.update(entryPoint.cacheKey->getBufferPointer(), entryPoint.cacheKey->getBufferSize());
         auto digest = hash.getDigest();

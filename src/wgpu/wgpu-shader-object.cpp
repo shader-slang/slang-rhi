@@ -177,6 +177,8 @@ Result BindingDataBuilder::bindAsRoot(
     m_bindGroupLayouts = specializedLayout->m_bindGroupLayouts;
     m_rootLayout = specializedLayout;
 
+    // The binding-side mirror of `addChildDescriptorSetsRec(this, m_globalSpace)`:
+    // the root's sub-object offsets are relative to the global scope's element.
     BindingOffset offset = {};
     offset.space = specializedLayout->m_globalSpace;
 
@@ -230,12 +232,15 @@ Result BindingDataBuilder::allocateDescriptorSets(
 )
 {
     // Place each set at the object's base bind group (`offset.bindingSet`)
-    // plus its space, as `RootShaderObjectLayoutImpl::addAllDescriptorSetsRec`
+    // plus its space, as `RootShaderObjectLayoutImpl::addOwnDescriptorSets`
     // does for the layouts.
     const auto& descriptorSets = specializedLayout->getOwnDescriptorSets();
     for (size_t i = 0; i < descriptorSets.size(); ++i)
     {
         size_t set = size_t(offset.bindingSet) + descriptorSets[i].space;
+        // The layout placed every set the same way, so this cannot fire unless
+        // the layout and binding sides disagree.
+        SLANG_RHI_ASSERT(set < m_bindGroupLayouts.size());
         if (set >= m_bindGroupLayouts.size())
             return SLANG_FAIL;
         if (m_entries.size() <= set)
