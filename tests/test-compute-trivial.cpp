@@ -187,7 +187,7 @@ void testRegisterSpaces(IDevice* device, const char* source, std::vector<Registe
 // Resources declared in an explicit register space that leaves lower spaces empty.
 // The shader uses bind group 1 (and 3) with nothing in groups 0 and 2, so the pipeline
 // layout and bind groups must keep the empty groups in place.
-GPU_TEST_CASE("compute-explicit-register-space", WGPU)
+GPU_TEST_CASE("compute-explicit-register-space", WGPU | D3D12)
 {
     const char* source = R"(
         RWStructuredBuffer<uint> result : register(u0, space1);
@@ -258,4 +258,46 @@ GPU_TEST_CASE("compute-explicit-register-space-entry-point-parameter-block", WGP
         }
     )";
     testRegisterSpaces(device, source, {{"a", false, 1234}, {"epb.b", true, 5678}});
+}
+
+// A parameter block nested in another, after a register-space gap: the inner block's
+// space is the outer block's plus the outer element's own space.
+GPU_TEST_CASE("compute-explicit-register-space-nested-parameter-block", WGPU | D3D12)
+{
+    const char* source = R"(
+        struct X { RWStructuredBuffer<uint> b; }
+        struct Outer { RWStructuredBuffer<uint> o; ParameterBlock<X> inner; }
+        RWStructuredBuffer<uint> a : register(u0, space1);
+        ParameterBlock<Outer> pb;
+        [shader("compute")]
+        [numthreads(1, 1, 1)]
+        void computeMain(uint3 tid: SV_DispatchThreadID)
+        {
+            a[0] = 1234;
+            pb.o[0] = 4321;
+            pb.inner.b[0] = 5678;
+        }
+    )";
+    testRegisterSpaces(device, source, {{"a", false, 1234}, {"pb.o", false, 4321}, {"pb.inner.b", false, 5678}});
+}
+
+// An ordinary global makes Slang wrap the global scope in a constant buffer with its
+// own register space; a parameter block after a register-space gap must still land
+// in the group Slang gives it.
+GPU_TEST_CASE("compute-explicit-register-space-ordinary-global", WGPU | D3D12)
+{
+    const char* source = R"(
+        struct X { RWStructuredBuffer<uint> b; }
+        uniform uint k;
+        RWStructuredBuffer<uint> a : register(u0, space1);
+        ParameterBlock<X> pb;
+        [shader("compute")]
+        [numthreads(1, 1, 1)]
+        void computeMain(uint3 tid: SV_DispatchThreadID)
+        {
+            a[0] = 1234 + k;
+            pb.b[0] = 5678 + k;
+        }
+    )";
+    testRegisterSpaces(device, source, {{"a", false, 1234}, {"pb.b", false, 5678}});
 }
