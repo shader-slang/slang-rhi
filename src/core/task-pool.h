@@ -12,6 +12,8 @@ public:
     ITaskPool* getInterface(const Guid& guid);
 
 public:
+    virtual SLANG_NO_THROW uint32_t SLANG_MCALL getWorkerCount() override;
+
     virtual SLANG_NO_THROW TaskHandle SLANG_MCALL submitTask(
         void (*func)(void*),
         void* payload,
@@ -41,6 +43,8 @@ public:
 public:
     ThreadedTaskPool(int workerCount = -1);
     ~ThreadedTaskPool() override;
+
+    virtual SLANG_NO_THROW uint32_t SLANG_MCALL getWorkerCount() override;
 
     virtual SLANG_NO_THROW TaskHandle SLANG_MCALL submitTask(
         void (*func)(void*),

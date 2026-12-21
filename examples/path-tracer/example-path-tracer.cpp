@@ -11,6 +11,8 @@
 
 #include <slang-rhi/acceleration-structure-utils.h>
 
+#include <algorithm>
+
 namespace {
 
 using namespace rhi;

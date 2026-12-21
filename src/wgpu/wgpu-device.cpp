@@ -9,6 +9,7 @@
 #include "core/common.h"
 #include "core/deferred.h"
 
+#include <algorithm>
 #include <vector>
 
 namespace rhi::wgpu {
@@ -266,6 +267,10 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     {
         addFeature(Feature::WaveOps);
     }
+    if (api.wgpuDeviceHasFeature(m_ctx.device, WGPUFeatureName_TextureFormatsTier2))
+    {
+        addFeature(Feature::TextureFormatsTier2);
+    }
 
     addCapability(Capability::wgsl);
 
@@ -303,6 +308,7 @@ void DeviceImpl::initializeFormatSupport()
     bool supportFloat32Blendable = true; // api.wgpuDeviceHasFeature(m_ctx.device, WGPUFeatureName_Float32Blendable);
     bool supportRG11B10UfloatRenderable =
         api.wgpuDeviceHasFeature(m_ctx.device, WGPUFeatureName_RG11B10UfloatRenderable);
+    bool supportTextureFormatsTier2 = api.wgpuDeviceHasFeature(m_ctx.device, WGPUFeatureName_TextureFormatsTier2);
 
     // clang-format off
 #define FLOAT               0x0001 // GPUTextureSampleType "float"
@@ -341,6 +347,32 @@ void DeviceImpl::initializeFormatSupport()
         if (format == Format::R11G11B10Float)
         {
             flags |= supportRG11B10UfloatRenderable ? (RENDER | BLENDABLE | MULTISAMPLING | RESOLVE) : 0;
+        }
+        if (supportTextureFormatsTier2)
+        {
+            // Formats that "texture-formats-tier2" makes usable as read-write storage textures.
+            switch (format)
+            {
+            case Format::R8Unorm:
+            case Format::R8Uint:
+            case Format::R8Sint:
+            case Format::R16Uint:
+            case Format::R16Sint:
+            case Format::R16Float:
+            case Format::RGBA8Unorm:
+            case Format::RGBA8Uint:
+            case Format::RGBA8Sint:
+            case Format::RGBA16Uint:
+            case Format::RGBA16Sint:
+            case Format::RGBA16Float:
+            case Format::RGBA32Uint:
+            case Format::RGBA32Sint:
+            case Format::RGBA32Float:
+                flags |= STORAGE_RW;
+                break;
+            default:
+                break;
+            }
         }
 
         FormatSupport support = FormatSupport::None;
@@ -511,28 +543,8 @@ Result DeviceImpl::readBuffer(IBuffer* buffer, Offset offset, Size size, void* o
     SLANG_RHI_DEFERRED({ m_ctx.api.wgpuQueueRelease(queue); });
     m_ctx.api.wgpuQueueSubmit(queue, 1, &commandBuffer);
 
-    // Wait for the command buffer to finish executing
-    {
-        WGPUQueueWorkDoneStatus status = WGPUQueueWorkDoneStatus(0);
-        WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
-        callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
-#if !SLANG_WASM
-        callbackInfo.callback = [](WGPUQueueWorkDoneStatus status_, void* userdata1, void* userdata2)
-#else
-        callbackInfo.callback = [](WGPUQueueWorkDoneStatus status_, WGPUStringView, void* userdata1, void* userdata2)
-#endif
-        {
-            *(WGPUQueueWorkDoneStatus*)userdata1 = status_;
-        };
-        callbackInfo.userdata1 = &status;
-        WGPUFuture future = m_ctx.api.wgpuQueueOnSubmittedWorkDone(queue, callbackInfo);
-        WGPUWaitStatus waitStatus = wgpu::wait(m_ctx, future);
-        if (waitStatus != WGPUWaitStatus_Success || status != WGPUQueueWorkDoneStatus_Success)
-        {
-            return SLANG_FAIL;
-        }
-    }
-
+    // Mapping waits for the submitted copy into the staging buffer; no separate
+    // queue-wide wait is needed.
     // Map the staging buffer
     {
         WGPUMapAsyncStatus status = WGPUMapAsyncStatus(0);

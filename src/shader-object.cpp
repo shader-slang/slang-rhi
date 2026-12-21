@@ -4,6 +4,12 @@
 
 namespace rhi {
 
+/// Sub-object ranges with these binding types hold the element objects of a structured buffer.
+static bool isStructuredBufferBindingType(slang::BindingType bindingType)
+{
+    return bindingType == slang::BindingType::RawBuffer || bindingType == slang::BindingType::MutableRawBuffer;
+}
+
 // ----------------------------------------------------------------------------
 // Block allocators
 // ----------------------------------------------------------------------------
@@ -51,6 +57,13 @@ IShaderObject* ShaderObject::getInterface(const Guid& guid)
 slang::TypeLayoutReflection* ShaderObject::getElementTypeLayout()
 {
     return m_layout->getElementTypeLayout();
+}
+
+slang::IComponentType* ShaderObject::getSlangComponentType()
+{
+    if (m_slangOwner)
+        return m_slangOwner.get();
+    return m_shaderProgram ? m_shaderProgram->getSlangComponentType() : nullptr;
 }
 
 ShaderObjectContainerType ShaderObject::getContainerType()
@@ -130,8 +143,41 @@ Result ShaderObject::getObject(const ShaderOffset& offset, IShaderObject** outOb
     if (offset.bindingRangeIndex >= m_layout->getBindingRangeCount())
         return SLANG_E_INVALID_ARG;
     const auto& bindingRange = m_layout->getBindingRange(offset.bindingRangeIndex);
+    uint32_t objectIndex = bindingRange.subObjectIndex + offset.bindingArrayIndex;
+    if (objectIndex >= m_objects.size())
+        return SLANG_E_INVALID_ARG;
 
-    returnComPtrCopy(outObject, m_objects[bindingRange.subObjectIndex + offset.bindingArrayIndex]);
+    // Sub-objects for structured buffer ranges are only created when requested (see `init`).
+    if (!m_objects[objectIndex] && isStructuredBufferBindingType(bindingRange.bindingType))
+    {
+        for (uint32_t subObjectRangeIndex = 0; subObjectRangeIndex < m_layout->getSubObjectRangeCount();
+             ++subObjectRangeIndex)
+        {
+            if (m_layout->getSubObjectRange(subObjectRangeIndex).bindingRangeIndex != offset.bindingRangeIndex)
+                continue;
+            ShaderObjectLayout* subObjectLayout = m_layout->getSubObjectRangeLayout(subObjectRangeIndex);
+            if (!subObjectLayout)
+                break;
+            RefPtr<ShaderObject> subObject;
+            SLANG_RETURN_ON_FAIL(
+                ShaderObject::create(m_device, subObjectLayout, subObject.writeRef(), m_shaderProgram, m_slangOwner)
+            );
+            if (m_finalized)
+                SLANG_RETURN_ON_FAIL(subObject->finalize());
+            m_objects[objectIndex] = subObject;
+            break;
+        }
+    }
+
+    // The slot can be empty, e.g. an existential field that has not been set, or a structured
+    // buffer for which the layout has no sub-object range.
+    if (!m_objects[objectIndex])
+    {
+        *outObject = nullptr;
+        return SLANG_OK;
+    }
+
+    returnComPtrCopy(outObject, m_objects[objectIndex]);
     return SLANG_OK;
 }
 
@@ -140,9 +186,11 @@ Result ShaderObject::setObject(const ShaderOffset& offset, IShaderObject* object
     if (m_finalized)
         return SLANG_FAIL;
 
-    incrementVersion();
-
     ShaderObject* subObject = checked_cast<ShaderObject*>(object);
+    if (subObject && m_layout->m_slangSession.get() != subObject->m_layout->m_slangSession.get())
+        return SLANG_E_INVALID_ARG;
+
+    incrementVersion();
     // There are three different cases in `setObject`.
     // 1. `this` object represents a StructuredBuffer, and `object` is an
     //    element to be written into the StructuredBuffer.
@@ -479,18 +527,20 @@ Result ShaderObject::create(
     Device* device,
     ShaderObjectLayout* layout,
     ShaderObject** outShaderObject,
-    ShaderProgram* program
+    ShaderProgram* program,
+    slang::IComponentType* slangOwner
 )
 {
     RefPtr<ShaderObject> shaderObject = new ShaderObject(device);
-    SLANG_RETURN_ON_FAIL(shaderObject->init(layout, program));
+    SLANG_RETURN_ON_FAIL(shaderObject->init(layout, program, slangOwner));
     returnRefPtr(outShaderObject, shaderObject);
     return SLANG_OK;
 }
 
-Result ShaderObject::init(ShaderObjectLayout* layout, ShaderProgram* program)
+Result ShaderObject::init(ShaderObjectLayout* layout, ShaderProgram* program, slang::IComponentType* slangOwner)
 {
     m_shaderProgram = program;
+    m_slangOwner = slangOwner;
     m_layout = layout;
 
     // If the layout tells us that there is any uniform data,
@@ -541,16 +591,27 @@ Result ShaderObject::init(ShaderObjectLayout* layout, ShaderProgram* program)
         //
         if (!subObjectLayout)
             continue;
+
+        const auto& bindingRange = layout->getBindingRange(subObjectRange.bindingRangeIndex);
+
+        // Sub-objects of structured buffer ranges are only needed when the application
+        // builds the buffer contents through `getObject()`, which creates them on demand.
+        // Binding never uses them, and creating one per element on every root object
+        // (i.e. on every `bindPipeline`) is expensive.
+        //
+        if (isStructuredBufferBindingType(bindingRange.bindingType))
+            continue;
+
         //
         // Otherwise, we will allocate a sub-object to fill
         // in each entry in this range, based on the layout
         // information we already have.
-
-        const auto& bindingRange = layout->getBindingRange(subObjectRange.bindingRangeIndex);
         for (uint32_t i = 0; i < bindingRange.count; ++i)
         {
             RefPtr<ShaderObject> subObject;
-            SLANG_RETURN_ON_FAIL(ShaderObject::create(m_device, subObjectLayout, subObject.writeRef(), program));
+            SLANG_RETURN_ON_FAIL(
+                ShaderObject::create(m_device, subObjectLayout, subObject.writeRef(), program, slangOwner)
+            );
             m_objects[bindingRange.subObjectIndex + i] = subObject;
         }
     }
@@ -588,7 +649,10 @@ Result ShaderObject::collectSpecializationArgs(ExtendedShaderObjectTypeList& arg
             uint32_t objectIndex = bindingRange.subObjectIndex + subObjectIndexInRange;
             auto subObject = m_objects[objectIndex];
 
-            if (!subObject)
+            // Structured buffer sub-objects are created on demand, so a missing one can still
+            // have user-provided specialization arguments.
+            bool isStructuredBuffer = isStructuredBufferBindingType(bindingRange.bindingType);
+            if (!subObject && !isStructuredBuffer)
                 continue;
 
             if (objectIndex < m_userProvidedSpecializationArgs.size() && m_userProvidedSpecializationArgs[objectIndex])
@@ -596,6 +660,11 @@ Result ShaderObject::collectSpecializationArgs(ExtendedShaderObjectTypeList& arg
                 args.addRange(*m_userProvidedSpecializationArgs[objectIndex]);
                 continue;
             }
+
+            // An uncreated structured buffer sub-object contributes no type arguments,
+            // the same as an empty one.
+            if (!subObject)
+                continue;
 
             switch (bindingRange.bindingType)
             {
@@ -648,7 +717,7 @@ Result ShaderObject::collectSpecializationArgs(ExtendedShaderObjectTypeList& arg
                 {
                     if (args[i + oldArgsCount].componentID != typeArgs[i].componentID)
                     {
-                        auto dynamicType = m_device->m_slangContext.session->getDynamicType();
+                        auto dynamicType = m_layout->m_slangSession->getDynamicType();
                         args.componentIDs[i + oldArgsCount] = m_device->m_shaderCache.getComponentId(dynamicType);
                         args.components[i + oldArgsCount] = slang::SpecializationArg::fromType(dynamicType);
                     }
@@ -711,11 +780,13 @@ Result ShaderObject::getSpecializedShaderObjectType(ExtendedShaderObjectType* ou
     }
     else
     {
-        m_shaderObjectType.slangType = m_device->m_slangContext.session->specializeType(
+        m_shaderObjectType.slangType = m_layout->m_slangSession->specializeType(
             _getElementTypeLayout()->getType(),
             specializationArgs.components.data(),
             specializationArgs.getCount()
         );
+        if (!m_shaderObjectType.slangType)
+            return SLANG_FAIL;
         m_shaderObjectType.componentID = m_device->m_shaderCache.getComponentId(m_shaderObjectType.slangType);
     }
     *outType = m_shaderObjectType;
@@ -766,7 +837,7 @@ void ShaderObject::setSpecializationArgsForContainerElement(ExtendedShaderObject
         {
             if (m_structuredBufferSpecializationArgs[i].componentID != specializationArgs[i].componentID)
             {
-                auto dynamicType = m_device->m_slangContext.session->getDynamicType();
+                auto dynamicType = m_layout->m_slangSession->getDynamicType();
                 m_structuredBufferSpecializationArgs.componentIDs[i] =
                     m_device->m_shaderCache.getComponentId(dynamicType);
                 m_structuredBufferSpecializationArgs.components[i] = slang::SpecializationArg::fromType(dynamicType);
@@ -847,7 +918,7 @@ Result RootShaderObject::create(Device* device, ShaderProgram* program, RootShad
 Result RootShaderObject::init(ShaderProgram* program)
 {
     ShaderObjectLayout* layout = program->getRootShaderObjectLayout();
-    SLANG_RETURN_ON_FAIL(ShaderObject::init(layout, program));
+    SLANG_RETURN_ON_FAIL(ShaderObject::init(layout, program, nullptr));
     for (uint32_t entryPointIndex = 0; entryPointIndex < layout->getEntryPointCount(); entryPointIndex++)
     {
         ShaderObjectLayout* entryPointLayout = layout->getEntryPointLayout(entryPointIndex);

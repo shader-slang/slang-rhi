@@ -22,6 +22,12 @@
 #define SLANG_RHI_API
 #endif // SLANG_RHI_SHARED
 
+#if defined(SLANG_RHI_SUPPRESS_DEPRECATED_WARNINGS)
+#define SLANG_RHI_DEPRECATED(message)
+#else
+#define SLANG_RHI_DEPRECATED(message) [[deprecated(message)]]
+#endif
+
 // Needed for building on cygwin with gcc
 #undef Always
 #undef None
@@ -123,6 +129,7 @@ enum class DeviceType
     x(Rasterization,                            "rasterization"                                 ) \
     x(Barycentrics,                             "barycentrics"                                  ) \
     x(MultiView,                                "multi-view"                                    ) \
+    x(ViewportArrayIndex,                       "viewport-array-index"                          ) \
     x(RasterizerOrderedViews,                   "rasterizer-ordered-views"                      ) \
     x(ConservativeRasterization,                "conservative-rasterization"                    ) \
     x(CustomBorderColor,                        "custom-border-color"                           ) \
@@ -177,9 +184,11 @@ enum class DeviceType
     x(ConservativeRasterization3,               "conservative-rasterization-3"                  ) \
     x(ProgrammableSamplePositions1,             "programmable-sample-positions-1"               ) \
     x(ProgrammableSamplePositions2,             "programmable-sample-positions-2"               ) \
+    x(LinearAlgebra1,                           "linear-algebra-1"                              ) \
     /* Vulkan specific features */                                                                \
     x(ShaderResourceMinLod,                     "shader-resource-min-lod"                       ) \
     x(ShaderAbort,                              "shader-abort"                                  ) \
+    x(SubgroupPartitionedEXT,                   "subgroup-partitioned-ext"                      ) \
     /* VK_NV_cooperative_matrix2 subfeatures (reported independently) */                         \
     x(CooperativeMatrixReductions,              "cooperative-matrix-reductions"                 ) \
     x(CooperativeMatrixConversions,             "cooperative-matrix-conversions"                ) \
@@ -190,7 +199,9 @@ enum class DeviceType
     x(ArgumentBufferTier2,                      "argument-buffer-tier-2"                        ) \
     x(ResidencySet,                             "residency-set"                                 ) \
     /* CUDA specific features */                                                                  \
-    x(AtomicBfloat16,                           "atomic-bfloat16"                               )
+    x(AtomicBfloat16,                           "atomic-bfloat16"                               ) \
+    /* WebGPU specific features */                                                                \
+    x(TextureFormatsTier2,                      "texture-formats-tier2"                         )
 // clang-format on
 
 #define SLANG_RHI_FEATURE_X(e, _) e,
@@ -322,6 +333,7 @@ struct ShaderProgramDesc
 
     // An array of Slang entry points. The size of the array must be `slangEntryPointCount`.
     // Each element must define only 1 Slang EntryPoint.
+    // The global scope and all entry points must come from the same Slang session.
     slang::IComponentType** slangEntryPoints = nullptr;
 
     // Number of separate entry point components in the `slangEntryPoints` array to link in.
@@ -339,6 +351,15 @@ class IShaderProgram : public ISlangUnknown
 public:
     virtual SLANG_NO_THROW const ShaderProgramDesc& SLANG_MCALL getDesc() = 0;
     virtual SLANG_NO_THROW Result SLANG_MCALL getCompilationReport(ISlangBlob** outReportBlob) = 0;
+
+    /// Returns the linked Slang component used for program reflection.
+    /// With SeparateEntryPointCompilation this returns the original global scope, which may be null.
+    ///
+    /// The returned pointer is borrowed and remains valid while this shader program is alive.
+    /// It can be passed as the owner to `IDevice::createShaderObjectFromType()` or
+    /// `IDevice::createShaderObjectFromTypeLayout()`.
+    virtual SLANG_NO_THROW slang::IComponentType* SLANG_MCALL getSlangComponentType() = 0;
+
     virtual SLANG_NO_THROW slang::TypeReflection* SLANG_MCALL findTypeByName(const char* name) = 0;
 };
 
@@ -572,6 +593,7 @@ enum class ResourceState
     AccelerationStructureRead,
     AccelerationStructureWrite,
     AccelerationStructureBuildInput,
+    AccelerationStructureBuildScratch,
     MicromapBuildInput,
     MicromapRead,
     MicromapWrite,
@@ -1933,11 +1955,18 @@ class IShaderObject : public ISlangUnknown
 
 public:
     virtual SLANG_NO_THROW slang::TypeLayoutReflection* SLANG_MCALL getElementTypeLayout() = 0;
+
+    /// Returns the component owning the reflection exposed by getElementTypeLayout().
+    /// The pointer is borrowed for the lifetime of this shader object (or the current pipeline
+    /// binding for a transient root). Returns null for objects created without a component.
+    virtual SLANG_NO_THROW slang::IComponentType* SLANG_MCALL getSlangComponentType() = 0;
+
     virtual SLANG_NO_THROW ShaderObjectContainerType SLANG_MCALL getContainerType() = 0;
     virtual SLANG_NO_THROW uint32_t SLANG_MCALL getEntryPointCount() = 0;
     virtual SLANG_NO_THROW Result SLANG_MCALL getEntryPoint(uint32_t index, IShaderObject** outEntryPoint) = 0;
     virtual SLANG_NO_THROW Result SLANG_MCALL setData(const ShaderOffset& offset, const void* data, Size size) = 0;
     virtual SLANG_NO_THROW Result SLANG_MCALL getObject(const ShaderOffset& offset, IShaderObject** outObject) = 0;
+    /// A bound child must use the same Slang session as its parent.
     virtual SLANG_NO_THROW Result SLANG_MCALL setObject(const ShaderOffset& offset, IShaderObject* object) = 0;
     virtual SLANG_NO_THROW Result SLANG_MCALL setBinding(const ShaderOffset& offset, const Binding& binding) = 0;
     virtual SLANG_NO_THROW Result SLANG_MCALL setDescriptorHandle(
@@ -1952,7 +1981,9 @@ public:
 
     /// Manually overrides the specialization argument for the sub-object binding at `offset`.
     /// Specialization arguments are passed to the shader compiler to specialize the type
-    /// of interface-typed shader parameters.
+    /// of interface-typed shader parameters. Type arguments must belong to the same Slang
+    /// session as this shader object's layout. The caller must keep the argument types
+    /// alive until all uses of these specialization arguments have completed.
     virtual SLANG_NO_THROW Result SLANG_MCALL setSpecializationArgs(
         const ShaderOffset& offset,
         const slang::SpecializationArg* args,
@@ -2560,8 +2591,11 @@ struct SamplePosition
 struct RenderState
 {
     uint32_t stencilRef = 0;
+    /// Constant blend color (RGBA), used by BlendFactor::BlendColor and BlendFactor::InvBlendColor.
+    float blendConstant[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     Viewport viewports[16];
     uint32_t viewportCount = 0;
+    /// One per viewport: scissorRectCount must equal viewportCount.
     ScissorRect scissorRects[16];
     uint32_t scissorRectCount = 0;
     BufferOffsetPair vertexBuffers[16];
@@ -3431,26 +3465,6 @@ struct AdapterInfo
     AdapterLUID luid;
 };
 
-// Deprecated
-class AdapterList
-{
-public:
-    AdapterList(ISlangBlob* blob)
-        : m_blob(blob)
-    {
-    }
-
-    const AdapterInfo* getAdapters() const
-    {
-        return reinterpret_cast<const AdapterInfo*>(m_blob ? m_blob->getBufferPointer() : nullptr);
-    }
-
-    uint32_t getCount() const { return (uint32_t)(m_blob ? m_blob->getBufferSize() / sizeof(AdapterInfo) : 0); }
-
-private:
-    ComPtr<ISlangBlob> m_blob;
-};
-
 class IAdapter
 {
 public:
@@ -3558,10 +3572,25 @@ public:
     ) = 0;
 };
 
+/// Provides the slang global session to device initialization (see SlangDesc::slangGlobalSessionProvider).
+class ISlangGlobalSessionProvider
+{
+public:
+    /// Called at most once per createDevice call, on the thread creating the device. May block, for example while
+    /// another thread creates the global session. Writes a new reference to the global session to outGlobalSession,
+    /// which the device takes ownership of. Returning a failure fails device creation.
+    virtual SLANG_NO_THROW Result SLANG_MCALL getSlangGlobalSession(slang::IGlobalSession** outGlobalSession) = 0;
+};
+
 struct SlangDesc
 {
     /// (optional) A slang global session object, if null a new one will be created.
     slang::IGlobalSession* slangGlobalSession = nullptr;
+
+    /// (optional) Provides the slang global session if slangGlobalSession is null. Device initialization asks for it
+    /// only when it first needs it, after creating the native device, so the application can create the global
+    /// session in parallel to creating the device.
+    ISlangGlobalSessionProvider* slangGlobalSessionProvider = nullptr;
 
     SlangMatrixLayoutMode defaultMatrixLayoutMode = SLANG_MATRIX_LAYOUT_ROW_MAJOR;
 
@@ -3637,14 +3666,16 @@ struct DeviceDesc
     DeviceType deviceType = DeviceType::Default;
     // The device's handles (if they exist) and their associated API. For D3D12, this contains a single
     // NativeHandle for the ID3D12Device. For Vulkan, the first NativeHandle is the VkInstance, the second is the
-    // VkPhysicalDevice, and the third is the VkDevice.
+    // VkPhysicalDevice, and the third is the VkDevice. The Vulkan backend requires Vulkan 1.3: the VkInstance
+    // must be created with apiVersion 1.3 or newer, and the physical device must support Vulkan 1.3.
+    // Importing a VkDevice requires VulkanDeviceExtendedDesc::existingDeviceCreateInfo, which describes the extensions
+    // and features it was created with. An existing VkDevice must have the Vulkan 1.2 timelineSemaphore and the Vulkan
+    // 1.3 synchronization2 and dynamicRendering features enabled.
     // For CUDA, this contains a handle for the device and/or a handle for the context. If context is provided,
     // device is ignored (and retreived from context). If only device is provided, a context is created for it.
     DeviceNativeHandles existingDeviceHandles;
     // Adapter to use.
     IAdapter* adapter = nullptr;
-    // LUID of the adapter to use (deprecated).
-    const AdapterLUID* adapterLUID = nullptr;
     // Number of required features.
     uint32_t requiredFeatureCount = 0;
     // Array of required features, whose size is `requiredFeatureCount`.
@@ -3711,7 +3742,13 @@ struct DeviceDesc
     bool enableRayTracing = true;
 
     /// Size of a page in staging heap.
+    /// Allocations larger than a page get a dedicated page (rounded up to a multiple of the page size).
     Size stagingHeapPageSize = 16 * 1024 * 1024;
+
+    /// Maximum amount of empty staging memory (in bytes) each staging heap keeps around for reuse.
+    /// Empty pages beyond this budget are released, least recently used first.
+    /// Retaining pages avoids re-creating staging buffers for repeated large uploads/readbacks.
+    Size stagingHeapRetainSize = 256 * 1024 * 1024;
 
     // Configuration for bindless resources.
     BindlessDesc bindless = {};
@@ -3827,6 +3864,10 @@ public:
         ITexture** outTexture
     ) = 0;
 
+    /// Create a texture from a shared handle exported by another device (see ITexture::getSharedHandle).
+    /// The handle must refer to memory that was allocated for this texture alone (on Vulkan, a
+    /// dedicated allocation using VkMemoryDedicatedAllocateInfo; on D3D12, a committed resource).
+    /// Textures exported by slang-rhi always meet this requirement.
     virtual SLANG_NO_THROW Result SLANG_MCALL createTextureFromSharedHandle(
         NativeHandle handle,
         const TextureDesc& desc,
@@ -3854,6 +3895,8 @@ public:
         IBuffer** outBuffer
     ) = 0;
 
+    /// Create a buffer from a shared handle exported by another device (see IBuffer::getSharedHandle).
+    /// The same dedicated memory requirement as for createTextureFromSharedHandle() applies.
     virtual SLANG_NO_THROW Result SLANG_MCALL createBufferFromSharedHandle(
         NativeHandle handle,
         const BufferDesc& desc,
@@ -3942,6 +3985,10 @@ public:
         return queue;
     }
 
+    /// Creates a shader object from a type owned by `slangSession`.
+    ///
+    /// Pass the session that owns `type`. Passing null is deprecated and selects
+    /// the device session for compatibility.
     virtual SLANG_NO_THROW Result SLANG_MCALL createShaderObject(
         slang::ISession* slangSession,
         slang::TypeReflection* type,
@@ -3949,15 +3996,22 @@ public:
         IShaderObject** outObject
     ) = 0;
 
+    /// Deprecated: assumes `type` belongs to the device's internal Slang session.
+    /// Passing a program-derived type can invoke Slang with objects from different
+    /// sessions and cause undefined behavior. Use `createShaderObjectFromType()` or
+    /// pass the exact originating session to `createShaderObject()`.
+    SLANG_RHI_DEPRECATED("Use createShaderObjectFromType(owner, ...) or pass the originating ISession explicitly.")
     inline Result createShaderObject(
         slang::TypeReflection* type,
         ShaderObjectContainerType container,
         IShaderObject** outObject
     )
     {
-        return createShaderObject(getSlangSession(), type, container, outObject);
+        return createShaderObject(nullptr, type, container, outObject);
     }
 
+    /// Deprecated: assumes `type` belongs to the device's internal Slang session.
+    SLANG_RHI_DEPRECATED("Use createShaderObjectFromType(owner, ...) or pass the originating ISession explicitly.")
     inline ComPtr<IShaderObject> createShaderObject(
         slang::TypeReflection* type,
         ShaderObjectContainerType container = ShaderObjectContainerType::None
@@ -3968,7 +4022,55 @@ public:
         return object;
     }
 
+    /// Creates a shader object from a program-derived type.
+    ///
+    /// `slangOwner` must be the component from which `type` was obtained. The
+    /// resulting shader object retains the component and uses its session for layout,
+    /// specialization, and conformance operations.
+    virtual SLANG_NO_THROW Result SLANG_MCALL createShaderObjectFromType(
+        slang::IComponentType* slangOwner,
+        slang::TypeReflection* type,
+        ShaderObjectContainerType container,
+        IShaderObject** outObject
+    ) = 0;
+
+    /// Creates a shader object from a type reflected from `program->getSlangComponentType()`.
+    /// Both the program and its component must be non-null. For a type reflected from
+    /// a separately compiled entry point, pass the owning Slang component directly.
+    inline Result createShaderObjectFromType(
+        IShaderProgram* program,
+        slang::TypeReflection* type,
+        ShaderObjectContainerType container,
+        IShaderObject** outObject
+    )
+    {
+        return createShaderObjectFromType(
+            program ? program->getSlangComponentType() : nullptr,
+            type,
+            container,
+            outObject
+        );
+    }
+
+    /// Deprecated: creates a shader object without retaining the owner of `typeLayout`.
+    ///
+    /// This overload is only valid for layouts associated with the device's Slang
+    /// session, and the caller must keep the layout's owner alive for the lifetime of
+    /// the shader object. Passing a program-derived layout can cause use-after-free or
+    /// cross-session compiler access. Use the owner-aware overload instead.
+    SLANG_RHI_DEPRECATED("Use createShaderObjectFromTypeLayout(owner, ...).")
     virtual SLANG_NO_THROW Result SLANG_MCALL createShaderObjectFromTypeLayout(
+        slang::TypeLayoutReflection* typeLayout,
+        IShaderObject** outObject
+    ) = 0;
+
+    /// Creates a shader object from a program-derived type layout.
+    ///
+    /// `slangOwner` must be the component from which `typeLayout` was obtained. The
+    /// resulting shader object retains the component so the layout remains valid and
+    /// uses the component's session for any derived Slang operations.
+    virtual SLANG_NO_THROW Result SLANG_MCALL createShaderObjectFromTypeLayout(
+        slang::IComponentType* slangOwner,
         slang::TypeLayoutReflection* typeLayout,
         IShaderObject** outObject
     ) = 0;
@@ -4231,9 +4333,6 @@ private:
 /// Helper macro for creating a DeviceScope with a unique name. Usage: SLANG_RHI_DEVICE_SCOPE(device);
 #define SLANG_RHI_DEVICE_SCOPE(device) ::rhi::DeviceScope SLANG_CONCAT(_deviceScope, __LINE__)(device)
 
-/// Deprecated alias for SLANG_RHI_DEVICE_SCOPE
-#define SLANG_DEVICE_SCOPE(device) SLANG_RHI_DEVICE_SCOPE(device)
-
 /// \brief Interface for asynchronous task execution.
 ///
 /// Tasks are submitted with `submitTask()`, which returns an opaque `TaskHandle`.
@@ -4326,6 +4425,12 @@ public:
     ///
     /// \param group Task group handle to wait on and release. Must not be null.
     virtual SLANG_NO_THROW void SLANG_MCALL waitAndReleaseTaskGroup(TaskGroupHandle group) = 0;
+
+    /// \brief Get the number of worker threads.
+    ///
+    /// \return The number of threads, other than the caller, that can run submitted tasks
+    /// concurrently; 0 if tasks run inline on the submitting thread.
+    virtual SLANG_NO_THROW uint32_t SLANG_MCALL getWorkerCount() = 0;
 };
 
 class IPersistentCache : public ISlangUnknown
@@ -4376,10 +4481,11 @@ public:
     /// Check is downstream debug layer is enabled
     inline bool isDebugLayersEnabled() { return getDebugLayerOptions().isDebugLayersEnabled(); }
 
-    /// Deprecated. Enable core-validation debug layers, if available.
-    /// This function may or may-not actually enable debug layers
-    /// when called. Even if layers are enabled, it may do so in
-    /// an incorrect way. It is highly advised to not use this function.
+    /// Convenience to request core validation (D3D11 | D3D12 | Vulkan | Metal).
+    /// Equivalent to getDebugLayerOptions(), setting `coreValidation = true`, and calling setDebugLayerOptions(),
+    /// so other options are preserved. Does nothing if core validation is already enabled, which makes it safe to
+    /// call before every device creation. If it is not yet enabled and devices are alive, the request is ignored
+    /// (use setDebugLayerOptions() to detect this).
     virtual SLANG_NO_THROW void SLANG_MCALL enableDebugLayers() = 0;
 
     /// Change downstream debug layer options.
@@ -4399,16 +4505,6 @@ public:
     virtual SLANG_NO_THROW const char* SLANG_MCALL getCapabilityName(Capability capability) = 0;
 
     virtual SLANG_NO_THROW IAdapter* SLANG_MCALL getAdapter(DeviceType type, uint32_t index) = 0;
-
-    /// Deprecated. Gets a list of available adapters for a given device type.
-    virtual SLANG_NO_THROW Result SLANG_MCALL getAdapters(DeviceType type, ISlangBlob** outAdaptersBlob) = 0;
-
-    inline AdapterList getAdapters(DeviceType type)
-    {
-        ComPtr<ISlangBlob> blob;
-        SLANG_RETURN_NULL_ON_FAIL(getAdapters(type, blob.writeRef()));
-        return AdapterList(blob);
-    }
 
     /// Creates a device.
     virtual SLANG_NO_THROW Result SLANG_MCALL createDevice(const DeviceDesc& desc, IDevice** outDevice) = 0;
@@ -4485,6 +4581,13 @@ struct VulkanDeviceExtendedDesc
     const char* const* instanceExtensions = nullptr;
     uint32_t deviceExtensionCount = 0;
     const char* const* deviceExtensions = nullptr;
+
+    /// The `VkDeviceCreateInfo` the imported `VkDevice` was created with (required when importing a `VkDevice`).
+    /// Only the extensions and features it enables are used and reported. It must enable `timelineSemaphore`,
+    /// `dynamicRendering` and `synchronization2`, and create a queue (with zero flags) on a family that supports
+    /// graphics and compute.
+    /// Only needs to stay valid during `IRHI::createDevice`.
+    const void* existingDeviceCreateInfo = nullptr;
 };
 
 } // namespace rhi

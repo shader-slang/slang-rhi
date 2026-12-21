@@ -20,7 +20,7 @@ static rhi::SharedLibraryHandle sCudaModule;
 
 static void shutdownImpl();
 
-extern "C" bool rhiCudaDriverApiInit()
+extern "C" SLANG_RHI_API bool SLANG_STDCALL rhiCudaDriverApiInit()
 {
     std::lock_guard<std::mutex> lock(sCudaModuleMutex);
 
@@ -125,6 +125,8 @@ extern "C" bool rhiCudaDriverApiInit()
         LOAD(cuStreamWaitEvent);
         LOAD(cuStreamSynchronize);
         LOAD(cuStreamQuery);
+        LOAD(cuStreamIsCapturing);
+        LOAD(cuThreadExchangeStreamCaptureMode);
         LOAD(cuStreamDestroy, "v2");
         LOAD(cuEventCreate);
         LOAD(cuEventRecord);
@@ -243,6 +245,8 @@ static void shutdownImpl()
     UNLOAD(cuStreamWaitEvent);
     UNLOAD(cuStreamSynchronize);
     UNLOAD(cuStreamQuery);
+    UNLOAD(cuStreamIsCapturing);
+    UNLOAD(cuThreadExchangeStreamCaptureMode);
     UNLOAD(cuStreamDestroy);
     UNLOAD(cuEventCreate);
     UNLOAD(cuEventRecord);
@@ -284,19 +288,32 @@ static void shutdownImpl()
     sCudaModule = nullptr;
 }
 
-extern "C" void rhiCudaDriverApiShutdown()
+extern "C" SLANG_RHI_API void SLANG_STDCALL rhiCudaDriverApiShutdown()
 {
     std::lock_guard<std::mutex> lock(sCudaModuleMutex);
     shutdownImpl();
 }
 
+extern "C" SLANG_RHI_API void* SLANG_STDCALL rhiCudaDriverApiGetProcAddress(const char* name)
+{
+    std::lock_guard<std::mutex> lock(sCudaModuleMutex);
+    if (!sCudaModule || !name || !name[0])
+        return nullptr;
+    return rhi::findSymbolAddressByName(sCudaModule, name);
+}
+
 #else // SLANG_RHI_USE_DYNAMIC_CUDA
 
-extern "C" bool rhiCudaDriverApiInit()
+extern "C" SLANG_RHI_API bool SLANG_STDCALL rhiCudaDriverApiInit()
 {
     return true;
 }
 
-extern "C" void rhiCudaDriverApiShutdown() {}
+extern "C" SLANG_RHI_API void SLANG_STDCALL rhiCudaDriverApiShutdown() {}
+
+extern "C" SLANG_RHI_API void* SLANG_STDCALL rhiCudaDriverApiGetProcAddress(const char*)
+{
+    return nullptr;
+}
 
 #endif // SLANG_RHI_USE_DYNAMIC_CUDA

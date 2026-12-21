@@ -3,22 +3,31 @@
 #include <slang-com-helper.h>
 #include <slang-rhi.h>
 
-#if SLANG_WINDOWS_FAMILY
-#define VK_USE_PLATFORM_WIN32_KHR 1
-#elif SLANG_APPLE_FAMILY
-#define VK_USE_PLATFORM_METAL_EXT 1
-#elif SLANG_LINUX_FAMILY && SLANG_ANDROID
-#define VK_USE_PLATFORM_ANDROID_KHR 1
-#endif
-
 #define VK_NO_PROTOTYPES
 #define VK_ENABLE_BETA_EXTENSIONS
 #include <vulkan/vulkan.h>
 
-#if SLANG_LINUX_FAMILY && !SLANG_ANDROID
-// Defining VK_USE_PLATFORM_XLIB_KHR makes vulkan.h pull in X11/Xlib.h.
-// RHI only passes opaque handles to Vulkan, so declare the required Xlib types
-// here to build without X11 development headers while retaining presentation.
+// Platform specific Vulkan headers.
+// These are included directly instead of defining VK_USE_PLATFORM_*, because for some platforms that
+// would make vulkan.h include system headers: windows.h is expensive to parse and would be included by
+// every Vulkan translation unit, and X11/Xlib.h requires the X11 development headers. RHI only passes
+// opaque handles to Vulkan, so we declare the few system types used by these headers instead.
+#if SLANG_WINDOWS_FAMILY
+// These match the windows.h (STRICT) declarations, so translation units that also include windows.h
+// still compile.
+typedef void* HANDLE;
+typedef unsigned long DWORD;
+typedef const wchar_t* LPCWSTR;
+typedef struct HINSTANCE__* HINSTANCE;
+typedef struct HWND__* HWND;
+typedef struct HMONITOR__* HMONITOR;
+typedef struct _SECURITY_ATTRIBUTES SECURITY_ATTRIBUTES;
+#include <vulkan/vulkan_win32.h>
+#elif SLANG_APPLE_FAMILY
+#include <vulkan/vulkan_metal.h>
+#elif SLANG_LINUX_FAMILY && SLANG_ANDROID
+#include <vulkan/vulkan_android.h>
+#elif SLANG_LINUX_FAMILY
 // Keep unsigned long (not uint32_t) to preserve the Xlib ABI on 64-bit systems.
 typedef struct _XDisplay Display;
 typedef unsigned long Window;
@@ -27,12 +36,14 @@ typedef unsigned long VisualID;
 #include <vulkan/vulkan_wayland.h>
 #endif
 
-// Undef xlib macros
-#ifdef Always
-#undef Always
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wnullability-extension"
+#pragma clang diagnostic ignored "-Wnullability-completeness"
 #endif
-#ifdef None
-#undef None
+#include <vk_mem_alloc.h>
+#ifdef __clang__
+#pragma clang diagnostic pop
 #endif
 
 namespace rhi::vk {
@@ -69,8 +80,6 @@ protected:
     /* */
 
 #define VK_API_INSTANCE_PROCS_OPT(x) \
-    x(vkGetPhysicalDeviceFeatures2) \
-    x(vkGetPhysicalDeviceProperties2) \
     VK_API_INSTANCE_KHR_PROCS(x) \
     x(vkCreateDebugUtilsMessengerEXT) \
     x(vkDestroyDebugUtilsMessengerEXT) \
@@ -91,6 +100,8 @@ protected:
     x(vkGetPhysicalDeviceMemoryProperties) \
     x(vkGetPhysicalDeviceQueueFamilyProperties) \
     x(vkGetPhysicalDeviceFormatProperties) \
+    x(vkGetPhysicalDeviceFeatures2) \
+    x(vkGetPhysicalDeviceProperties2) \
     x(vkGetPhysicalDeviceFormatProperties2) \
     x(vkGetPhysicalDeviceImageFormatProperties2) \
     x(vkGetDeviceProcAddr) \
@@ -101,7 +112,6 @@ protected:
     x(vkDestroyDescriptorPool) \
     x(vkResetDescriptorPool) \
     x(vkGetDeviceQueue) \
-    x(vkQueueSubmit) \
     x(vkQueueWaitIdle) \
     x(vkCreateBuffer) \
     x(vkAllocateMemory) \
@@ -140,6 +150,20 @@ protected:
     \
     x(vkGetBufferMemoryRequirements) \
     x(vkGetImageMemoryRequirements) \
+    x(vkGetDeviceBufferMemoryRequirements) \
+    x(vkGetDeviceImageMemoryRequirements) \
+    x(vkGetBufferDeviceAddress) \
+    x(vkGetDescriptorSetLayoutSupport) \
+    x(vkGetSemaphoreCounterValue) \
+    x(vkSignalSemaphore) \
+    x(vkWaitSemaphores) \
+    x(vkCmdSetViewportWithCount) \
+    x(vkCmdSetScissorWithCount) \
+    x(vkCmdBeginRendering) \
+    x(vkCmdEndRendering) \
+    x(vkCmdPipelineBarrier2) \
+    x(vkCmdWriteTimestamp2) \
+    x(vkQueueSubmit2) \
     \
     x(vkCmdBindPipeline) \
     x(vkCmdClearAttachments) \
@@ -161,14 +185,13 @@ protected:
     x(vkCmdBindIndexBuffer) \
     x(vkCmdBeginRenderPass) \
     x(vkCmdEndRenderPass) \
-    x(vkCmdPipelineBarrier) \
     x(vkCmdCopyBufferToImage)\
     x(vkCmdCopyImage) \
     x(vkCmdCopyImageToBuffer) \
     x(vkCmdResolveImage) \
     x(vkCmdPushConstants) \
     x(vkCmdSetStencilReference) \
-    x(vkCmdWriteTimestamp) \
+    x(vkCmdSetBlendConstants) \
     x(vkCmdBeginQuery) \
     x(vkCmdEndQuery) \
     x(vkCmdResetQueryPool) \
@@ -244,8 +267,6 @@ protected:
     x(vkGetSwapchainImagesKHR) \
     x(vkDestroySwapchainKHR) \
     x(vkAcquireNextImageKHR) \
-    x(vkCmdBeginRenderingKHR) \
-    x(vkCmdEndRenderingKHR) \
     x(vkCreateRayTracingPipelinesKHR) \
     x(vkCmdTraceRaysKHR) \
     x(vkGetRayTracingShaderGroupHandlesKHR) \
@@ -265,12 +286,6 @@ protected:
 
 #define VK_API_DEVICE_OPT_PROCS(x) \
     VK_API_DEVICE_PLATFORM_OPT_PROCS(x) \
-    x(vkGetBufferMemoryRequirements2) \
-    x(vkGetImageMemoryRequirements2) \
-    x(vkCmdSetPrimitiveTopologyEXT) \
-    x(vkGetBufferDeviceAddress) \
-    x(vkGetBufferDeviceAddressKHR) \
-    x(vkGetBufferDeviceAddressEXT) \
     x(vkCmdBuildAccelerationStructuresKHR) \
     x(vkCmdCopyAccelerationStructureKHR) \
     x(vkCmdCopyAccelerationStructureToMemoryKHR) \
@@ -286,12 +301,6 @@ protected:
     x(vkGetMicromapBuildSizesEXT) \
     x(vkCmdBuildClusterAccelerationStructureIndirectNV) \
     x(vkGetClusterAccelerationStructureBuildSizesNV) \
-    x(vkGetSemaphoreCounterValue) \
-    x(vkGetSemaphoreCounterValueKHR) \
-    x(vkSignalSemaphore) \
-    x(vkSignalSemaphoreKHR) \
-    x(vkWaitSemaphores) \
-    x(vkWaitSemaphoresKHR) \
     x(vkCmdSetSampleLocationsEXT) \
     x(vkCmdBeginDebugUtilsLabelEXT) \
     x(vkCmdEndDebugUtilsLabelEXT) \
@@ -300,7 +309,6 @@ protected:
     x(vkCmdDrawMeshTasksEXT) \
     x(vkConvertCooperativeVectorMatrixNV) \
     x(vkCmdConvertCooperativeVectorMatrixNV) \
-    x(vkGetDescriptorSetLayoutSupport) \
     x(vkCreatePipelineBinariesKHR) \
     x(vkDestroyPipelineBinaryKHR) \
     x(vkGetPipelineBinaryDataKHR) \
@@ -337,11 +345,6 @@ protected:
 
 struct VulkanExtendedFeatures
 {
-    // 16 bit storage features
-    VkPhysicalDevice16BitStorageFeatures storage16BitFeatures = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES_KHR
-    };
-
     // Atomic Float features
     VkPhysicalDeviceShaderAtomicFloatFeaturesEXT atomicFloatFeatures = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT
@@ -353,11 +356,6 @@ struct VulkanExtendedFeatures
     // Image int64 atomic features
     VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT imageInt64AtomicFeatures = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT
-    };
-
-    // Extended dynamic state features
-    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT extendedDynamicStateFeatures = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT
     };
 
     // Acceleration structure features
@@ -387,11 +385,6 @@ struct VulkanExtendedFeatures
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_MOTION_BLUR_FEATURES_NV
     };
 
-    // Inline uniform block features
-    VkPhysicalDeviceInlineUniformBlockFeaturesEXT inlineUniformBlockFeatures = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INLINE_UNIFORM_BLOCK_FEATURES_EXT
-    };
-
     // Robustness2 features
     VkPhysicalDeviceRobustness2FeaturesEXT robustness2Features = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT
@@ -400,11 +393,6 @@ struct VulkanExtendedFeatures
     // Ray tracing invocation reorder features
     VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV rayTracingInvocationReorderFeatures = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_NV
-    };
-
-    // Variable pointers features
-    VkPhysicalDeviceVariablePointerFeaturesKHR variablePointersFeatures = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTER_FEATURES_KHR
     };
 
     // Compute shader derivatives features
@@ -422,13 +410,13 @@ struct VulkanExtendedFeatures
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT
     };
 
-    // Multiview features
-    VkPhysicalDeviceMultiviewFeaturesKHR multiviewFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES_KHR};
-
     // Fragment shading rate features
     VkPhysicalDeviceFragmentShadingRateFeaturesKHR fragmentShadingRateFeatures = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR
     };
+
+    // Vulkan 1.1 features.
+    VkPhysicalDeviceVulkan11Features vulkan11Features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
 
     // Vulkan 1.2 features.
     VkPhysicalDeviceVulkan12Features vulkan12Features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
@@ -438,16 +426,6 @@ struct VulkanExtendedFeatures
 
     // Vulkan 1.4 features.
     VkPhysicalDeviceVulkan14Features vulkan14Features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
-
-    // Draw parameters features
-    VkPhysicalDeviceShaderDrawParametersFeatures shaderDrawParametersFeatures = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES
-    };
-
-    // Dynamic rendering features
-    VkPhysicalDeviceDynamicRenderingFeaturesKHR dynamicRenderingFeatures = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR
-    };
 
     // Custom border color features
     VkPhysicalDeviceCustomBorderColorFeaturesEXT customBorderColorFeatures = {
@@ -479,11 +457,6 @@ struct VulkanExtendedFeatures
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_QUAD_CONTROL_FEATURES_KHR
     };
 
-    // Integer dot product features.
-    VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR shaderIntegerDotProductFeatures{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES_KHR,
-    };
-
     // Cooperative vector features.
     VkPhysicalDeviceCooperativeVectorFeaturesNV cooperativeVectorFeatures = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_FEATURES_NV
@@ -507,11 +480,6 @@ struct VulkanExtendedFeatures
     // Cooperative matrix 1 features.
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR cooperativeMatrix1Features = {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR
-    };
-
-    // Descriptor indexing features
-    VkPhysicalDeviceDescriptorIndexingFeatures descriptorIndexingFeatures = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES
     };
 
     // Mutable descriptor type features
@@ -549,9 +517,9 @@ struct VulkanExtendedFeatures
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT
     };
 
-    // Shader demote to helper invocation features
-    VkPhysicalDeviceShaderDemoteToHelperInvocationFeaturesEXT shaderDemoteToHelperInvocationFeatures = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES_EXT
+    // Subgroup partitioned features (the EXT version of the NV subgroup partitioned extension).
+    VkPhysicalDeviceShaderSubgroupPartitionedFeaturesEXT shaderSubgroupPartitionedFeatures = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_PARTITIONED_FEATURES_EXT
     };
 
     // Shader bfloat16 features
@@ -574,6 +542,66 @@ struct VulkanExtendedFeatures
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CONSTANT_DATA_FEATURES_KHR
     };
 };
+
+// clang-format off
+
+// All members of VulkanExtendedFeatures except the core vulkan11Features, vulkan12Features, vulkan13Features and
+// vulkan14Features.
+#define VK_EXTENDED_FEATURE_STRUCTS(x) \
+    x(rayTracingPipelineFeatures) \
+    x(rayQueryFeatures) \
+    x(rayTracingPositionFetchFeatures) \
+    x(rayTracingMotionBlurFeatures) \
+    x(rayTracingInvocationReorderFeatures) \
+    x(accelerationStructureFeatures) \
+    x(opacityMicromapFeatures) \
+    x(computeShaderDerivativesFeatures) \
+    x(robustness2Features) \
+    x(clockFeatures) \
+    x(atomicFloatFeatures) \
+    x(atomicFloat2Features) \
+    x(imageInt64AtomicFeatures) \
+    x(meshShaderFeatures) \
+    x(fragmentShadingRateFeatures) \
+    x(rayTracingValidationFeatures) \
+    x(customBorderColorFeatures) \
+    x(dynamicRenderingLocalReadFeatures) \
+    x(formats4444Features) \
+    x(shaderMaximalReconvergenceFeatures) \
+    x(shaderQuadControlFeatures) \
+    x(cooperativeVectorFeatures) \
+    x(rayTracingLinearSweptSpheresFeatures) \
+    x(clusterAccelerationStructureFeatures) \
+    x(cooperativeMatrix1Features) \
+    x(shaderFloat8Features) \
+    x(mutableDescriptorTypeFeatures) \
+    x(pipelineBinaryFeatures) \
+    x(shaderSubgroupRotateFeatures) \
+    x(shaderReplicatedCompositesFeatures) \
+    x(fragmentShaderBarycentricFeatures) \
+    x(vertexAttributeRobustnessFeatures) \
+    x(fragmentShaderInterlockFeatures) \
+    x(shaderSubgroupPartitionedFeatures) \
+    x(shaderBfloat16Features) \
+    x(cooperativeMatrix2Features) \
+    x(shaderAbortFeatures) \
+    x(faultFeatures) \
+    x(shaderConstantDataFeatures) \
+    /* */
+
+// clang-format on
+
+// Make sure VK_EXTENDED_FEATURE_STRUCTS lists every member of VulkanExtendedFeatures.
+#define VK_EXTENDED_FEATURE_STRUCT_SIZE(name) +sizeof(VulkanExtendedFeatures::name)
+static_assert(
+    sizeof(VulkanExtendedFeatures) == sizeof(VulkanExtendedFeatures::vulkan11Features) +
+                                          sizeof(VulkanExtendedFeatures::vulkan12Features) +
+                                          sizeof(VulkanExtendedFeatures::vulkan13Features) +
+                                          sizeof(VulkanExtendedFeatures::vulkan14Features)
+                                              VK_EXTENDED_FEATURE_STRUCTS(VK_EXTENDED_FEATURE_STRUCT_SIZE),
+    "VK_EXTENDED_FEATURE_STRUCTS must list all members of VulkanExtendedFeatures"
+);
+#undef VK_EXTENDED_FEATURE_STRUCT_SIZE
 
 struct VulkanApi
 {
@@ -614,17 +642,25 @@ struct VulkanApi
     /// Module this was all loaded from.
     const VulkanModule* m_module = nullptr;
     VkInstance m_instance = VK_NULL_HANDLE;
+    /// API version the instance was created with, or 0 if unknown (for an imported instance).
+    uint32_t m_instanceApiVersion = 0;
     VkDevice m_device = VK_NULL_HANDLE;
     VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;
 
     VkPhysicalDeviceProperties m_deviceProperties;
     VkPhysicalDeviceRayTracingPipelinePropertiesKHR m_rayTracingPipelineProperties;
+    VkPhysicalDeviceAccelerationStructurePropertiesKHR m_accelerationStructureProperties = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR
+    };
+    VkPhysicalDeviceClusterAccelerationStructurePropertiesNV m_clusterAccelerationStructureProperties = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CLUSTER_ACCELERATION_STRUCTURE_PROPERTIES_NV
+    };
     VkPhysicalDeviceFeatures m_deviceFeatures;
     VkPhysicalDeviceMemoryProperties m_deviceMemoryProperties;
     VulkanExtendedFeatures m_extendedFeatures;
-    VkPipelineStageFlags m_supportedShaderStageFlags = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-                                                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                                                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    VkPipelineStageFlags2 m_supportedShaderStageFlags = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                                                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
 };
 
 } // namespace rhi::vk

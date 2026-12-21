@@ -163,7 +163,7 @@ void _writeTimestamp(VulkanApi* api, VkCommandBuffer vkCmdBuffer, IQueryPool* qu
 {
     auto queryPoolImpl = checked_cast<QueryPoolImpl*>(queryPool);
     api->vkCmdResetQueryPool(vkCmdBuffer, queryPoolImpl->m_pool, index, 1);
-    api->vkCmdWriteTimestamp(vkCmdBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queryPoolImpl->m_pool, index);
+    api->vkCmdWriteTimestamp2(vkCmdBuffer, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, queryPoolImpl->m_pool, index);
 }
 
 Result DeviceImpl::createQueryPool(const QueryPoolDesc& desc, IQueryPool** outPool)

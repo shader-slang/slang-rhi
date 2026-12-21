@@ -33,4 +33,11 @@ CpuTimestampDomain getCpuTimestampDomain();
 
 uint64_t ticksToNanoseconds(uint64_t ticks, uint64_t frequency);
 
+/// Return the current time of a monotonic clock in nanoseconds (arbitrary epoch).
+/// Use this for measuring timeouts and intervals.
+uint64_t getMonotonicTimeNs();
+
+/// Suspend the calling thread for at least the given number of milliseconds.
+void sleepMilliseconds(uint32_t milliseconds);
+
 } // namespace rhi

@@ -73,11 +73,12 @@ void translatePostBuildInfoDescs(
     std::vector<D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC>& postBuildInfoDescs
 );
 
-#if SLANG_RHI_ENABLE_NVAPI
-NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE translateCooperativeVectorComponentType(CooperativeVectorComponentType type);
-CooperativeVectorComponentType translateCooperativeVectorComponentType(NVAPI_COOPERATIVE_VECTOR_COMPONENT_TYPE type);
-NVAPI_COOPERATIVE_VECTOR_MATRIX_LAYOUT translateCooperativeVectorMatrixLayout(CooperativeVectorMatrixLayout layout);
-CooperativeVectorMatrixLayout translateCooperativeVectorMatrixLayout(NVAPI_COOPERATIVE_VECTOR_MATRIX_LAYOUT layout);
-#endif // SLANG_RHI_ENABLE_NVAPI
+#if SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
+/// Returns D3D12_LINEAR_ALGEBRA_DATATYPE_NONE if the type has no native equivalent.
+D3D12_LINEAR_ALGEBRA_DATATYPE translateLinearAlgebraDataType(CooperativeVectorComponentType type);
+/// Returns false if the type has no CooperativeVectorComponentType equivalent.
+bool translateLinearAlgebraDataType(D3D12_LINEAR_ALGEBRA_DATATYPE type, CooperativeVectorComponentType& outType);
+D3D12_LINEAR_ALGEBRA_MATRIX_LAYOUT translateLinearAlgebraMatrixLayout(CooperativeVectorMatrixLayout layout);
+#endif // SLANG_RHI_D3D12_HAS_LINEAR_ALGEBRA
 
 } // namespace rhi::d3d12

@@ -836,7 +836,14 @@ void CommandEncoder::queryAccelerationStructureProperties(
     const AccelerationStructureQueryDesc* queryDescs
 )
 {
-    SLANG_RHI_UNIMPLEMENTED("queryAccelerationStructureProperties");
+    if (!accelerationStructureCount || !queryCount)
+        return;
+    commands::QueryAccelerationStructureProperties cmd;
+    cmd.accelerationStructureCount = accelerationStructureCount;
+    cmd.accelerationStructures = accelerationStructures;
+    cmd.queryCount = queryCount;
+    cmd.queryDescs = queryDescs;
+    m_commandList->write(std::move(cmd));
 }
 
 void CommandEncoder::executeClusterOperation(const ClusterOperationDesc& desc)
@@ -877,6 +884,13 @@ void CommandEncoder::setTextureState(ITexture* texture, SubresourceRange subreso
     cmd.texture = checked_cast<Texture*>(texture);
     cmd.subresourceRange = subresourceRange;
     cmd.state = state;
+    m_commandList->write(std::move(cmd));
+}
+
+void CommandEncoder::initializeTexture(ITexture* texture)
+{
+    commands::InitializeTexture cmd;
+    cmd.texture = checked_cast<Texture*>(texture);
     m_commandList->write(std::move(cmd));
 }
 

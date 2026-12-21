@@ -804,7 +804,6 @@ GPU_TEST_CASE("ray-tracing-cluster-tracing-hit-object", D3D12 | Vulkan | CUDA)
     if (!device->hasFeature(Feature::ShaderExecutionReordering))
         SKIP("Shader execution reordering not supported");
     SKIP_IF_ARM64_WARP(device);
-    SKIP_IF_D3D12_NVAPI_WITH_SM_6_9(device);
 
     testClusterTracing(device, "rayGenClustersHitObject", nullptr);
 }

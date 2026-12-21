@@ -2,6 +2,8 @@
 #include "wgpu-device.h"
 #include "wgpu-shader-program.h"
 
+#include <algorithm>
+
 namespace rhi::wgpu {
 
 inline WGPUTextureViewDimension getViewDimension(SlangResourceShape shape)

@@ -5,6 +5,7 @@
 #include "rhi-shared.h"
 #include "device.h"
 
+#include <atomic>
 #include <thread>
 
 using namespace rhi;

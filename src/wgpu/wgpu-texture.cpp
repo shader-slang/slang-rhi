@@ -53,6 +53,18 @@ Result DeviceImpl::createTexture(const TextureDesc& desc_, const SubresourceData
         return SLANG_FAIL;
     }
 
+    // Initial data is uploaded with a buffer-to-texture copy. WebGPU does not allow copies
+    // into some formats (e.g. Depth32Float), so creating such textures with data is unsupported.
+    if (initData)
+    {
+        FormatSupport formatSupport = FormatSupport::None;
+        SLANG_RETURN_ON_FAIL(getFormatSupport(desc.format, &formatSupport));
+        if (!is_set(formatSupport, FormatSupport::CopyDestination))
+        {
+            return SLANG_E_NOT_AVAILABLE;
+        }
+    }
+
     RefPtr<TextureImpl> texture = new TextureImpl(this, desc);
     WGPUTextureDescriptor textureDesc = {};
 
@@ -127,7 +139,7 @@ Result DeviceImpl::createTexture(const TextureDesc& desc_, const SubresourceData
             range.layerCount * desc.mipCount
         );
 
-        SLANG_RETURN_ON_FAIL(queue->submit(commandEncoder->finish()));
+        SLANG_RETURN_ON_FAIL(checked_cast<CommandQueue*>(queue.get())->submitInternal(commandEncoder->finish()));
     }
 
     returnComPtr(outTexture, texture);

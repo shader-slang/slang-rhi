@@ -50,6 +50,7 @@ option(SLANG_RHI_ENABLE_ASAN "Enable AddressSanitizer (clang only)" OFF)
 option(SLANG_RHI_ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer (clang only)" OFF)
 option(SLANG_RHI_ENABLE_TSAN "Enable ThreadSanitizer (clang only)" OFF)
 option(SLANG_RHI_INSTALL "Install library" ON)
+option(SLANG_RHI_ENABLE_PCH "Use precompiled headers to speed up building the library" OFF)
 
 # Configure coverage flags
 if(SLANG_RHI_ENABLE_COVERAGE)
@@ -195,7 +196,7 @@ endif()
 
 # Fetch slang options
 option(SLANG_RHI_FETCH_SLANG "Fetch slang" ON)
-set(SLANG_RHI_FETCH_SLANG_VERSION "2026.17.1" CACHE STRING "Slang version to fetch")
+set(SLANG_RHI_FETCH_SLANG_VERSION "2026.24" CACHE STRING "Slang version to fetch")
 option(SLANG_RHI_FETCH_DXC "Fetch DirectXShaderCompiler for the D3D12 backend" ON)
 
 # slang-rhi depends on a few external libraries.
@@ -207,8 +208,8 @@ option(SLANG_RHI_FETCH_DXC "Fetch DirectXShaderCompiler for the D3D12 backend" O
 
 # DirectXShaderCompiler
 if(NOT DEFINED SLANG_RHI_DXC_URL)
-    set(SLANG_RHI_DXC_URL "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602/dxc_2026_02_20.zip")
-    set(SLANG_RHI_DXC_URL_HASH "SHA256=a1e89031421cf3c1fca6627766ab3020ca4f962ac7e2caa7fab2b33a8436151e")
+    set(SLANG_RHI_DXC_URL "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.10.2611/dxc_2026_11_26.zip")
+    set(SLANG_RHI_DXC_URL_HASH "SHA256=c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113")
 endif()
 
 # WinPixEventRuntime
@@ -219,8 +220,8 @@ endif()
 
 # Agility SDK
 if(NOT DEFINED SLANG_RHI_AGILITY_SDK_URL)
-    set(SLANG_RHI_AGILITY_SDK_URL "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.D3D12/1.619.1")
-    set(SLANG_RHI_AGILITY_SDK_URL_HASH "SHA256=9073a264301e93183844026239c9081717d52d13fb71aae68a0555c576b8de44")
+    set(SLANG_RHI_AGILITY_SDK_URL "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.D3D12/1.621.0")
+    set(SLANG_RHI_AGILITY_SDK_URL_HASH "SHA256=560fb6b1904812529fb505a71840674ec1f34bbe48fba47729170370cdaf0141")
 endif()
 # If using a preview version of Agility SDK, set this to D3D12_PREVIEW_SDK_VERSION
 if(NOT DEFINED SLANG_RHI_AGILITY_SDK_VERSION)
@@ -274,7 +275,7 @@ endif()
 
 # Dawn WebGPU (not used for Emscripten - uses emdawnwebgpu port instead)
 if(NOT DEFINED SLANG_RHI_DAWN_URL AND NOT EMSCRIPTEN)
-    set(DAWN_VERSION "138.0.7204.168")
+    set(DAWN_VERSION "160.0.8195.19")
     if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
         set(DAWN_OS "windows")
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -291,17 +292,17 @@ if(NOT DEFINED SLANG_RHI_DAWN_URL AND NOT EMSCRIPTEN)
     endif()
     set(SLANG_RHI_DAWN_URL "https://github.com/shader-slang/webgpu-dawn-binaries/releases/download/v${DAWN_VERSION}/webgpu-dawn-${DAWN_VERSION}-${DAWN_OS}-${DAWN_ARCH}.zip")
     if(DAWN_OS STREQUAL "windows" AND DAWN_ARCH STREQUAL "x86_64")
-        set(SLANG_RHI_DAWN_URL_HASH "SHA256=b4343ce0f44a99c1ca76c2c4ac4a0406f6cb0550d51522d45fad171f12e19e5c")
+        set(SLANG_RHI_DAWN_URL_HASH "SHA256=1779bd0df293bdd743ebf46b39d88a99067f24456bb89a17b9c5abaa9dae1d87")
     elseif(DAWN_OS STREQUAL "windows" AND DAWN_ARCH STREQUAL "aarch64")
-        set(SLANG_RHI_DAWN_URL_HASH "SHA256=fd45fc360d1563b1b1d9c6411b4203e2e6de9e843a96d6a11612b73f27af8b3b")
+        set(SLANG_RHI_DAWN_URL_HASH "SHA256=d5190f0d61313cfe50868c08ca9a1e18f9abf3e238fc8c2623bfc73a73988528")
     elseif(DAWN_OS STREQUAL "linux" AND DAWN_ARCH STREQUAL "x86_64")
-        set(SLANG_RHI_DAWN_URL_HASH "SHA256=527216981b1e486ec03470ae5af1b7f8020fd2de042b4ace12b10281d08fe669")
+        set(SLANG_RHI_DAWN_URL_HASH "SHA256=4ad612b004207bf8f751bb4fb041039c52754f21707efd11190e3d6ed782a1f4")
     elseif(DAWN_OS STREQUAL "linux" AND DAWN_ARCH STREQUAL "aarch64")
-        set(SLANG_RHI_DAWN_URL_HASH "SHA256=128a58d6ae967966af39003b05848d4ae59a7048a88a3b5374c94c73fbdba4b1")
+        set(SLANG_RHI_DAWN_URL_HASH "SHA256=08aa0da83906e5ee14a38b31579c8c5f7151a3e3c79caf560cd3e851534876b7")
     elseif(DAWN_OS STREQUAL "macos" AND DAWN_ARCH STREQUAL "x86_64")
-        set(SLANG_RHI_DAWN_URL_HASH "SHA256=1727b4242c65d8be37b1225cb94eaf6d45dd2e715d6c07f83e380441fea8b936")
+        set(SLANG_RHI_DAWN_URL_HASH "SHA256=0366610a4e43ecd31912e4c6407e4dd41a76b986b62e1fe967af55a00af35654")
     elseif(DAWN_OS STREQUAL "macos" AND DAWN_ARCH STREQUAL "aarch64")
-        set(SLANG_RHI_DAWN_URL_HASH "SHA256=8a17471681a5158a2c6cf607c2201384030d5a02404aeb87fddedd4d087c6285")
+        set(SLANG_RHI_DAWN_URL_HASH "SHA256=9c8a14e0d9b0240a12a857d8ed9117c16c868f39ae5cd498d99a71936c3ccbf9")
     endif()
 endif()
 
@@ -354,18 +355,18 @@ if(SLANG_RHI_FETCH_SLANG)
     set(SLANG_VERSION ${SLANG_RHI_FETCH_SLANG_VERSION})
     set(SLANG_URL "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}")
     # Version string for which bundled hashes are provided; update together with the hashes below.
-    set(SLANG_HASH_VERSION "2026.17.1")
+    set(SLANG_HASH_VERSION "2026.24")
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
         if(SLANG_RHI_ARCHITECTURE MATCHES "x86_64")
             set(SLANG_URL "${SLANG_URL}-windows-x86_64.zip")
             if(SLANG_VERSION STREQUAL SLANG_HASH_VERSION)
-                set(SLANG_RHI_SLANG_URL_HASH "SHA256=a41896cba523ecfecaf67d18bdb7767349112a45540ac0b88e8ce48e10ce239f")
+                set(SLANG_RHI_SLANG_URL_HASH "SHA256=3866878c106ec82fae7cc2f5e000c588358c23f99f4a89032661085653ae2254")
             endif()
         elseif(SLANG_RHI_ARCHITECTURE MATCHES "aarch64|arm64")
             set(SLANG_URL "${SLANG_URL}-windows-aarch64.zip")
             if(SLANG_VERSION STREQUAL SLANG_HASH_VERSION)
-                set(SLANG_RHI_SLANG_URL_HASH "SHA256=49bfb24ac0569f1f34c15adc1fd40e937d42ae2f0756842869855827186db62a")
+                set(SLANG_RHI_SLANG_URL_HASH "SHA256=801dd5fcd92fcd48e524632e3fc8c1eda7c9a29eb97c0d1634f52ce6a79c8ad1")
             endif()
         else()
             message(FATAL_ERROR "Unsupported processor architecture (${SLANG_RHI_ARCHITECTURE}) for fetched Slang binaries")
@@ -374,12 +375,12 @@ if(SLANG_RHI_FETCH_SLANG)
         if(SLANG_RHI_ARCHITECTURE MATCHES "x86_64")
             set(SLANG_URL "${SLANG_URL}-linux-x86_64.tar.gz")
             if(SLANG_VERSION STREQUAL SLANG_HASH_VERSION)
-                set(SLANG_RHI_SLANG_URL_HASH "SHA256=31d7e53377dd9a80a1b7b9ec86f800562db91ca4ed2fb4c77573cba4d3e5095d")
+                set(SLANG_RHI_SLANG_URL_HASH "SHA256=3fca796a0b71bee278f1cde48fd8fb4e3d18033dd62cd3e556a2661377dc5b47")
             endif()
         elseif(SLANG_RHI_ARCHITECTURE MATCHES "aarch64|arm64")
             set(SLANG_URL "${SLANG_URL}-linux-aarch64.tar.gz")
             if(SLANG_VERSION STREQUAL SLANG_HASH_VERSION)
-                set(SLANG_RHI_SLANG_URL_HASH "SHA256=9fde649a04957d854292f315a77fea44365943af6fc0854ab6a01a72cbc24cd7")
+                set(SLANG_RHI_SLANG_URL_HASH "SHA256=d4512f1f9edf939980dd46dd42489aa60b7bce0bf8c93622922aab73108d06d3")
             endif()
         else()
             message(FATAL_ERROR "Unsupported processor architecture (${SLANG_RHI_ARCHITECTURE}) for fetched Slang binaries")
@@ -388,12 +389,12 @@ if(SLANG_RHI_FETCH_SLANG)
         if(SLANG_RHI_ARCHITECTURE MATCHES "x86_64")
             set(SLANG_URL "${SLANG_URL}-macos-x86_64.zip")
             if(SLANG_VERSION STREQUAL SLANG_HASH_VERSION)
-                set(SLANG_RHI_SLANG_URL_HASH "SHA256=0ea622ed274fdc847d566873a63d724393100742c0b47d437a0a99550858f937")
+                set(SLANG_RHI_SLANG_URL_HASH "SHA256=815504bdfe959ca0bda173df2f27bc9088d5377abe91d35da8ff920ddcb3aff4")
             endif()
         elseif(SLANG_RHI_ARCHITECTURE MATCHES "aarch64|arm64")
             set(SLANG_URL "${SLANG_URL}-macos-aarch64.zip")
             if(SLANG_VERSION STREQUAL SLANG_HASH_VERSION)
-                set(SLANG_RHI_SLANG_URL_HASH "SHA256=20577fd1e09b82dfe23e6b1765825fac5d13a41c4e98066963a102932cde4efc")
+                set(SLANG_RHI_SLANG_URL_HASH "SHA256=43547fea11471b7982e2589d1c632b2f055f69416d049bc17c4202f5347d2f0c")
             endif()
         else()
             message(FATAL_ERROR "Unsupported processor architecture (${SLANG_RHI_ARCHITECTURE}) for fetched Slang binaries")
@@ -401,7 +402,7 @@ if(SLANG_RHI_FETCH_SLANG)
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
         set(SLANG_URL "${SLANG_URL}-wasm-libs.zip")
         if(SLANG_VERSION STREQUAL SLANG_HASH_VERSION)
-            set(SLANG_RHI_SLANG_URL_HASH "SHA256=2d485d7a469f3f21ccad45082fc5327648942bde0824970dbb1b8032452627a2")
+            set(SLANG_RHI_SLANG_URL_HASH "SHA256=a73e1ce4c13b1b10154d8e8ced6df4d26035753a2e2aa752d4d315d26c4160a6")
         endif()
     endif()
 
@@ -506,7 +507,8 @@ endif()
 
 # Setup VulkanMemoryAllocator
 if(SLANG_RHI_ENABLE_VULKAN)
-    add_library(slang-rhi-vma STATIC)
+    add_library(slang-rhi-vma OBJECT)
+    set_target_properties(slang-rhi-vma PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_sources(slang-rhi-vma PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/vma/vk_mem_alloc.cpp)
     target_include_directories(slang-rhi-vma PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/external/vma)
     target_link_libraries(slang-rhi-vma PUBLIC slang-rhi-vulkan-headers)
@@ -572,6 +574,10 @@ if(SLANG_RHI_ENABLE_AGILITY_SDK AND (CMAKE_SYSTEM_NAME STREQUAL "Windows"))
     add_library(slang-rhi-agility-sdk INTERFACE)
     target_include_directories(slang-rhi-agility-sdk INTERFACE ${agility_sdk_SOURCE_DIR}/build/native/include)
     target_link_libraries(slang-rhi PUBLIC slang-rhi-agility-sdk)
+    # D3D12MA must be compiled against the same D3D12 headers as slang-rhi.
+    if(TARGET slang-rhi-d3d12ma)
+        target_link_libraries(slang-rhi-d3d12ma PRIVATE slang-rhi-agility-sdk)
+    endif()
 endif()
 
 # Fetch & setup Aftermath
@@ -918,12 +924,13 @@ if(SLANG_RHI_ENABLE_VULKAN)
         src/vulkan/vk-bindless-descriptor-set.cpp
         src/vulkan/vk-buffer.cpp
         src/vulkan/vk-command.cpp
-        src/vulkan/vk-descriptor-set-composition.cpp
         src/vulkan/vk-descriptor-allocator.cpp
+        src/vulkan/vk-device-features.cpp
         src/vulkan/vk-device-queue.cpp
         src/vulkan/vk-device.cpp
         src/vulkan/vk-fence.cpp
         src/vulkan/vk-heap.cpp
+        src/vulkan/vk-memory-allocator.cpp
         src/vulkan/vk-resource-heap.cpp
         src/vulkan/vk-pipeline.cpp
         src/vulkan/vk-query.cpp
@@ -1030,6 +1037,7 @@ target_compile_definitions(slang-rhi
     SLANG_USER_CONFIG="slang-user-config.h"
     PRIVATE
     SLANG_RHI_DEBUG=$<BOOL:$<CONFIG:Debug>>
+    SLANG_RHI_SUPPRESS_DEPRECATED_WARNINGS
     $<$<CXX_COMPILER_ID:MSVC>:_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR>
     $<$<PLATFORM_ID:Windows>:NOMINMAX> # do not define min/max macros
     $<$<PLATFORM_ID:Windows>:WIN32_LEAN_AND_MEAN> # reduce windows.h footprint
@@ -1038,16 +1046,26 @@ target_compile_definitions(slang-rhi
 target_compile_features(slang-rhi PRIVATE cxx_std_20)
 set_target_properties(slang-rhi PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# Precompiled headers. Most of the compile time is spent parsing the same standard library and Slang
+# headers in every translation unit.
+if(SLANG_RHI_ENABLE_PCH)
+    target_precompile_headers(slang-rhi PRIVATE
+        $<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/src/pch.h>
+    )
+    # Exclude sources that define macros affecting the headers they include
+    # or that are compiled with different include directories.
+    get_target_property(slang_rhi_sources slang-rhi SOURCES)
+    foreach(source IN LISTS slang_rhi_sources)
+        if(source MATCHES "(cuda-driver-api\\.cpp|optix-api-impl-.*\\.cpp|\\.mm)$")
+            set_source_files_properties(${source} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+        endif()
+    endforeach()
+endif()
+
 # Native tests require linking statically due to reaching into internal details of the RHI implementation.
 if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
     add_library(doctest INTERFACE)
     target_include_directories(doctest INTERFACE external/doctest)
-    # MSVC 14.51+ emits C5285 on doctest's vendored std::tuple forward declaration
-    # (external/doctest/doctest.h); without this, a consumer's /WX promotes it to an
-    # error. Attached to doctest so the suppression travels with the header that
-    # causes it. Remove once the vendored doctest carries the upstream C5285 fix
-    # (doctest#1160).
-    target_compile_options(doctest INTERFACE $<$<CXX_COMPILER_ID:MSVC>:/wd5285>)
 
     add_library(slang-rhi-stb INTERFACE)
     target_include_directories(slang-rhi-stb INTERFACE external/stb)
@@ -1067,6 +1085,7 @@ if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
         tests/test-execute-callback.cpp
         tests/test-block-allocator.cpp
         tests/test-benchmark-command.cpp
+        tests/test-benchmark-texture-upload.cpp
         tests/test-bindless.cpp
         tests/test-bind-pointers.cpp
         tests/test-blob.cpp
@@ -1095,6 +1114,7 @@ if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
         tests/test-compute-trivial.cpp
         tests/test-cooperative-matrix.cpp
         tests/test-cooperative-vector.cpp
+        tests/test-cpu-dispatch.cpp
         tests/test-cuda-external-devices.cpp
         tests/test-deferred-delete.cpp
         tests/test-device-from-handle.cpp
@@ -1133,6 +1153,7 @@ if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
         tests/test-ray-tracing-sphere.cpp
         tests/test-ray-tracing-transform-query.cpp
         tests/test-ray-tracing.cpp
+        tests/test-render-pass-read-only-depth.cpp
         tests/test-resolve-resource-tests.cpp
         tests/test-resource-states.cpp
         # tests/test-root-mutable-shader-object.cpp
@@ -1144,8 +1165,11 @@ if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
         tests/test-shader-object-from-type-layout.cpp
         tests/test-shader-object-large.cpp
         tests/test-shader-object-resource-tracking.cpp
+        tests/test-shader-object-sub-objects.cpp
         tests/test-ring-queue.cpp
         tests/test-short-vector.cpp
+        tests/test-slang-global-session-provider.cpp
+        tests/test-specialization-constant.cpp
         tests/test-staging-heap.cpp
         tests/test-transient-buffer-heap.cpp
         tests/test-static-vector.cpp
@@ -1158,6 +1182,7 @@ if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
         tests/test-texture-from-handle.cpp
         tests/test-texture-layout.cpp
         tests/test-texture-shared.cpp
+        tests/test-texture-sample-cube.cpp
         tests/test-texture-types.cpp
         tests/test-texture-view-3d.cpp
         tests/test-texture-view.cpp
@@ -1188,6 +1213,7 @@ if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
     target_link_libraries(slang-rhi-tests PRIVATE doctest slang-rhi-stb slang slang-rhi $<$<BOOL:${SLANG_RHI_BUILD_TESTS_WITH_GLFW}>:glfw> renderdoc)
     if(SLANG_RHI_ENABLE_VULKAN)
         target_link_libraries(slang-rhi-tests PRIVATE slang-rhi-vulkan-headers)
+        target_include_directories(slang-rhi-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/vma)
     endif()
     if(SLANG_RHI_ENABLE_WGPU)
         target_link_libraries(slang-rhi-tests PRIVATE slang-rhi-dawn)

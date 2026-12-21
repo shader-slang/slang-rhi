@@ -29,16 +29,14 @@ WGPUDawnTogglesDescriptor getDawnTogglesDescriptor()
 Result createWGPUInstance(API& api, WGPUInstance* outInstance)
 {
     WGPUInstanceDescriptor instanceDesc = {};
-#if SLANG_WASM
-    // Timed waits let wait() suspend on a future's promise instead of polling (JSPI).
+    // Timed waits let wait() block on a future (natively) or suspend on its promise (JSPI).
     static const WGPUInstanceFeatureName features[] = {WGPUInstanceFeatureName_TimedWaitAny};
     WGPUInstanceLimits limits = {};
     limits.timedWaitAnyMaxCount = 1;
     instanceDesc.requiredFeatureCount = SLANG_COUNT_OF(features);
     instanceDesc.requiredFeatures = features;
     instanceDesc.requiredLimits = &limits;
-#else
-    instanceDesc.capabilities.timedWaitAnyEnable = WGPUBool(true);
+#if !SLANG_WASM
     WGPUDawnTogglesDescriptor togglesDesc = getDawnTogglesDescriptor();
     instanceDesc.nextInChain = &togglesDesc.chain;
 #endif

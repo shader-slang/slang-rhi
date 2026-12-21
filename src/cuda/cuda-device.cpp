@@ -16,6 +16,7 @@
 #include "cuda-heap.h"
 #include "synthetic-resource-bindings.h"
 
+#include "core/deferred.h"
 #include "core/platform.h"
 
 #include <filesystem>
@@ -625,8 +626,6 @@ Result DeviceImpl::createAccelerationStructure(
     }
     RefPtr<AccelerationStructureImpl> result = new AccelerationStructureImpl(this, desc);
     SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuMemAlloc(&result->m_buffer, desc.size), this);
-    SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuMemAlloc(&result->m_propertyBuffer, 8), this);
-    result->m_handle = 0;
     returnComPtr(outAccelerationStructure, result);
     return SLANG_OK;
 }
@@ -698,17 +697,25 @@ Result DeviceImpl::convertCooperativeVectorMatrix(
     if (m_ctx.optixContext)
     {
         CUdeviceptr dstPtr = 0;
-        SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuMemAlloc(&dstPtr, dstBufferSize), this);
         CUdeviceptr srcPtr = 0;
+        // Free the temporary device allocations on every exit path.
+        SLANG_RHI_DEFERRED({
+            if (srcPtr)
+                SLANG_CUDA_ASSERT_ON_FAIL(cuMemFree(srcPtr));
+            if (dstPtr)
+                SLANG_CUDA_ASSERT_ON_FAIL(cuMemFree(dstPtr));
+        });
+        SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuMemAlloc(&dstPtr, dstBufferSize), this);
         SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuMemAlloc(&srcPtr, srcBufferSize), this);
         SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuMemcpyHtoD(srcPtr, srcBuffer, srcBufferSize), this);
 
-        Result result =
-            m_ctx.optixContext->convertCooperativeVectorMatrix(0, dstPtr, dstDescs, srcPtr, srcDescs, matrixCount);
+        SLANG_RETURN_ON_FAIL(
+            m_ctx.optixContext->convertCooperativeVectorMatrix(0, dstPtr, dstDescs, srcPtr, srcDescs, matrixCount)
+        );
 
         SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuMemcpyDtoH(dstBuffer, dstPtr, dstBufferSize), this);
 
-        return result;
+        return SLANG_OK;
     }
     return SLANG_E_NOT_AVAILABLE;
 }
@@ -830,6 +837,15 @@ Result DeviceImpl::popCudaContext()
 {
     CUcontext ctx;
     SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuCtxPopCurrent(&ctx), this);
+    return SLANG_OK;
+}
+
+Result installOptixPreLaunchCallback(IDevice* device, const OptixPreLaunchCallbackDesc& desc)
+{
+    auto deviceImpl = dynamic_cast<DeviceImpl*>(device);
+    if (!deviceImpl || !deviceImpl->m_ctx.optixContext)
+        return SLANG_E_NOT_AVAILABLE;
+    deviceImpl->m_preLaunchCallbackDesc = desc;
     return SLANG_OK;
 }
 

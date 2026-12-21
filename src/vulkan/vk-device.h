@@ -2,11 +2,14 @@
 
 #include "vk-base.h"
 #include "vk-bindless-descriptor-set.h"
+#include "vk-memory-allocator.h"
 
 #include <string>
 #include <vector>
 
 namespace rhi::vk {
+
+struct VulkanFeatureSet;
 
 class AdapterImpl : public Adapter
 {
@@ -39,12 +42,18 @@ public:
         const VulkanDeviceExtendedDesc* extendedDesc,
         const DebugLayerOptions& debugLayerOptions
     );
+    Result initPhysicalDevice(const DeviceDesc& desc, BackendImpl* backend);
     Result initVulkanDevice(
         const DeviceDesc& desc,
         const VulkanDeviceExtendedDesc* extendedDesc,
         BackendImpl* backend,
         std::vector<Feature>& availableFeatures,
         std::vector<Capability>& availableCapabilities
+    );
+    Result createVulkanDevice(
+        const DeviceDesc& desc,
+        const VulkanDeviceExtendedDesc* extendedDesc,
+        VulkanFeatureSet& enabled
     );
 
     Result initialize(const DeviceDesc& desc, BackendImpl* backend);
@@ -142,6 +151,9 @@ public:
         ResourceMemoryRequirements* outRequirements
     ) override;
     Result checkTexturePlacementSupported(const TextureDesc& desc);
+    /// Check that a VkImageCreateInfo is within the limits the physical device reports for its format.
+    /// vkGetDevice*MemoryRequirements have no error return, so invalid descriptions must be rejected up front.
+    Result checkImageCreateInfoSupported(const VkImageCreateInfo& imageInfo);
 
     virtual SLANG_NO_THROW Result SLANG_MCALL readBuffer(
         IBuffer* buffer,
@@ -253,23 +265,6 @@ public:
 
     void _labelObject(uint64_t object, VkObjectType objectType, const char* label);
 
-    void _transitionImageLayout(
-        VkImage image,
-        VkFormat format,
-        const TextureDesc& desc,
-        VkImageLayout oldLayout,
-        VkImageLayout newLayout
-    );
-
-    void _transitionImageLayout(
-        VkCommandBuffer commandBuffer,
-        VkImage image,
-        VkFormat format,
-        const TextureDesc& desc,
-        VkImageLayout oldLayout,
-        VkImageLayout newLayout
-    );
-
     uint32_t getQueueFamilyIndex(QueueType queueType);
 
 public:
@@ -280,8 +275,9 @@ public:
     VkDebugUtilsMessengerEXT m_debugReportCallback = VK_NULL_HANDLE;
 
     VkDevice m_device = VK_NULL_HANDLE;
-    bool m_hasSubgroupSizeControl = false;
     bool m_supportsImageView2DOn3DImage = true;
+    /// VkPhysicalDeviceMaintenance4Properties::maxBufferSize (core in Vulkan 1.3).
+    VkDeviceSize m_maxBufferSize = 0;
     CalibratedTimestampSupport m_calibratedTimestampSupport;
 
     VulkanModule m_module;
@@ -310,7 +306,10 @@ public:
     DescriptorSetAllocator descriptorSetAllocator;
     RefPtr<BindlessDescriptorSet> m_bindlessDescriptorSet;
 
-    VkSampler m_defaultSampler;
+    VkSampler m_defaultSampler = VK_NULL_HANDLE;
+
+    /// Allocator used for all device memory allocations (buffers, textures, heaps, resource heaps).
+    MemoryAllocator m_memoryAllocator;
 
 #if SLANG_RHI_ENABLE_AFTERMATH
     /// Aftermath crash dumper (null if Aftermath is not enabled).

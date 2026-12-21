@@ -2,12 +2,67 @@
 #include "cpu-device.h"
 
 #include <array>
+#include <cmath>
 
 namespace rhi::cpu {
 
 inline const CPUTextureBaseShapeInfo* _getBaseShapeInfo(TextureType baseShape)
 {
     return &kCPUTextureBaseShapeInfos[(int)baseShape];
+}
+
+inline bool _isArrayType(TextureType type)
+{
+    switch (type)
+    {
+    case TextureType::Texture1DArray:
+    case TextureType::Texture2DArray:
+    case TextureType::Texture2DMSArray:
+    case TextureType::TextureCubeArray:
+        return true;
+    default:
+        return false;
+    }
+}
+
+inline bool _isCubeType(TextureType type)
+{
+    return type == TextureType::TextureCube || type == TextureType::TextureCubeArray;
+}
+
+/// Select the cube face and the (u, v) coordinates on that face for a direction vector,
+/// following the D3D/Vulkan cube map convention (face order +X, -X, +Y, -Y, +Z, -Z).
+inline int32_t _cubeDirectionToFace(const float* dir, float uv[2])
+{
+    float x = dir[0], y = dir[1], z = dir[2];
+    float ax = std::fabs(x), ay = std::fabs(y), az = std::fabs(z);
+    int32_t face;
+    float sc, tc, ma;
+    if (az >= ax && az >= ay)
+    {
+        face = z >= 0.f ? 4 : 5;
+        sc = z >= 0.f ? x : -x;
+        tc = -y;
+        ma = az;
+    }
+    else if (ay >= ax)
+    {
+        face = y >= 0.f ? 2 : 3;
+        sc = x;
+        tc = y >= 0.f ? z : -z;
+        ma = ay;
+    }
+    else
+    {
+        face = x >= 0.f ? 0 : 1;
+        sc = x >= 0.f ? -z : z;
+        tc = -y;
+        ma = ax;
+    }
+    float invMa = ma > 0.f ? 1.f / ma : 0.f;
+    uv[0] = 0.5f * (sc * invMa + 1.f);
+    uv[1] = 0.5f * (tc * invMa + 1.f);
+    return face;
 }
 
 template<int N>
@@ -325,12 +380,30 @@ void TextureViewImpl::SampleLevel(
 
     auto& mipLevelInfo = texture->m_mipLevels[integerMipLevel];
 
-    bool isArray = (desc.arrayLength > 1) || (desc.type == rhi::TextureType::TextureCube);
+    // Cube textures are addressed with a direction vector (xyz), followed by the cube index (w)
+    // for cube arrays. The direction selects the face and the (u, v) coordinates on that face.
+    // Other array textures have the array index following the base coordinates.
     int32_t effectiveArrayElementCount = texture->m_effectiveArrayElementCount;
-    int32_t coordIndex = baseCoordCount;
     int32_t elementIndex = 0;
-    if (isArray)
-        elementIndex = int32_t(coords[coordIndex++] + 0.5f);
+    float cubeUV[2];
+    if (_isCubeType(desc.type))
+    {
+        elementIndex = _cubeDirectionToFace(coords, cubeUV);
+        if (desc.type == TextureType::TextureCubeArray)
+        {
+            int32_t cubeIndex = int32_t(coords[3] + 0.5f);
+            if (cubeIndex >= int32_t(desc.arrayLength))
+                cubeIndex = int32_t(desc.arrayLength) - 1;
+            if (cubeIndex < 0)
+                cubeIndex = 0;
+            elementIndex += cubeIndex * baseShape->implicitArrayElementCount;
+        }
+        coords = cubeUV;
+    }
+    else if (_isArrayType(desc.type))
+    {
+        elementIndex = int32_t(coords[baseCoordCount] + 0.5f);
+    }
     if (elementIndex >= effectiveArrayElementCount)
         elementIndex = effectiveArrayElementCount - 1;
     if (elementIndex < 0)
@@ -377,7 +450,8 @@ void* TextureViewImpl::_getTexelPtr(const int32_t* texelCoords)
     int32_t rank = baseShape->rank;
     int32_t baseCoordCount = baseShape->baseCoordCount;
 
-    bool isArray = (desc.arrayLength > 1) || (desc.type == rhi::TextureType::TextureCube);
+    // Cube faces are addressed as array elements here (face + 6 * cubeIndex for cube arrays).
+    bool isArray = _isArrayType(desc.type) || _isCubeType(desc.type);
     bool isMultisample = desc.sampleCount > 1;
     bool hasMipLevels = !isMultisample;
 

@@ -120,6 +120,11 @@ void DebugRenderPassEncoder::setRenderState(const RenderState& state)
         RHI_VALIDATION_ERROR("Too many scissor rects (max 16).");
         return;
     }
+    if (state.scissorRectCount != state.viewportCount)
+    {
+        RHI_VALIDATION_ERROR("Scissor rect count must equal viewport count.");
+        return;
+    }
     if (state.vertexBufferCount > SLANG_COUNT_OF(state.vertexBuffers))
     {
         RHI_VALIDATION_ERROR("Too many vertex buffers (max 16).");
@@ -1371,6 +1376,7 @@ void DebugCommandEncoder::clearTextureDepthStencil(
     {
     case DeviceType::D3D11:
     case DeviceType::D3D12:
+    case DeviceType::WGPU:
         if (!is_set(desc.usage, TextureUsage::DepthStencil))
         {
             RHI_VALIDATION_ERROR("Texture needs to have usage flag DepthStencil.");
@@ -1386,9 +1392,6 @@ void DebugCommandEncoder::clearTextureDepthStencil(
         break;
     case DeviceType::Metal:
         break;
-    case DeviceType::WGPU:
-        RHI_VALIDATION_ERROR("Not implemented.");
-        return;
     case DeviceType::CPU:
     case DeviceType::CUDA:
         RHI_VALIDATION_ERROR("Not supported.");
@@ -1668,6 +1671,14 @@ void DebugCommandEncoder::queryAccelerationStructureProperties(
     {
         RHI_VALIDATION_ERROR("'accelerationStructures' must not be null when 'accelerationStructureCount' > 0.");
         return;
+    }
+    for (uint32_t i = 0; i < accelerationStructureCount; ++i)
+    {
+        if (!accelerationStructures[i])
+        {
+            RHI_VALIDATION_ERROR_FORMAT("'accelerationStructures[%u]' must not be null.", i);
+            return;
+        }
     }
     if (queryCount > 0 && !queryDescs)
     {

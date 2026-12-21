@@ -15,9 +15,32 @@
 #include "core/deferred.h"
 #include "core/platform.h"
 
-#include <chrono>
 
 namespace rhi::cuda {
+
+/// Puts the calling thread in CUDA's relaxed stream capture mode for the lifetime of the scope.
+/// Normally CUDA fails if ANY stream is being captured into a CUDA graph when sync or query
+/// ops happen. This disables that behaviour on the current thread for the duration of the scope.
+struct RelaxedStreamCaptureScope
+{
+    CUstreamCaptureMode m_mode = CU_STREAM_CAPTURE_MODE_RELAXED;
+    bool m_exchanged = false;
+
+    RelaxedStreamCaptureScope()
+    {
+        // On success m_mode receives the thread's previous mode.
+        m_exchanged = cuThreadExchangeStreamCaptureMode(&m_mode) == CUDA_SUCCESS;
+    }
+    ~RelaxedStreamCaptureScope()
+    {
+        if (m_exchanged)
+        {
+            cuThreadExchangeStreamCaptureMode(&m_mode);
+        }
+    }
+    RelaxedStreamCaptureScope(const RelaxedStreamCaptureScope&) = delete;
+    RelaxedStreamCaptureScope& operator=(const RelaxedStreamCaptureScope&) = delete;
+};
 
 // CUDA only exposes elapsed time between events, reported as float milliseconds. To present stable
 // query timestamps, the queue records periodic timestamp anchors on its default stream. Each timestamp
@@ -35,10 +58,7 @@ static constexpr uint64_t kCudaTimestampAnchorMaxAgeNs = 4ull * 1000ull * 1000ul
 
 static uint64_t getTimestampAnchorTimeNs()
 {
-    return uint64_t(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
-            .count()
-    );
+    return getMonotonicTimeNs();
 }
 
 static void destroyTimestampAnchor(TimestampAnchor& anchor)
@@ -277,6 +297,7 @@ public:
     void cmdConvertCooperativeVectorMatrix(const commands::ConvertCooperativeVectorMatrix& cmd);
     void cmdSetBufferState(const commands::SetBufferState& cmd);
     void cmdSetTextureState(const commands::SetTextureState& cmd);
+    void cmdInitializeTexture(const commands::InitializeTexture& cmd);
     void cmdGlobalBarrier(const commands::GlobalBarrier& cmd);
     void cmdAliasResources(const commands::AliasResources& cmd);
     void cmdPushDebugGroup(const commands::PushDebugGroup& cmd);
@@ -551,7 +572,9 @@ void CommandExecutor::cmdUploadTextureData(const commands::UploadTextureData& cm
             copyParam.WidthInBytes = widthInBlocks(formatInfo, srLayout->size.width) * formatInfo.blockSizeInBytes;
             copyParam.Height = heightInBlocks(formatInfo, srLayout->size.height);
             copyParam.Depth = srLayout->size.depth;
-            SLANG_CUDA_ASSERT_ON_FAIL(cuMemcpy3D(&copyParam));
+            // The staging buffer is retained by the command buffer until it completes,
+            // so the copy can be issued asynchronously on the queue's stream.
+            SLANG_CUDA_ASSERT_ON_FAIL(cuMemcpy3DAsync(&copyParam, m_stream));
 
             bufferOffset += srLayout->sizeInBytes;
             srLayout++;
@@ -561,7 +584,17 @@ void CommandExecutor::cmdUploadTextureData(const commands::UploadTextureData& cm
 
 void CommandExecutor::cmdResolveQuery(const commands::ResolveQuery& cmd)
 {
-    SLANG_UNUSED(cmd);
+    if (cmd.queryPool->getDesc().type == QueryType::AccelerationStructureCompactedSize)
+    {
+        auto pool = checked_cast<PlainBufferProxyQueryPoolImpl*>(cmd.queryPool);
+        SLANG_CUDA_ASSERT_ON_FAIL(cuMemcpyDtoDAsync(
+            cmd.buffer->getDeviceAddress() + cmd.offset,
+            pool->m_buffer + size_t(cmd.index) * sizeof(uint64_t),
+            size_t(cmd.count) * sizeof(uint64_t),
+            m_stream
+        ));
+        return;
+    }
     NOT_SUPPORTED(ICommandEncoder, resolveQuery);
 }
 
@@ -805,8 +838,14 @@ void CommandExecutor::cmdCopyAccelerationStructure(const commands::CopyAccelerat
 
 void CommandExecutor::cmdQueryAccelerationStructureProperties(const commands::QueryAccelerationStructureProperties& cmd)
 {
-    SLANG_UNUSED(cmd);
-    NOT_SUPPORTED(ICommandEncoder, queryAccelerationStructureProperties);
+    if (m_device->m_ctx.optixContext)
+        m_device->m_ctx.optixContext->queryAccelerationStructureProperties(
+            m_stream,
+            cmd.accelerationStructureCount,
+            cmd.accelerationStructures,
+            cmd.queryCount,
+            cmd.queryDescs
+        );
 }
 
 void CommandExecutor::cmdExecuteClusterOperation(const commands::ExecuteClusterOperation& cmd)
@@ -838,6 +877,11 @@ void CommandExecutor::cmdSetBufferState(const commands::SetBufferState& cmd)
 }
 
 void CommandExecutor::cmdSetTextureState(const commands::SetTextureState& cmd)
+{
+    SLANG_UNUSED(cmd);
+}
+
+void CommandExecutor::cmdInitializeTexture(const commands::InitializeTexture& cmd)
 {
     SLANG_UNUSED(cmd);
 }
@@ -1034,6 +1078,11 @@ Result CommandQueueImpl::retireCommandBuffersLocked()
 {
     // NOTE: Caller must hold m_mutex!
     //
+    // Retirement queries the queue's stream and its events, and frees memory. If any stream
+    // is capturing (even if not the default stream), these functions fail. Relaxed capture
+    // mode still allows them to be called.
+    RelaxedStreamCaptureScope relaxedCaptureScope;
+
     // Use event-based tracking if events exist, otherwise use cuStreamQuery (non-blocking).
     // Single-stream workloads skip event creation entirely for better performance.
     if (!m_submitEvents.empty())
@@ -1256,6 +1305,16 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
         }
     }
 
+    // Ask CUDA whether the stream is being captured into a graph. The legacy default stream (null)
+    // cannot be captured.
+    bool streamIsCapturing = false;
+    if (requestedStream)
+    {
+        CUstreamCaptureStatus captureStatus = CU_STREAM_CAPTURE_STATUS_NONE;
+        SLANG_CUDA_RETURN_ON_FAIL_REPORT(cuStreamIsCapturing(requestedStream, &captureStatus), this);
+        streamIsCapturing = captureStatus != CU_STREAM_CAPTURE_STATUS_NONE;
+    }
+
     // Wait for fences.
     for (uint32_t i = 0; i < desc.waitFenceCount; ++i)
     {
@@ -1283,6 +1342,14 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
 
         CommandExecutor executor(getDevice<DeviceImpl>(), requestedStream, timestampAnchorGeneration);
         SLANG_RETURN_ON_FAIL(executor.execute(commandBuffer));
+
+        // If stream is being captured, we don't add time stamps or record command buffers as in-flight.
+        // It is the users responsibility to manage the lifetime of the command buffer while the graph
+        // can be launched.
+        if (streamIsCapturing)
+        {
+            continue;
+        }
 
         // Lazy events: timestamp writes need per-submission completion so getResultState can make
         // progress without waiting for unrelated later work to drain the whole stream.

@@ -9,6 +9,7 @@
 #include "../base/camera.h"
 
 #include <slang-rhi/acceleration-structure-utils.h>
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
