@@ -33,13 +33,23 @@ struct ErrorCapture : IDebugCallback
     }
 };
 
+// Kernels of test-cooperative-launch.slang. GridSum needs a grid-wide barrier (and <cooperative_groups.h>); GroupSum
+// computes the same sum with an atomic add, so it compiles with any CUDA toolkit and tests the launch path itself.
+enum class Kernel
+{
+    GridSum,
+    GroupSum,
+};
+
 ComPtr<IComputePipeline> createCooperativePipeline(
     IDevice* device,
+    Kernel kernel,
     PipelineCompilationPolicy compilationPolicy = PipelineCompilationPolicy::Default
 )
 {
+    const char* entryPointName = kernel == Kernel::GridSum ? "computeMain" : "computeGroupSum";
     ComPtr<IShaderProgram> shaderProgram;
-    REQUIRE_CALL(loadProgram(device, "test-cooperative-launch", "computeMain", shaderProgram.writeRef()));
+    REQUIRE_CALL(loadProgram(device, "test-cooperative-launch", entryPointName, shaderProgram.writeRef()));
     ComputePipelineDesc pipelineDesc = {};
     pipelineDesc.program = shaderProgram.get();
     pipelineDesc.flags = ComputePipelineFlags::CooperativeLaunch;
@@ -64,7 +74,7 @@ ComPtr<IBuffer> createGroupBuffer(IDevice* device, uint32_t elementCount)
     return buffer;
 }
 
-ComPtr<ICommandBuffer> recordGridSum(IDevice* device, IComputePipeline* pipeline, IBuffer* buffer, uint32_t groupCount)
+ComPtr<ICommandBuffer> recordSum(IDevice* device, IComputePipeline* pipeline, IBuffer* buffer, uint32_t groupCount)
 {
     auto queue = device->getQueue(QueueType::Graphics);
     auto commandEncoder = queue->createCommandEncoder();
@@ -90,7 +100,7 @@ ComPtr<IComputePipeline> createEntryPointParamsPipeline(IDevice* device)
     return pipeline;
 }
 
-// Records the grid sum of computeEntryPointParams, whose inputs are all entry-point parameters.
+// Records the group sum of computeEntryPointParams, whose inputs are all entry-point parameters.
 void encodeEntryPointParamsSum(
     IComputePassEncoder* passEncoder,
     IComputePipeline* pipeline,
@@ -107,10 +117,10 @@ void encodeEntryPointParamsSum(
     passEncoder->dispatchCompute(groupCount, 1, 1);
 }
 
-void dispatchGridSum(IDevice* device, IComputePipeline* pipeline, IBuffer* buffer, uint32_t groupCount)
+void dispatchSum(IDevice* device, IComputePipeline* pipeline, IBuffer* buffer, uint32_t groupCount)
 {
     auto queue = device->getQueue(QueueType::Graphics);
-    REQUIRE_CALL(queue->submit(recordGridSum(device, pipeline, buffer, groupCount)));
+    REQUIRE_CALL(queue->submit(recordSum(device, pipeline, buffer, groupCount)));
     REQUIRE_CALL(queue->waitOnHost());
 }
 
@@ -131,7 +141,7 @@ ComPtr<IDevice> createDeviceWithCallback(GpuTestContext* ctx, ErrorCapture& call
     return device;
 }
 
-// The grid-sync kernels include <cooperative_groups.h>, which Slang's NVRTC compiles cannot use with a CUDA 13+
+// The grid-sum kernel includes <cooperative_groups.h>, which Slang's NVRTC compiles cannot use with a CUDA 13+
 // toolkit yet: NVRTC does not search the toolkit's CCCL directory
 // (https://github.com/shader-slang/slang/issues/15369), and the CUDA prelude's intptr_t/uintptr_t clash with
 // CCCL's on Linux (https://github.com/shader-slang/slang/pull/15358). Returns true when the grid-sync tests must skip.
@@ -151,13 +161,20 @@ bool gridSyncUnsupportedByToolkit()
 #endif
 }
 
-#define SKIP_IF_NO_GRID_SYNC(device)                                                                                   \
+#define SKIP_IF_NO_COOPERATIVE_LAUNCH(device)                                                                          \
     do                                                                                                                 \
     {                                                                                                                  \
         if (!(device)->hasFeature(Feature::CooperativeLaunch))                                                         \
             SKIP("cooperative launch not supported");                                                                  \
+    }                                                                                                                  \
+    while (false)
+
+#define SKIP_IF_NO_GRID_SYNC(device)                                                                                   \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        SKIP_IF_NO_COOPERATIVE_LAUNCH(device);                                                                         \
         if (gridSyncUnsupportedByToolkit())                                                                            \
-            SKIP("grid sync needs Slang fixes on CUDA 13+ toolkits (slang#15369, slang#15358)");                 \
+            SKIP("grid sync needs Slang fixes on CUDA 13+ toolkits (slang#15369, slang#15358)");                       \
     }                                                                                                                  \
     while (false)
 
@@ -168,7 +185,7 @@ GPU_TEST_CASE("cooperative-launch-grid-sum", CUDA)
 {
     SKIP_IF_NO_GRID_SYNC(device);
 
-    ComPtr<IComputePipeline> pipeline = createCooperativePipeline(device);
+    ComPtr<IComputePipeline> pipeline = createCooperativePipeline(device, Kernel::GridSum);
     uint32_t maxGroupCount = 0;
     REQUIRE_CALL(pipeline->getMaxCooperativeThreadGroupCount(&maxGroupCount));
     REQUIRE(maxGroupCount > 0);
@@ -178,9 +195,31 @@ GPU_TEST_CASE("cooperative-launch-grid-sum", CUDA)
     for (uint32_t groupCount : groupCounts)
     {
         CAPTURE(groupCount);
-        dispatchGridSum(device, pipeline, buffer, groupCount);
+        dispatchSum(device, pipeline, buffer, groupCount);
         uint32_t expected = groupCount * (groupCount + 1) / 2;
         CHECK_EQ(readUint(device, buffer, groupCount), expected);
+    }
+}
+
+// A cooperative launch without a grid barrier runs every group, at 1 group, half and the maximum co-resident count.
+GPU_TEST_CASE("cooperative-launch-group-sum", CUDA)
+{
+    SKIP_IF_NO_COOPERATIVE_LAUNCH(device);
+
+    ComPtr<IComputePipeline> pipeline = createCooperativePipeline(device, Kernel::GroupSum);
+    uint32_t maxGroupCount = 0;
+    REQUIRE_CALL(pipeline->getMaxCooperativeThreadGroupCount(&maxGroupCount));
+    REQUIRE(maxGroupCount > 0);
+
+    uint32_t groupCounts[] = {1, std::max(maxGroupCount / 2, 1u), maxGroupCount};
+    for (uint32_t groupCount : groupCounts)
+    {
+        CAPTURE(groupCount);
+        ComPtr<IBuffer> buffer = createGroupBuffer(device, groupCount + 1);
+        dispatchSum(device, pipeline, buffer, groupCount);
+        CHECK_EQ(readUint(device, buffer, 0), 1);
+        CHECK_EQ(readUint(device, buffer, groupCount - 1), groupCount);
+        CHECK_EQ(readUint(device, buffer, groupCount), groupCount * (groupCount + 1) / 2);
     }
 }
 
@@ -188,13 +227,15 @@ GPU_TEST_CASE("cooperative-launch-grid-sum", CUDA)
 // and the dispatch reuses the concrete pipeline the query created.
 GPU_TEST_CASE("cooperative-launch-deferred", CUDA)
 {
-    SKIP_IF_NO_GRID_SYNC(device);
+    SKIP_IF_NO_COOPERATIVE_LAUNCH(device);
 
-    ComPtr<IComputePipeline> immediate = createCooperativePipeline(device, PipelineCompilationPolicy::Immediate);
+    ComPtr<IComputePipeline> immediate =
+        createCooperativePipeline(device, Kernel::GroupSum, PipelineCompilationPolicy::Immediate);
     uint32_t immediateMaxGroupCount = 0;
     REQUIRE_CALL(immediate->getMaxCooperativeThreadGroupCount(&immediateMaxGroupCount));
 
-    ComPtr<IComputePipeline> pipeline = createCooperativePipeline(device, PipelineCompilationPolicy::Deferred);
+    ComPtr<IComputePipeline> pipeline =
+        createCooperativePipeline(device, Kernel::GroupSum, PipelineCompilationPolicy::Deferred);
     NativeHandle nativeHandle = {};
     CHECK_EQ(pipeline->getNativeHandle(&nativeHandle), SLANG_E_NOT_AVAILABLE);
     uint32_t maxGroupCount = 0;
@@ -202,14 +243,14 @@ GPU_TEST_CASE("cooperative-launch-deferred", CUDA)
     CHECK_EQ(maxGroupCount, immediateMaxGroupCount);
 
     ComPtr<IBuffer> buffer = createGroupBuffer(device, maxGroupCount + 1);
-    dispatchGridSum(device, pipeline, buffer, maxGroupCount);
+    dispatchSum(device, pipeline, buffer, maxGroupCount);
     CHECK_EQ(readUint(device, buffer, maxGroupCount), maxGroupCount * (maxGroupCount + 1) / 2);
 }
 
 // Entry-point parameters of mixed size reach a cooperative kernel intact.
 GPU_TEST_CASE("cooperative-launch-entry-point-params", CUDA)
 {
-    SKIP_IF_NO_GRID_SYNC(device);
+    SKIP_IF_NO_COOPERATIVE_LAUNCH(device);
     ComPtr<IComputePipeline> pipeline = createEntryPointParamsPipeline(device);
     uint32_t maxGroupCount = 0;
     REQUIRE_CALL(pipeline->getMaxCooperativeThreadGroupCount(&maxGroupCount));
@@ -274,7 +315,7 @@ GPU_TEST_CASE("cooperative-launch-null-count", CUDA | DontCreateDevice)
         CAPTURE(enableValidation);
         ErrorCapture callback;
         ComPtr<IDevice> testDevice = createDeviceWithCallback(ctx, callback, enableValidation);
-        SKIP_IF_NO_GRID_SYNC(testDevice);
+        SKIP_IF_NO_COOPERATIVE_LAUNCH(testDevice);
 
         ComPtr<IShaderProgram> trivialProgram;
         REQUIRE_CALL(loadProgram(testDevice, "test-compute-trivial", "computeMain", trivialProgram.writeRef()));
@@ -284,8 +325,8 @@ GPU_TEST_CASE("cooperative-launch-null-count", CUDA | DontCreateDevice)
         REQUIRE_CALL(testDevice->createComputePipeline(pipelineDesc, withoutFlag.writeRef()));
 
         ComPtr<IComputePipeline> pipelines[] = {
-            createCooperativePipeline(testDevice, PipelineCompilationPolicy::Immediate),
-            createCooperativePipeline(testDevice, PipelineCompilationPolicy::Deferred),
+            createCooperativePipeline(testDevice, Kernel::GroupSum, PipelineCompilationPolicy::Immediate),
+            createCooperativePipeline(testDevice, Kernel::GroupSum, PipelineCompilationPolicy::Deferred),
             withoutFlag,
         };
         for (IComputePipeline* pipeline : pipelines)
@@ -305,9 +346,9 @@ GPU_TEST_CASE("cooperative-launch-over-limit", CUDA | DontCreateDevice)
         CAPTURE(enableValidation);
         ErrorCapture callback;
         ComPtr<IDevice> testDevice = createDeviceWithCallback(ctx, callback, enableValidation);
-        SKIP_IF_NO_GRID_SYNC(testDevice);
+        SKIP_IF_NO_COOPERATIVE_LAUNCH(testDevice);
 
-        ComPtr<IComputePipeline> pipeline = createCooperativePipeline(testDevice);
+        ComPtr<IComputePipeline> pipeline = createCooperativePipeline(testDevice, Kernel::GroupSum);
         uint32_t maxGroupCount = 0;
         REQUIRE_CALL(pipeline->getMaxCooperativeThreadGroupCount(&maxGroupCount));
 
@@ -315,7 +356,7 @@ GPU_TEST_CASE("cooperative-launch-over-limit", CUDA | DontCreateDevice)
         ComPtr<IBuffer> buffer = createGroupBuffer(testDevice, groupCount + 1);
         CAPTURE(callback.errors);
         REQUIRE(callback.errors.empty());
-        ComPtr<ICommandBuffer> commandBuffer = recordGridSum(testDevice, pipeline, buffer, groupCount);
+        ComPtr<ICommandBuffer> commandBuffer = recordSum(testDevice, pipeline, buffer, groupCount);
 
         auto queue = testDevice->getQueue(QueueType::Graphics);
         REQUIRE_CALL(queue->submit(commandBuffer));
@@ -388,17 +429,17 @@ GPU_TEST_CASE("cooperative-launch-graph-capture", CUDA | DontCreateDevice)
 {
     ErrorCapture callback;
     ComPtr<IDevice> testDevice = createDeviceWithCallback(ctx, callback, false);
-    SKIP_IF_NO_GRID_SYNC(testDevice);
+    SKIP_IF_NO_COOPERATIVE_LAUNCH(testDevice);
     CudaGraphApi graphApi;
     if (!graphApi.load())
         SKIP("CUDA graph entry points not available");
 
-    ComPtr<IComputePipeline> pipeline = createCooperativePipeline(testDevice);
+    ComPtr<IComputePipeline> pipeline = createCooperativePipeline(testDevice, Kernel::GroupSum);
     uint32_t groupCount = 1;
     ComPtr<IBuffer> buffer = createGroupBuffer(testDevice, groupCount + 1);
     auto queue = testDevice->getQueue(QueueType::Graphics);
     // The command buffer must outlive the graph.
-    ComPtr<ICommandBuffer> commandBuffer = recordGridSum(testDevice, pipeline, buffer, groupCount);
+    ComPtr<ICommandBuffer> commandBuffer = recordSum(testDevice, pipeline, buffer, groupCount);
 
     rhi::cuda::DeviceImpl* cudaDevice = getCudaDeviceImpl(testDevice);
     SLANG_CUDA_CTX_SCOPE(cudaDevice);

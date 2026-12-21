@@ -1,4 +1,6 @@
-// test-cooperative-launch.slang - Grid-wide barrier, legal only with a cooperative launch.
+// test-cooperative-launch.slang - Kernels for cooperative launch. computeMain uses a grid-wide barrier, legal only
+// with a cooperative launch; the others need no barrier (and no <cooperative_groups.h>), so they compile with any
+// CUDA toolkit and test the launch path itself.
 
 // Slang has no grid-wide barrier intrinsic; use the CUDA cooperative groups API directly.
 void gridSync()
@@ -32,6 +34,20 @@ void computeMain(uint3 tid: SV_DispatchThreadID, uint3 gid: SV_GroupID, uint3 gt
     }
 }
 
+// Each group writes its index + 1 and atomically adds it to buffer[groupCount]. No grid barrier, so this needs
+// no co-residency; it checks that a cooperative launch runs every group with the bound parameters.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void computeGroupSum(uint3 gid: SV_GroupID, uint3 gtid: SV_GroupThreadID)
+{
+    if (gtid.x == 0)
+    {
+        buffer[gid.x] = gid.x + 1;
+        uint previous;
+        InterlockedAdd(buffer[groupCount], gid.x + 1, previous);
+    }
+}
+
 // The value each group contributes, chosen by specialization.
 interface IGroupValue
 {
@@ -44,34 +60,27 @@ struct ScaledGroupIndex : IGroupValue
     uint value(uint groupIndex) { return (groupIndex + 1) * scale; }
 }
 
-// As computeMain, but the group values come from an interface parameter, so the program is
-// specializable.
+// As computeGroupSum, but the group values come from an interface parameter, so the program is specializable.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void computeSpecialized(
-    uint3 tid: SV_DispatchThreadID,
     uint3 gid: SV_GroupID,
     uint3 gtid: SV_GroupThreadID,
     uniform IGroupValue groupValue)
 {
     if (gtid.x == 0)
-        buffer[gid.x] = groupValue.value(gid.x);
-    gridSync();
-    if (tid.x == 0)
     {
-        uint sum = 0;
-        for (uint i = 0; i < groupCount; i++)
-            sum += buffer[i];
-        buffer[groupCount] = sum;
+        uint value = groupValue.value(gid.x);
+        buffer[gid.x] = value;
+        uint previous;
+        InterlockedAdd(buffer[groupCount], value, previous);
     }
 }
 
-// As computeMain, but everything comes from entry-point parameters of mixed size and alignment, so
-// the kernel parameters sit at padded offsets (a cooperative launch passes them one by one).
+// As computeGroupSum, but everything comes from entry-point parameters of mixed size and alignment.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void computeEntryPointParams(
-    uint3 tid: SV_DispatchThreadID,
     uint3 gid: SV_GroupID,
     uint3 gtid: SV_GroupThreadID,
     uniform uint scale,
@@ -79,13 +88,10 @@ void computeEntryPointParams(
     uniform uint count)
 {
     if (gtid.x == 0)
-        groupBuffer[gid.x] = (gid.x + 1) * scale;
-    gridSync();
-    if (tid.x == 0)
     {
-        uint sum = 0;
-        for (uint i = 0; i < count; i++)
-            sum += groupBuffer[i];
-        groupBuffer[count] = sum;
+        uint value = (gid.x + 1) * scale;
+        groupBuffer[gid.x] = value;
+        uint previous;
+        InterlockedAdd(groupBuffer[count], value, previous);
     }
 }
