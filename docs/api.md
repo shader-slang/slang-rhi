@@ -100,9 +100,7 @@
 
 ## `IFence` interface
 
-Fences are timeline fences, and are only available on backends that have a native primitive for them. Support is reported by `Feature::Fence`, and `Feature::SharedFence` for fences with shared handles (`FenceDesc::isShared`). On other backends, `createFence` and submissions that wait for or signal fences return `SLANG_E_NOT_AVAILABLE`.
-
-To track completion of submitted work, use submission IDs (see `ICommandQueue`), which are available on all backends.
+Fences are only available on backends with a native primitive for them, reported by `Feature::Fence`. See [Submission tracking](submission-tracking.md#fences).
 
 | API               | CPU | CUDA | D3D11 | D3D12 | Vulkan | Metal | WGPU |
 |-------------------|-----|------|-------|-------|--------|-------|------|
@@ -297,6 +295,8 @@ for WebGPU recording errors and asynchronous validation.
 
 ## `ICommandQueue` interface
 
+For submission IDs (`submit`, `getCompletedSubmissionID`, `waitForSubmission`), their thread safety and their relation to fences, see [Submission tracking](submission-tracking.md).
+
 | API                       | CPU | CUDA | D3D11 | D3D12 | Vulkan | Metal | WGPU |
 |---------------------------|-----|------|-------|-------|--------|-------|------|
 | `getType`                 | yes | yes  | yes   | yes   | yes    | yes   | yes  |
@@ -307,25 +307,6 @@ for WebGPU recording errors and asynchronous validation.
 | `getTimestampCalibration` | yes | yes  | yes   | yes   | yes    | :x:   | :x:  |
 | `getCompletedSubmissionID`| yes | yes  | yes   | yes   | yes    | yes   | yes  |
 | `waitForSubmission`       | yes | yes  | yes   | yes   | yes    | yes   | yes  |
-
-### Submission IDs
-
-Every successful `submit` call is assigned a submission ID (returned through the optional `outSubmissionID` argument), including submissions without command buffers. IDs are per queue, greater than 0 and strictly increasing, but not necessarily consecutive.
-
-`getCompletedSubmissionID` returns the highest ID for which the submission and all earlier submissions to the queue have completed. `waitForSubmission` blocks until that is the case for a given ID, with an optional timeout. Completed means that the submission is no longer executing, not that it succeeded. Completion is never reported early, but can be reported late: on backends without a per-submission completion signal (CUDA, D3D11, WebGPU), a submission can be reported as completed only once later submissions have completed as well.
-
-Calls to `submit` must be externally synchronized on all backends. Thread safety of `getCompletedSubmissionID` and `waitForSubmission` depends on the backend:
-
-| Backend                         | `getCompletedSubmissionID` / `waitForSubmission`                                         |
-|---------------------------------|------------------------------------------------------------------------------------------|
-| D3D12, Vulkan, Metal, CUDA, CPU | Can be called from any thread, also while another thread calls `submit` or `waitOnHost`. |
-| D3D11, WebGPU                   | Must be externally synchronized with all other use of the device and its objects.        |
-
-On D3D11 and WebGPU, completion is detected using the device (the immediate context, the Dawn device), which is not thread-safe. Querying completion there can issue commands (an event query, a work-done request) and flush them.
-
-An execute callback (`ICommandEncoder::executeCallback`) can run inside `submit`, so it must not call `submit` or `waitOnHost`.
-
-On CUDA, a submission whose commands are captured into a graph (`SubmitDesc::cudaStream` is a capturing stream) does not execute anything. It is assigned an ID, but completion of that ID does not track execution of the graph.
 
 ## `ISurface` interface
 
