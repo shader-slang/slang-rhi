@@ -92,6 +92,9 @@ capturing stream) does not execute anything. It is assigned an ID, which orders 
 submissions, but completion of that ID does not track execution of the graph. Execution of the
 graph needs to be synchronized using CUDA.
 
+The queue does not keep the captured command buffers alive either. Keep them, and the resources
+they use, alive for as long as the graph can be launched.
+
 ## Fences
 
 Fences (`IFence`) are timeline fences: each holds a 64-bit value. A submission can wait for fences
