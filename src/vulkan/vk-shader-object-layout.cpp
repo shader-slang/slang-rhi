@@ -738,8 +738,16 @@ Result RootShaderObjectLayoutImpl::create(
         SLANG_RETURN_ON_FAIL(builder.addEntryPoint(entryPointLayout));
     }
 
+    // Two modes: synthetic-resource programs always place sets by number;
+    // other programs do so only when traversal order does not match.
     if (syntheticResources)
+    {
         SLANG_RETURN_ON_FAIL(builder.addSyntheticResources());
+    }
+    else
+    {
+        SLANG_RETURN_ON_FAIL(builder.placeDescriptorSetsBySpaceIfNeeded());
+    }
 
     SLANG_RETURN_ON_FAIL(builder.build(outLayout));
     if (syntheticResources)
@@ -955,17 +963,24 @@ Result RootShaderObjectLayoutImpl::Builder::build(RootShaderObjectLayoutImpl** o
 {
     if (m_program->getSpecializationParamCount() == 0)
     {
-        size_t totalDescriptorSetCount = m_syntheticResources
+        size_t totalDescriptorSetCount = m_placeSetsBySpace
                                              ? m_descriptorSetLayouts.size()
                                              : m_descriptorSetBuildInfos.size() + m_childDescriptorSetCount;
         if (m_device->m_bindlessDescriptorSet)
             totalDescriptorSetCount++;
-        if (totalDescriptorSetCount > kMaxDescriptorSets)
+        // The final count, including empty gap sets and the bindless set, must fit
+        // the device's maxBoundDescriptorSets (VUID-VkPipelineLayoutCreateInfo-setLayoutCount-00286).
+        // A shader that uses set N needs at least N + 1 sets in any valid layout.
+        size_t setLimit = kMaxDescriptorSets;
+        uint32_t deviceLimit = m_device->m_api.m_deviceProperties.limits.maxBoundDescriptorSets;
+        if (deviceLimit != 0 && deviceLimit < setLimit)
+            setLimit = deviceLimit;
+        if (totalDescriptorSetCount > setLimit)
         {
             m_device->handleMessage(
                 DebugMessageType::Error,
                 DebugMessageSource::Layer,
-                "Descriptor set count exceeds Vulkan layout limit"
+                "Descriptor set count exceeds the device's maxBoundDescriptorSets limit"
             );
             return SLANG_E_INVALID_ARG;
         }
