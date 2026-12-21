@@ -8,14 +8,11 @@ class FenceImpl : public Fence
 {
 public:
     ComPtr<ID3D12Fence> m_fence;
-    HANDLE m_waitEvent = 0;
 
     FenceImpl(Device* device, const FenceDesc& desc);
     ~FenceImpl();
 
     Result init();
-
-    HANDLE getWaitEvent();
 
     // IFence implementation
     virtual SLANG_NO_THROW Result SLANG_MCALL getCurrentValue(uint64_t* outValue) override;

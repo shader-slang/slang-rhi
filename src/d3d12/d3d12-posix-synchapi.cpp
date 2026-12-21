@@ -13,7 +13,10 @@
 #include <sys/timerfd.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cerrno>
+#include <climits>
 
 // To keep aligned with the d3d12 API, we store file descriptors in the low 32
 // bits of HANDLEs.
@@ -123,41 +126,58 @@ DWORD WaitForSingleObject(const HANDLE h, const DWORD ms)
 {
     int fd = _handleToFD(h);
     bool manualReset = _handleToFlags(h) & CREATE_EVENT_MANUAL_RESET;
-    pollfd pfd{fd, POLLIN, 0};
-    uint64_t x;
-    int r = 0;
-    // Implement unlimited waits as timing out with WAIT_FAILED after 5
-    // seconds. It's probably something fishy with d3dvk-proton or our synchapi
-    // implementation
     const bool isInfinite = ms == INFINITE;
-    const DWORD fiveSeconds = 5000;
-    int nEvents = poll(&pfd, 1, isInfinite ? fiveSeconds : ms);
-    if (pfd.revents != POLLIN)
+    // poll() takes an int, so a finite wait longer than INT_MAX ms polls in slices against one deadline.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(isInfinite ? 0 : ms);
+    for (;;)
     {
+        int pollMs = -1;
+        if (!isInfinite)
+        {
+            auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+            pollMs = (int)std::clamp<int64_t>(left.count(), 0, INT_MAX);
+        }
+        pollfd pfd{fd, POLLIN, 0};
+        int nEvents = poll(&pfd, 1, pollMs);
+        if (nEvents == -1)
+        {
+            // A handled signal interrupts poll(); keep waiting against the same deadline.
+            if (errno == EINTR)
+                continue;
+            return WAIT_FAILED;
+        }
+        if (nEvents == 0 && !isInfinite && std::chrono::steady_clock::now() < deadline)
+        {
+            continue;
+        }
+        // Check expiry before the event flags: a poll that timed out leaves revents at 0.
+        if (nEvents == 0)
+        {
+            return WAIT_TIMEOUT;
+        }
+        if (!(pfd.revents & POLLIN))
+        {
+            return WAIT_FAILED;
+        }
+        if (manualReset)
+        {
+            return WAIT_OBJECT_0;
+        }
+        uint64_t x;
+        int r = read(fd, &x, sizeof(x));
+        if (r == sizeof(x))
+        {
+            return WAIT_OBJECT_0;
+        }
+        if (r == -1 && errno == EAGAIN)
+        {
+            // Another waiter took the signal. A finite wait reports a timeout; an infinite one keeps waiting.
+            if (isInfinite)
+                continue;
+            return WAIT_TIMEOUT;
+        }
         return WAIT_FAILED;
     }
-    if (nEvents == -1)
-    {
-        return WAIT_FAILED;
-    }
-    if (nEvents == 0)
-    {
-        return isInfinite ? WAIT_FAILED : WAIT_TIMEOUT;
-    }
-    if (manualReset)
-    {
-        return WAIT_OBJECT_0;
-    }
-    r = read(fd, &x, sizeof(x));
-    if (r == sizeof(x))
-    {
-        return WAIT_OBJECT_0;
-    }
-    if (r == -1 && errno == EAGAIN)
-    {
-        return isInfinite ? WAIT_FAILED : WAIT_TIMEOUT;
-    }
-    return WAIT_FAILED;
 }
 
 DWORD WaitForMultipleObjects(DWORD n, const HANDLE* hs, BOOL bWaitAll, DWORD requestedMs)
