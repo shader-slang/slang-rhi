@@ -15,12 +15,22 @@
 
 #include "rhi-shared-fwd.h"
 
+#include <atomic>
 #include <set>
 
 namespace rhi {
 
 struct BindingData
 {};
+
+/// Advance a completed submission ID to `newID`, never moving it backwards: it can already be ahead,
+/// e.g. after `waitOnHost()`. Writers must be serialized. `T` is `uint64_t` or `std::atomic<uint64_t>`.
+template<typename T>
+inline void advanceFinishedSubmissionID(T& finishedID, uint64_t newID)
+{
+    if (newID > uint64_t(finishedID))
+        finishedID = newID;
+}
 
 class CommandQueue : public ICommandQueue, public DeviceChild
 {
@@ -53,8 +63,29 @@ public:
     /// for its next submit (e.g. pending surface synchronization on Vulkan).
     virtual Result submitInternal(ICommandBuffer* commandBuffer) { return submit(commandBuffer); }
 
+    /// Handles what is common to all backends (ID 0, submissions that are already complete, IDs that were
+    /// never returned by submit(), a timeout of 0), then calls `waitForSubmissionImpl()`.
+    virtual SLANG_NO_THROW Result SLANG_MCALL waitForSubmission(uint64_t id, uint64_t timeout) override;
+
+    /// Wait until the submission with the given ID has completed.
+    /// Only called for an ID of a submission that was made and that was not complete when checked,
+    /// and with a timeout other than 0.
+    /// The default implementation polls `getCompletedSubmissionID()`. Backends that can block on the
+    /// submission override this.
+    virtual Result waitForSubmissionImpl(uint64_t id, uint64_t timeout);
+
+    /// Fails with SLANG_E_NOT_AVAILABLE if the submission uses fences.
+    /// For backends without fences (Feature::Fence) to call at the start of submit().
+    static Result rejectFences(const SubmitDesc& desc)
+    {
+        // Fences are not supported, use submission IDs to track completion.
+        return desc.waitFenceCount > 0 || desc.signalFenceCount > 0 ? SLANG_E_NOT_AVAILABLE : SLANG_OK;
+    }
+
 public:
     QueueType m_type;
+    /// ID of the last submission. Written by submit() only, can be read from any thread.
+    std::atomic<uint64_t> m_lastSubmittedID{0};
     TransientBufferHeap m_constantBufferHeap;
 };
 

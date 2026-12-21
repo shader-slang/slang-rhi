@@ -12,7 +12,10 @@
 #include "../strings.h"
 #include "../format-conversion.h"
 
+#include "core/deferred.h"
 #include "core/platform.h"
+
+#include <algorithm>
 
 
 namespace rhi::d3d11 {
@@ -963,20 +966,84 @@ Result CommandQueueImpl::createCommandEncoder(const CommandEncoderDesc& desc, IC
     return SLANG_OK;
 }
 
-Result CommandQueueImpl::submit(const SubmitDesc& desc)
+Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionID)
 {
-    ++m_lastSubmittedID;
+    SLANG_RETURN_ON_FAIL(rejectFences(desc));
+
+    // The ID is made visible only after the commands are issued to the immediate context, so that a marker
+    // issued by an execute callback (which runs in here) never covers a submission that is still being issued.
+    const uint64_t submissionID = m_lastSubmittedID + 1;
+    SLANG_RHI_DEFERRED({ m_lastSubmittedID = submissionID; });
     for (uint32_t i = 0; i < desc.commandBufferCount; i++)
     {
-        CommandExecutor executor(getDevice<DeviceImpl>(), m_lastSubmittedID);
+        CommandExecutor executor(getDevice<DeviceImpl>(), submissionID);
         SLANG_RETURN_ON_FAIL(executor.execute(checked_cast<CommandBufferImpl*>(desc.commandBuffers[i])));
     }
+    if (outSubmissionID)
+        *outSubmissionID = submissionID;
+    return SLANG_OK;
+}
+
+Result CommandQueueImpl::updateLastFinishedID()
+{
+    DeviceImpl* device = getDevice<DeviceImpl>();
+
+    // Issue a marker if there is unfinished work that is not covered by one yet.
+    // Markers can be behind m_lastFinishedID (after waitOnHost); those are dropped by the polling below.
+    uint64_t lastSubmittedID = m_lastSubmittedID;
+    uint64_t lastCoveredID = m_lastFinishedID;
+    if (!m_submissionMarkers.empty())
+        lastCoveredID = std::max(lastCoveredID, m_submissionMarkers.back().submissionID);
+    if (lastCoveredID < lastSubmittedID)
+    {
+        SubmissionMarker marker;
+        marker.submissionID = lastSubmittedID;
+        if (!m_markerQueryPool.empty())
+        {
+            marker.query = m_markerQueryPool.back();
+            m_markerQueryPool.pop_back();
+        }
+        else
+        {
+            D3D11_QUERY_DESC queryDesc = {};
+            queryDesc.Query = D3D11_QUERY_EVENT;
+            SLANG_D3D_RETURN_ON_FAIL_REPORT(device->m_device->CreateQuery(&queryDesc, marker.query.writeRef()), device);
+        }
+        device->m_immediateContext->End(marker.query);
+        m_submissionMarkers.push_back(marker);
+    }
+
+    // Poll markers in order.
+    // Let GetData flush the runtime; D3D11_ASYNC_GETDATA_DONOTFLUSH can leave event queries pending.
+    while (!m_submissionMarkers.empty())
+    {
+        SubmissionMarker& marker = m_submissionMarkers.front();
+        HRESULT hr = device->m_immediateContext->GetData(marker.query, nullptr, 0, 0);
+        if (hr == S_FALSE)
+            break;
+        SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, device);
+        advanceFinishedSubmissionID(m_lastFinishedID, marker.submissionID);
+        m_markerQueryPool.push_back(marker.query);
+        m_submissionMarkers.pop_front();
+    }
+
+    return SLANG_OK;
+}
+
+Result CommandQueueImpl::getCompletedSubmissionID(uint64_t* outID)
+{
+    if (!outID)
+        return SLANG_E_INVALID_ARG;
+    SLANG_RETURN_ON_FAIL(updateLastFinishedID());
+    *outID = m_lastFinishedID;
     return SLANG_OK;
 }
 
 Result CommandQueueImpl::waitOnHost()
 {
     DeviceImpl* device = getDevice<DeviceImpl>();
+    // Everything submitted so far is complete once the wait query below is.
+    const uint64_t lastSubmittedID = m_lastSubmittedID;
 
     if (!m_waitQuery)
     {
@@ -996,6 +1063,9 @@ Result CommandQueueImpl::waitOnHost()
         sleepMilliseconds(1);
     }
     SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, device);
+
+    // Markers that are already covered are dropped when they are polled next.
+    advanceFinishedSubmissionID(m_lastFinishedID, lastSubmittedID);
 
     return SLANG_OK;
 }

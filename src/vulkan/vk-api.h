@@ -104,6 +104,7 @@ protected:
     x(vkGetPhysicalDeviceProperties2) \
     x(vkGetPhysicalDeviceFormatProperties2) \
     x(vkGetPhysicalDeviceImageFormatProperties2) \
+    x(vkGetPhysicalDeviceExternalSemaphoreProperties) \
     x(vkGetDeviceProcAddr) \
     /* */
 

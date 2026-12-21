@@ -5,6 +5,9 @@
 
 #include "core/ring-queue.h"
 
+#include <atomic>
+#include <memory>
+
 namespace rhi::metal {
 
 /// Metal backend synchronization model
@@ -98,9 +101,14 @@ public:
     /// Tracking event for deferred deletion and CPU-side waiting.
     /// Signaled on the last CB of each submit() with m_lastSubmittedID.
     NS::SharedPtr<MTL::SharedEvent> m_trackingEvent;
-    NS::SharedPtr<MTL::SharedEventListener> m_trackingEventListener;
-    uint64_t m_lastSubmittedID;
-    uint64_t m_lastFinishedID;
+    uint64_t m_lastFinishedID = 0;
+    /// Highest submission ID whose command buffer signaling the tracking event has completed, successfully
+    /// or with an error. If it is complete but the tracking event was not signaled, the submission failed.
+    /// Written by completion handlers, which can run after the queue is destroyed, so they share ownership.
+    std::shared_ptr<std::atomic<uint64_t>> m_lastCompletedID = std::make_shared<std::atomic<uint64_t>>(0);
+
+    /// Add a completion handler that advances m_lastCompletedID to the given ID.
+    void addTrackingHandler(MTL::CommandBuffer* commandBuffer, uint64_t submissionID);
     std::list<InternalRefPtr<CommandBufferImpl>> m_commandBuffersInFlight;
 
     // Deferred delete queue for GPU resources.
@@ -138,7 +146,9 @@ public:
         const CommandEncoderDesc& desc,
         ICommandEncoder** outEncoder
     ) override;
-    virtual SLANG_NO_THROW Result SLANG_MCALL submit(const SubmitDesc& desc) override;
+    virtual SLANG_NO_THROW Result SLANG_MCALL submit(const SubmitDesc& desc, uint64_t* outSubmissionID) override;
+    virtual SLANG_NO_THROW Result SLANG_MCALL getCompletedSubmissionID(uint64_t* outID) override;
+    virtual Result waitForSubmissionImpl(uint64_t id, uint64_t timeout) override;
     virtual SLANG_NO_THROW Result SLANG_MCALL waitOnHost() override;
     virtual SLANG_NO_THROW Result SLANG_MCALL getNativeHandle(NativeHandle* outHandle) override;
 };

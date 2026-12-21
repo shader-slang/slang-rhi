@@ -279,6 +279,7 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     // Initialize features & capabilities.
 
     addFeature(Feature::HardwareDevice);
+    addFeature(Feature::Fence);
     addFeature(Feature::Surface);
     addFeature(Feature::Rasterization);
     m_supportsPlacementHeaps =

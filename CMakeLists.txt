@@ -853,7 +853,6 @@ if(SLANG_RHI_ENABLE_CPU)
         src/cpu/cpu-buffer.cpp
         src/cpu/cpu-command.cpp
         src/cpu/cpu-device.cpp
-        src/cpu/cpu-fence.cpp
         src/cpu/cpu-pipeline.cpp
         src/cpu/cpu-query.cpp
         src/cpu/cpu-shader-object-layout.cpp
@@ -983,7 +982,6 @@ if(SLANG_RHI_ENABLE_CUDA)
         src/cuda/cuda-command.cpp
         src/cuda/cuda-constant-buffer-pool.cpp
         src/cuda/cuda-device.cpp
-        src/cuda/cuda-fence.cpp
         src/cuda/cuda-heap.cpp
         src/cuda/cuda-nvrtc.cpp
         src/cuda/cuda-pipeline.cpp
@@ -1016,7 +1014,6 @@ if(SLANG_RHI_ENABLE_WGPU)
         src/wgpu/wgpu-command.cpp
         src/wgpu/wgpu-constant-buffer-pool.cpp
         src/wgpu/wgpu-device.cpp
-        src/wgpu/wgpu-fence.cpp
         src/wgpu/wgpu-input-layout.cpp
         src/wgpu/wgpu-pipeline.cpp
         src/wgpu/wgpu-query.cpp
@@ -1121,6 +1118,7 @@ if(SLANG_RHI_BUILD_TESTS AND NOT SLANG_RHI_BUILD_SHARED AND NOT EMSCRIPTEN)
         tests/test-device-lifetime.cpp
         tests/test-ref-object.cpp
         tests/test-fence.cpp
+        tests/test-submission-id.cpp
         tests/test-formats.cpp
         tests/test-heap.cpp
         tests/test-resource-heap.cpp
