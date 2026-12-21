@@ -125,9 +125,7 @@ enum class DeviceType
     x(PipelineCache,                            "pipeline-cache"                                ) \
     x(ResourceHeaps,                            "resource-heaps"                                ) \
     x(ResourceAliasing,                         "resource-aliasing"                             ) \
-    /* Timeline fences (IFence) */                                                                \
     x(Fence,                                    "fence"                                         ) \
-    /* Fences with shared handles for interop (FenceDesc::isShared, IFence::getSharedHandle) */   \
     x(SharedFence,                              "shared-fence"                                  ) \
     /* Rasterization features */                                                                  \
     x(Rasterization,                            "rasterization"                                 ) \
@@ -2854,7 +2852,6 @@ typedef void(SLANG_MCALL* ExecuteCallbackObjectFunc)(void* userObject);
 struct ExecuteCallbackDesc
 {
     /// Function to call when the callback command is recorded/executed.
-    /// Depending on the backend, the callback is called from within `ICommandQueue::submit()`.
     /// The callback must not call `ICommandQueue::submit()` or `ICommandQueue::waitOnHost()`.
     ExecuteCallbackFunc callback = nullptr;
 
@@ -3144,9 +3141,6 @@ struct SubmitDesc
 {
     ICommandBuffer** commandBuffers = nullptr;
     uint32_t commandBufferCount = 0;
-    // Fences to wait for before executing the command buffers, and fences to signal after executing them.
-    // Requires `Feature::Fence`. To track completion of a submission, use submission IDs instead
-    // (see `ICommandQueue::submit`), which are available on all backends.
     IFence** waitFences = nullptr;
     const uint64_t* waitFenceValues = nullptr;
     uint32_t waitFenceCount = 0;
@@ -3192,15 +3186,9 @@ public:
     }
 
     /// Submit command buffers for execution.
-    /// Every successful call is assigned a submission ID, returned in `outSubmissionID` if not null.
-    /// This includes submissions without command buffers.
-    /// Submission IDs are per queue, greater than 0 and strictly increasing, but not necessarily consecutive.
-    /// On failure, `outSubmissionID` is not written.
-    /// Calls must be externally synchronized, and must not be made from an execute callback
-    /// (see `ExecuteCallbackDesc`).
-    /// CUDA: if the commands are captured into a graph (`SubmitDesc::cudaStream` is a capturing stream), nothing
-    /// is executed by the submission. Its ID only orders it with other submissions; completion of the ID does not
-    /// track execution of the graph, which needs to be synchronized using CUDA.
+    /// On success, the ID of the submission is returned in `outSubmissionID` (if not null).
+    /// Submission IDs are per queue, greater than 0 and strictly increasing.
+    /// Calls must be externally synchronized.
     virtual SLANG_NO_THROW Result SLANG_MCALL submit(const SubmitDesc& desc, uint64_t* outSubmissionID = nullptr) = 0;
 
     inline Result submit(ICommandBuffer* commandBuffer, uint64_t* outSubmissionID = nullptr)
@@ -3223,29 +3211,14 @@ public:
 
     virtual SLANG_NO_THROW Result SLANG_MCALL getTimestampCalibration(TimestampCalibration* outCalibration) = 0;
 
-    /// Get the highest submission ID for which the submission itself and all earlier submissions
-    /// to this queue have completed execution. Returns 0 if no submission has completed yet.
-    /// Completed means that the submission is no longer executing, not that it succeeded.
-    /// Completion is never reported early, but may be reported late: a backend is allowed to
-    /// report a submission as completed only once later submissions have completed as well.
-    /// The returned value never decreases.
-    /// Thread safety:
-    /// - D3D12, Vulkan, Metal, CUDA, CPU: can be called from any thread, also while another thread
-    ///   calls `submit()` or `waitOnHost()`.
-    /// - D3D11, WebGPU: completion is detected using the device (the immediate context, the Dawn device),
-    ///   which is not thread-safe. The call must be externally synchronized with all other use of the device
-    ///   and its objects. It can issue commands and flush them.
+    /// Get the highest submission ID for which the submission and all earlier submissions to this queue
+    /// have completed. Returns 0 if no submission has completed yet.
+    /// Thread-safe, except on D3D11 and WebGPU. See docs/submission-tracking.md for details.
     virtual SLANG_NO_THROW Result SLANG_MCALL getCompletedSubmissionID(uint64_t* outID) = 0;
 
-    /// Wait on the host until the submission with the given ID and all earlier submissions
-    /// to this queue have completed execution.
-    /// `timeout` is in nanoseconds, can be set to `kTimeoutInfinite`. A timeout of 0 only checks for completion.
-    /// Returns SLANG_E_TIME_OUT if the submission did not complete within the timeout.
-    /// Returns SLANG_E_INVALID_ARG if `id` is larger than the ID of the last submission.
-    /// Any other failure is a device error (e.g. the device was lost, or a submission failed to execute);
-    /// whether the submission has completed is not known then.
-    /// An ID of 0 is always considered complete.
-    /// Thread safety is the same as for `getCompletedSubmissionID()`.
+    /// Wait until the submission with the given ID and all earlier submissions to this queue have completed.
+    /// `timeout` is in nanoseconds. Returns SLANG_E_TIME_OUT if it expires.
+    /// Thread-safe, except on D3D11 and WebGPU.
     virtual SLANG_NO_THROW Result SLANG_MCALL waitForSubmission(uint64_t id, uint64_t timeout = kTimeoutInfinite) = 0;
 };
 
