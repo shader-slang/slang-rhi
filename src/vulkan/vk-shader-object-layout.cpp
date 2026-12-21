@@ -968,12 +968,19 @@ Result RootShaderObjectLayoutImpl::Builder::build(RootShaderObjectLayoutImpl** o
                                              : m_descriptorSetBuildInfos.size() + m_childDescriptorSetCount;
         if (m_device->m_bindlessDescriptorSet)
             totalDescriptorSetCount++;
-        if (totalDescriptorSetCount > kMaxDescriptorSets)
+        // The final count, including empty gap sets and the bindless set, must fit
+        // the device's maxBoundDescriptorSets (VUID-VkPipelineLayoutCreateInfo-setLayoutCount-00286).
+        // A shader that uses set N needs at least N + 1 sets in any valid layout.
+        size_t setLimit = kMaxDescriptorSets;
+        uint32_t deviceLimit = m_device->m_api.m_deviceProperties.limits.maxBoundDescriptorSets;
+        if (deviceLimit != 0 && deviceLimit < setLimit)
+            setLimit = deviceLimit;
+        if (totalDescriptorSetCount > setLimit)
         {
             m_device->handleMessage(
                 DebugMessageType::Error,
                 DebugMessageSource::Layer,
-                "Descriptor set count exceeds Vulkan layout limit"
+                "Descriptor set count exceeds the device's maxBoundDescriptorSets limit"
             );
             return SLANG_E_INVALID_ARG;
         }
