@@ -26,6 +26,14 @@ enum
 // each of the cases that Vulkan supports.
 
 /// A "simple" binding offset that records `binding`, `set`, etc. offsets
+///
+/// Two fields name a bind group, one per side of the reflection/WebGPU boundary.
+/// `space` is a Slang register space; WGSL uses it as the `@group` index, so it is
+/// the bind group a layout places a set at. `bindingSet` is the bind group the
+/// binding side writes `binding` into. In a layout only `space` is authoritative;
+/// when binding a parameter block, `bindingSet` is set from the `space` chain
+/// (block offset plus element stride), and `space` additionally carries the
+/// block's `elementSpace`, which is the base for the blocks nested in it.
 struct SimpleBindingOffset
 {
     /// An offset in WGSL `binding`s
@@ -151,6 +159,10 @@ public:
     {
         SubObjectRangeStride() {}
 
+        /// Only `space` is set: an element of an array of sub-objects advances by
+        /// whole register spaces (when it holds a parameter block) and by nothing
+        /// else, because its bindings are relative to its own set. A stride of zero
+        /// `binding`/`bindingSet` is therefore exact.
         SubObjectRangeStride(slang::TypeLayoutReflection* typeLayout)
         {
             space = typeLayout->getSize(SLANG_PARAMETER_CATEGORY_SUB_ELEMENT_REGISTER_SPACE);
@@ -424,13 +436,14 @@ protected:
     /// Add all the descriptor sets implied by this root object and sub-objects
     Result addAllDescriptorSets();
 
-    /// Add the descriptor sets that `layout` itself owns.
-    /// The sets of `layout` go at bind group `space` plus their own space.
-    Result addAllDescriptorSetsRec(ShaderObjectLayoutImpl* layout, uint64_t space);
+    /// Add the descriptor sets that `layout` itself owns (not those of its
+    /// sub-objects): each goes at bind group `baseSpace` plus the set's own space.
+    Result addOwnDescriptorSets(ShaderObjectLayoutImpl* layout, uint64_t baseSpace);
 
-    /// Recurisvely add descriptor sets defined by sub-objects of `layout`
-    /// `space` is the register space that the sub-object offsets of `layout` are relative to.
-    Result addChildDescriptorSetsRec(ShaderObjectLayoutImpl* layout, uint64_t space);
+    /// Recursively add the descriptor sets that the sub-objects of `layout` own.
+    /// `baseSpace` is the register space that the sub-object offsets of `layout`
+    /// are relative to.
+    Result addChildDescriptorSetsRec(ShaderObjectLayoutImpl* layout, uint64_t baseSpace);
 };
 
 } // namespace rhi::wgpu
