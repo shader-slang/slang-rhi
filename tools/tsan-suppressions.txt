@@ -1,0 +1,9 @@
+# ThreadSanitizer suppressions for slang-rhi
+# These suppress reports caused by synchronization inside uninstrumented system frameworks,
+# which is invisible to the TSAN runtime.
+# Reference: https://github.com/google/sanitizers/wiki/ThreadSanitizerSuppressions
+
+# Metal: the completion handler block is copied in submit() (when it is added to the command buffer) and
+# invoked by Metal on a dispatch thread after the command buffer was committed. Metal orders the two,
+# but TSAN does not see that and reports the block's captured state as racing.
+race:rhi::metal::CommandQueueImpl::addTrackingHandler
