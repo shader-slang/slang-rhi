@@ -1091,23 +1091,29 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
             imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
             imageInfo.flags = 0; // TODO: kinda needed, but unknown here
 
-            imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-            if (is_set(formatSupport, FormatSupport::Texture))
+            // Ask only for usages the format advertises in its optimal-tiling features. Requesting one it lacks
+            // (e.g. SAMPLED for a format that is only a storage image, such as R64Uint on some adapters) makes
+            // the query fail. Storage is left out on purpose: it would intersect the sample counts with
+            // shaderStorageImageMultisample, and the counts below are about render targets.
+            imageInfo.usage = 0;
+            if (otf & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT)
+                imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            if (otf & VK_FORMAT_FEATURE_TRANSFER_DST_BIT)
+                imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            if (otf & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)
                 imageInfo.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
             if (is_set(formatSupport, FormatSupport::RenderTarget))
                 imageInfo.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
             if (is_set(formatSupport, FormatSupport::DepthStencil))
                 imageInfo.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
 
+            // The query only adds the multisampling flags. If it fails (or there is no usage to ask about),
+            // keep the flags taken from the format features above and report no multisampling.
             VkImageFormatProperties2 imageProps = {VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2};
-            if (m_api.vkGetPhysicalDeviceImageFormatProperties2(m_api.m_physicalDevice, &imageInfo, &imageProps) !=
-                VK_SUCCESS)
-            {
-                m_formatSupport[formatIndex] = FormatSupport::None;
-                continue;
-            }
-
-            if (imageProps.imageFormatProperties.sampleCounts > 1)
+            if (imageInfo.usage != 0 &&
+                m_api.vkGetPhysicalDeviceImageFormatProperties2(m_api.m_physicalDevice, &imageInfo, &imageProps) ==
+                    VK_SUCCESS &&
+                imageProps.imageFormatProperties.sampleCounts > 1)
             {
                 formatSupport |= FormatSupport::Multisampling;
                 if (imageProps.imageFormatProperties.sampleCounts & VK_SAMPLE_COUNT_1_BIT)

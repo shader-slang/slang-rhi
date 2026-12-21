@@ -1,6 +1,7 @@
 #include "testing.h"
 #include "texture-test.h"
 #include "format-conversion.h"
+#include <cmath>
 #include <map>
 
 // This series of tests tests reading/writing texture from shaders.
@@ -187,6 +188,10 @@ inline bool shouldSkipFormat(Format format)
     {
     case Format::RGB9E5Ufloat:
     case Format::R11G11B10Float:
+    // 64-bit integers have no pack/unpack functions in format-conversion (the tests pack texels as 32-bit
+    // values). Vulkan reports them as textures where the device supports R64 storage images.
+    case Format::R64Uint:
+    case Format::R64Sint:
         return true;
     default:
         return false;
@@ -1525,6 +1530,156 @@ GPU_TEST_CASE("texture-view-srgb-whole-texture", D3D12 | Vulkan | Metal)
     CHECK(result[3] == doctest::Approx(1.0f));
 }
 
+// A Typeless texture whose own format has no UAV support (sRGB formats have no typed UAVs on D3D12) is valid with
+// UnorderedAccess usage when the UAV goes through a view in a compatible format. With validation on (the slang-rhi
+// debug layer, plus the Vulkan validation layer where installed), creation and getTextureMemoryRequirements must not be
+// rejected because of desc.format's own support flags, and the write through an R32Uint view must land in the texture.
+// The texture's own sRGB view is then sampled: it must be created without the storage usage its format lacks
+// (VUID-VkImageViewCreateInfo-usage-02275 on Vulkan) and decode the written bytes as sRGB.
+GPU_TEST_CASE("texture-view-typeless-srgb-storage", D3D12 | Vulkan)
+{
+    FormatSupport srgbSupport = FormatSupport::None;
+    REQUIRE_CALL(device->getFormatSupport(Format::RGBA8UnormSrgb, &srgbSupport));
+    FormatSupport uintSupport = FormatSupport::None;
+    REQUIRE_CALL(device->getFormatSupport(Format::R32Uint, &uintSupport));
+    if (!is_set(srgbSupport, FormatSupport::Texture) || !is_set(uintSupport, FormatSupport::ShaderUavStore))
+        SKIP("RGBA8UnormSrgb textures or R32Uint storage not supported");
+
+    // The debug layer only wraps devices created with validation, so create one here, with a callback that
+    // records every error (the test device's callback would turn them into failures without context).
+    struct CaptureErrors : IDebugCallback
+    {
+        std::string errors;
+        void SLANG_MCALL handleMessage(DebugMessageType type, DebugMessageSource source, const char* message) override
+        {
+            if (type == DebugMessageType::Error)
+                errors += std::string(message) + "\n";
+        }
+    };
+    CaptureErrors callback;
+    DeviceDesc deviceDesc = {};
+    deviceDesc.deviceType = device->getDeviceType();
+    deviceDesc.adapter = getSelectedDeviceAdapter(deviceDesc.deviceType);
+    deviceDesc.enableValidation = true;
+    deviceDesc.debugCallback = &callback;
+    ComPtr<IDevice> validationDevice;
+    REQUIRE_CALL(getRHI()->createDevice(deviceDesc, validationDevice.writeRef()));
+
+    const char* writeSource = R"(
+        [shader("compute")]
+        [numthreads(4, 4, 1)]
+        void computeMain(uint3 tid: SV_DispatchThreadID, RWTexture2D<uint> texture)
+        {
+            texture[tid.xy] = 0x44332211;
+        }
+    )";
+    ComPtr<IShaderProgram> shaderProgram;
+    REQUIRE_CALL(loadComputeProgramFromSource(validationDevice, writeSource, shaderProgram.writeRef()));
+    ComputePipelineDesc pipelineDesc = {};
+    pipelineDesc.program = shaderProgram.get();
+    ComPtr<IComputePipeline> pipeline;
+    REQUIRE_CALL(validationDevice->createComputePipeline(pipelineDesc, pipeline.writeRef()));
+
+    const char* readSource = R"(
+        [shader("compute")]
+        [numthreads(4, 4, 1)]
+        void computeMain(uint3 tid: SV_DispatchThreadID, Texture2D<float4> texture, RWStructuredBuffer<float4> result)
+        {
+            result[tid.y * 4 + tid.x] = texture.Load(int3(tid.xy, 0));
+        }
+    )";
+    ComPtr<IShaderProgram> readProgram;
+    REQUIRE_CALL(loadComputeProgramFromSource(validationDevice, readSource, readProgram.writeRef()));
+    ComputePipelineDesc readPipelineDesc = {};
+    readPipelineDesc.program = readProgram.get();
+    ComPtr<IComputePipeline> readPipeline;
+    REQUIRE_CALL(validationDevice->createComputePipeline(readPipelineDesc, readPipeline.writeRef()));
+
+    const uint32_t kSize = 4;
+    TextureDesc textureDesc = {};
+    textureDesc.type = TextureType::Texture2D;
+    textureDesc.size = {kSize, kSize, 1};
+    textureDesc.mipCount = 1;
+    textureDesc.format = Format::RGBA8UnormSrgb;
+    textureDesc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess | TextureUsage::Typeless |
+                        TextureUsage::CopySource;
+    textureDesc.defaultState = ResourceState::UnorderedAccess;
+    if (validationDevice->hasFeature(Feature::ResourceHeaps))
+    {
+        // getTextureMemoryRequirements validates the same descriptor and must accept it too.
+        ResourceMemoryRequirements requirements = {};
+        CHECK_CALL(validationDevice->getTextureMemoryRequirements(textureDesc, &requirements));
+        CHECK_EQ(callback.errors, "");
+    }
+    ComPtr<ITexture> texture;
+    REQUIRE_CALL(validationDevice->createTexture(textureDesc, nullptr, texture.writeRef()));
+
+    TextureViewDesc uintViewDesc = {};
+    uintViewDesc.format = Format::R32Uint;
+    ComPtr<ITextureView> uintView;
+    REQUIRE_CALL(validationDevice->createTextureView(texture, uintViewDesc, uintView.writeRef()));
+
+    auto queue = validationDevice->getQueue(QueueType::Graphics);
+    auto encoder = queue->createCommandEncoder();
+    auto pass = encoder->beginComputePass();
+    ShaderCursor cursor(pass->bindPipeline(pipeline));
+    cursor["texture"].setBinding(uintView);
+    pass->dispatchCompute(1, 1, 1);
+    pass->end();
+    queue->submit(encoder->finish());
+    queue->waitOnHost();
+
+    ComPtr<ISlangBlob> blob;
+    SubresourceLayout layout;
+    REQUIRE_CALL(validationDevice->readTexture(texture, 0, 0, blob.writeRef(), &layout));
+    const uint8_t* bytes = static_cast<const uint8_t*>(blob->getBufferPointer());
+    uint32_t mismatches = 0;
+    for (uint32_t y = 0; y < kSize; ++y)
+        for (uint32_t x = 0; x < kSize; ++x)
+        {
+            const uint8_t* texel = bytes + y * layout.rowPitch + x * 4;
+            if (texel[0] != 0x11 || texel[1] != 0x22 || texel[2] != 0x33 || texel[3] != 0x44)
+                mismatches++;
+        }
+    CHECK_EQ(mismatches, 0);
+    CHECK_EQ(callback.errors, "");
+
+    // Sample the texture through its own (sRGB) view.
+    BufferDesc bufferDesc = {};
+    bufferDesc.size = kSize * kSize * 4 * sizeof(float);
+    bufferDesc.elementSize = 4 * sizeof(float);
+    bufferDesc.usage = BufferUsage::UnorderedAccess | BufferUsage::CopySource;
+    bufferDesc.defaultState = ResourceState::UnorderedAccess;
+    ComPtr<IBuffer> buffer;
+    REQUIRE_CALL(validationDevice->createBuffer(bufferDesc, nullptr, buffer.writeRef()));
+    encoder = queue->createCommandEncoder();
+    pass = encoder->beginComputePass();
+    ShaderCursor readCursor(pass->bindPipeline(readPipeline));
+    readCursor["texture"].setBinding(texture->getDefaultView());
+    readCursor["result"].setBinding(buffer);
+    pass->dispatchCompute(1, 1, 1);
+    pass->end();
+    queue->submit(encoder->finish());
+    queue->waitOnHost();
+    CHECK_EQ(callback.errors, "");
+
+    auto srgbToLinear = [](uint8_t v)
+    {
+        const float c = v / 255.f;
+        return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+    };
+    const float expected[4] = {srgbToLinear(0x11), srgbToLinear(0x22), srgbToLinear(0x33), 0x44 / 255.f};
+    ComPtr<ISlangBlob> resultBlob;
+    REQUIRE_CALL(validationDevice->readBuffer(buffer, 0, bufferDesc.size, resultBlob.writeRef()));
+    const float* result = static_cast<const float*>(resultBlob->getBufferPointer());
+    uint32_t decodeMismatches = 0;
+    for (uint32_t i = 0; i < kSize * kSize; ++i)
+        for (uint32_t c = 0; c < 4; ++c)
+            if (std::abs(result[i * 4 + c] - expected[c]) > 2e-3f)
+                decodeMismatches++;
+    CHECK_EQ(decodeMismatches, 0);
+}
+
 // Test that a typeless texture can be written through a view with a different format of the same texel size and
 // read back through its own format, i.e. that both views alias the texture memory.
 GPU_TEST_CASE("texture-view-typeless-reinterpret", D3D12 | Vulkan | Metal)
@@ -1612,4 +1767,50 @@ GPU_TEST_CASE("texture-view-typeless-reinterpret", D3D12 | Vulkan | Metal)
             if (std::abs(result[i * 4 + c] - expected[c]) > 1e-3f)
                 mismatches++;
     CHECK_EQ(mismatches, 0);
+}
+
+// A Typeless RGBA8UnormSrgb texture whose only shader usage is UnorderedAccess (through a compatible R32Uint view)
+// leaves its own sRGB view no valid usage: sRGB formats have no storage support, and the image has no sampled or
+// attachment usage. Vulkan cannot create that view (a zero VkImageViewUsageCreateInfo is invalid, and omitting it
+// inherits STORAGE, VUID-VkImageViewCreateInfo-usage-02275), so asking for its native handle must fail instead of
+// returning an invalid view.
+GPU_TEST_CASE("texture-view-typeless-srgb-storage-only-default-view", Vulkan)
+{
+    FormatSupport srgbSupport = FormatSupport::None;
+    REQUIRE_CALL(device->getFormatSupport(Format::RGBA8UnormSrgb, &srgbSupport));
+    if (!is_set(srgbSupport, FormatSupport::Texture))
+        SKIP("RGBA8UnormSrgb textures not supported");
+    if (is_set(srgbSupport, FormatSupport::ShaderUavStore))
+        SKIP("RGBA8UnormSrgb supports storage on this device");
+
+    TextureDesc textureDesc = {};
+    textureDesc.type = TextureType::Texture2D;
+    textureDesc.size = {4, 4, 1};
+    textureDesc.mipCount = 1;
+    textureDesc.format = Format::RGBA8UnormSrgb;
+    textureDesc.usage = TextureUsage::UnorderedAccess | TextureUsage::Typeless;
+    textureDesc.defaultState = ResourceState::UnorderedAccess;
+    ComPtr<ITexture> texture;
+    REQUIRE_CALL(device->createTexture(textureDesc, nullptr, texture.writeRef()));
+
+    // The compatible R32Uint view keeps its storage usage.
+    TextureViewDesc uintViewDesc = {};
+    uintViewDesc.format = Format::R32Uint;
+    ComPtr<ITextureView> uintView;
+    REQUIRE_CALL(device->createTextureView(texture, uintViewDesc, uintView.writeRef()));
+    NativeHandle uintHandle;
+    REQUIRE_CALL(uintView->getNativeHandle(&uintHandle));
+    CHECK(uintHandle.value != 0);
+
+    ComPtr<ITextureView> srgbView;
+    REQUIRE_CALL(device->createTextureView(texture, {}, srgbView.writeRef()));
+    NativeHandle srgbHandle;
+    CHECK(SLANG_FAILED(srgbView->getNativeHandle(&srgbHandle)));
+
+    // A bindless handle for that view is refused too, instead of a slot holding a null descriptor.
+    if (device->hasFeature(Feature::Bindless))
+    {
+        DescriptorHandle handle;
+        CHECK(SLANG_FAILED(srgbView->getDescriptorHandle(DescriptorHandleAccess::Read, &handle)));
+    }
 }

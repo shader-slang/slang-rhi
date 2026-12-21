@@ -147,7 +147,8 @@ Result DebugDevice::getSlangSession(slang::ISession** outSlangSession)
     return baseObject->getSlangSession(outSlangSession);
 }
 
-static Result validateTextureDesc(DebugContext* ctx, const TextureDesc& desc)
+// `device` is the inner (non-debug) device, used for its format support table; DebugContext does not hold it.
+static Result validateTextureDesc(DebugContext* ctx, IDevice* device, const TextureDesc& desc)
 {
     if (!isValidTextureType(desc.type))
     {
@@ -326,6 +327,27 @@ static Result validateTextureDesc(DebugContext* ctx, const TextureDesc& desc)
         break;
     }
 
+    // Storage (UAV) usage needs a format the device can load or store in shaders. Without this check
+    // the backend API reports it later (a Dawn validation error, a Vulkan VUID, the D3D12 debug layer).
+    // A Typeless texture is skipped: its UAV goes through a view in another, compatible format (e.g. an
+    // RGBA8UnormSrgb texture written through an RGBA8Unorm or R32Uint view), so desc.format's own
+    // support flags do not apply.
+    if (is_set(desc.usage, TextureUsage::UnorderedAccess) && !is_set(desc.usage, TextureUsage::Typeless))
+    {
+        FormatSupport formatSupport = FormatSupport::None;
+        if (SLANG_SUCCEEDED(device->getFormatSupport(desc.format, &formatSupport)) &&
+            !is_set(formatSupport, FormatSupport::ShaderUavLoad) &&
+            !is_set(formatSupport, FormatSupport::ShaderUavStore))
+        {
+            RHI_VALIDATION_ERROR_FORMAT(
+                "Texture usage includes UnorderedAccess, but format %s does not support ShaderUavLoad or "
+                "ShaderUavStore on this device.",
+                getFormatInfo(desc.format).name
+            );
+            return SLANG_E_INVALID_ARG;
+        }
+    }
+
     return SLANG_OK;
 }
 
@@ -340,7 +362,7 @@ Result DebugDevice::createTexture(const TextureDesc& desc, const SubresourceData
         RHI_VALIDATION_ERROR("'outTexture' must not be null.");
         return SLANG_E_INVALID_ARG;
     }
-    SLANG_RETURN_ON_FAIL(validateTextureDesc(ctx, desc));
+    SLANG_RETURN_ON_FAIL(validateTextureDesc(ctx, baseObject, desc));
 
     if (initData && (desc.type == TextureType::Texture2DMS || desc.type == TextureType::Texture2DMSArray))
     {
@@ -1870,7 +1892,7 @@ Result DebugDevice::getTextureMemoryRequirements(const TextureDesc& desc, Resour
     if (!baseObject->hasFeature(Feature::ResourceHeaps))
         return SLANG_E_NOT_AVAILABLE;
 
-    SLANG_RETURN_ON_FAIL(validateTextureDesc(ctx, desc));
+    SLANG_RETURN_ON_FAIL(validateTextureDesc(ctx, baseObject, desc));
 
     TextureDesc patchedDesc = desc;
     patchedDesc.heap = getInnerObj(patchedDesc.heap);
