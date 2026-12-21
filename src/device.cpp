@@ -692,6 +692,11 @@ Result Device::createComputePipeline(const ComputePipelineDesc& desc, IComputePi
         return SLANG_E_NOT_AVAILABLE;
     }
     ShaderProgram* program = checked_cast<ShaderProgram*>(desc.program);
+    if (is_set(desc.flags, ComputePipelineFlags::CooperativeLaunch) && program->isSpecializable())
+    {
+        printError("Cooperative launch is not supported for specializable programs.");
+        return SLANG_E_INVALID_ARG;
+    }
     bool createVirtual = shouldDeferPipelineCompilation(desc.compilationPolicy) || program->isSpecializable();
     if (createVirtual)
     {

@@ -2,7 +2,6 @@
 
 #include "rhi-shared.h"
 #include "device.h"
-#include "shader-object.h"
 
 #include <atomic>
 #include <mutex>
@@ -93,7 +92,7 @@ Result VirtualComputePipeline::getNativeHandle(NativeHandle* outHandle)
     return SLANG_E_NOT_AVAILABLE;
 }
 
-Result VirtualComputePipeline::getMaxCooperativeThreadGroupCount(IShaderObject* rootObject, uint32_t* outCount)
+Result VirtualComputePipeline::getMaxCooperativeThreadGroupCount(uint32_t* outCount)
 {
     if (!outCount)
         return SLANG_E_INVALID_ARG;
@@ -101,25 +100,15 @@ Result VirtualComputePipeline::getMaxCooperativeThreadGroupCount(IShaderObject* 
     if (!is_set(m_desc.flags, ComputePipelineFlags::CooperativeLaunch))
         return SLANG_E_NOT_AVAILABLE;
 
-    RefPtr<ExtendedShaderObjectTypeListObject> specializationArgs;
-    if (m_program->isSpecializable())
-    {
-        if (!rootObject)
-            return SLANG_E_INVALID_ARG;
-        specializationArgs = new ExtendedShaderObjectTypeListObject();
-        SLANG_RETURN_ON_FAIL(
-            checked_cast<RootShaderObject*>(rootObject)->collectSpecializationArgs(*specializationArgs)
-        );
-    }
-
-    // Resolve the concrete pipeline the same way a dispatch does. The lock also orders this with
+    // A cooperative pipeline is never specializable (createComputePipeline refuses it), so this is a
+    // deferred pipeline: resolve the concrete pipeline the same way a dispatch does. The lock also orders this with
     // pipeline resolution on other threads, which writes m_concretePipeline.
     Pipeline* concretePipeline = nullptr;
     {
         std::lock_guard<std::mutex> lock(getDevice()->m_pipelineResolutionMutex);
-        SLANG_RETURN_ON_FAIL(getDevice()->getConcretePipeline(this, specializationArgs.get(), concretePipeline));
+        SLANG_RETURN_ON_FAIL(getDevice()->getConcretePipeline(this, nullptr, concretePipeline));
     }
-    return checked_cast<ComputePipeline*>(concretePipeline)->getMaxCooperativeThreadGroupCount(rootObject, outCount);
+    return checked_cast<ComputePipeline*>(concretePipeline)->getMaxCooperativeThreadGroupCount(outCount);
 }
 
 // ----------------------------------------------------------------------------
