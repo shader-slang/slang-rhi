@@ -6,6 +6,23 @@
 
 namespace rhi::wgpu {
 
+// The register space that the sub-object offsets of a scope (the global scope or an
+// entry point) are relative to. `elementType` is the scope's element type layout
+// with any wrapper removed. When the scope has ordinary (uniform) data, Slang wraps
+// it in a compiler-generated parameter group (a constant buffer), so the variable's
+// type layout differs from `elementType`, and the wrapper's element can reserve
+// register spaces of its own, which are added here. For example, with
+// `uniform uint k;` beside a `ParameterBlock<X>`, the block's offset is relative to
+// the wrapper's element, not to the scope.
+static uint64_t getElementSpace(slang::VariableLayoutReflection* variable, slang::TypeLayoutReflection* elementType)
+{
+    uint64_t space = variable->getOffset(SLANG_PARAMETER_CATEGORY_SUB_ELEMENT_REGISTER_SPACE);
+    auto* type = variable->getTypeLayout();
+    if (type != elementType)
+        space += type->getElementVarLayout()->getOffset(SLANG_PARAMETER_CATEGORY_SUB_ELEMENT_REGISTER_SPACE);
+    return space;
+}
+
 inline WGPUTextureViewDimension getViewDimension(SlangResourceShape shape)
 {
     switch (shape & ~(SLANG_TEXTURE_SHADOW_FLAG | SLANG_TEXTURE_MULTISAMPLE_FLAG))
@@ -528,6 +545,12 @@ void ShaderObjectLayoutImpl::Builder::addBindingRanges(slang::TypeLayoutReflecti
         //
         subObjectRange.offset = SubObjectRangeOffset(typeLayout->getSubObjectRangeOffset(r));
         subObjectRange.stride = SubObjectRangeStride(slangLeafTypeLayout);
+        // Only a parameter group (block or constant buffer) has an element var
+        // layout, and only its element can reserve the spaces of nested blocks;
+        // any other leaf keeps `elementSpace` at zero.
+        if (auto elementVarLayout = slangLeafTypeLayout->getElementVarLayout())
+            subObjectRange.elementSpace =
+                elementVarLayout->getOffset(SLANG_PARAMETER_CATEGORY_SUB_ELEMENT_REGISTER_SPACE);
 
         switch (slangBindingType)
         {
@@ -739,6 +762,7 @@ Result RootShaderObjectLayoutImpl::_init(const Builder* builder)
     m_program = builder->m_program;
     m_programLayout = builder->m_programLayout;
     m_entryPoints = _Move(builder->m_entryPoints);
+    m_globalSpace = builder->m_globalSpace;
     m_device = device;
 
     // Binding layouts must wait until specialization is complete.
@@ -855,7 +879,11 @@ Result RootShaderObjectLayoutImpl::createPipelineLayout(const ShaderProgramImpl*
 
 Result RootShaderObjectLayoutImpl::addAllDescriptorSets()
 {
-    SLANG_RETURN_ON_FAIL(addAllDescriptorSetsRec(this));
+    // The root's own sets were recorded with absolute register spaces, so their
+    // base is 0. The offsets of its sub-objects are relative to the global scope's
+    // element, so their base is `m_globalSpace` (see `getElementSpace`).
+    SLANG_RETURN_ON_FAIL(addOwnDescriptorSets(this, 0));
+    SLANG_RETURN_ON_FAIL(addChildDescriptorSetsRec(this, m_globalSpace));
 
     // Note: the descriptor ranges/sets for direct entry point parameters
     // were already enumerated into the ranges/sets of the root object itself,
@@ -867,34 +895,45 @@ Result RootShaderObjectLayoutImpl::addAllDescriptorSets()
     //
     for (const auto& entryPoint : m_entryPoints)
     {
-        SLANG_RETURN_ON_FAIL(addChildDescriptorSetsRec(entryPoint.layout));
+        SLANG_RETURN_ON_FAIL(addChildDescriptorSetsRec(entryPoint.layout, entryPoint.offset.space));
     }
 
     return SLANG_OK;
 }
 
-/// Recurisvely add descriptor sets defined by `layout` and sub-objects
+/// Add the descriptor sets that `layout` itself owns
 
-Result RootShaderObjectLayoutImpl::addAllDescriptorSetsRec(ShaderObjectLayoutImpl* layout)
+Result RootShaderObjectLayoutImpl::addOwnDescriptorSets(ShaderObjectLayoutImpl* layout, uint64_t baseSpace)
 {
-    // TODO: This logic assumes that descriptor sets are all contiguous
-    // and have been allocated in a global order that matches the order
-    // of enumeration here.
-
+    // WGSL uses the register space as the `@group` index, so each set of
+    // `layout` goes at `baseSpace` (the register space Slang reflects for the
+    // object; 0 for the root) plus its own space. A gap in the spaces (e.g. a
+    // resource declared in `space1` with nothing in `space0`) leaves an empty
+    // bind group, which gets an empty layout. Binding places the sets the same
+    // way (see `BindingDataBuilder::allocateDescriptorSets`).
     for (auto& descSetInfo : layout->getOwnDescriptorSets())
     {
-        if (m_bindGroupLayoutEntries.size() == kMaxDescriptorSets)
+        // `space` is only ever assigned from a uint32_t, so it is never negative.
+        SLANG_RHI_ASSERT(descSetInfo.space >= 0);
+        uint64_t set = baseSpace + uint64_t(descSetInfo.space);
+        if (set >= kMaxDescriptorSets)
             return SLANG_E_NOT_AVAILABLE;
-        m_bindGroupLayoutEntries.push_back(descSetInfo.entries);
+        if (m_bindGroupLayoutEntries.size() <= set)
+            m_bindGroupLayoutEntries.resize(size_t(set) + 1);
+        // A group may be empty padding left by an earlier gap, but must not
+        // already hold another object's bindings.
+        SLANG_RHI_ASSERT(m_bindGroupLayoutEntries[size_t(set)].empty());
+        if (!m_bindGroupLayoutEntries[size_t(set)].empty())
+            return SLANG_E_INVALID_ARG;
+        m_bindGroupLayoutEntries[size_t(set)] = descSetInfo.entries;
     }
 
-    SLANG_RETURN_ON_FAIL(addChildDescriptorSetsRec(layout));
     return SLANG_OK;
 }
 
-/// Recurisvely add descriptor sets defined by sub-objects of `layout`
+/// Recursively add the descriptor sets that the sub-objects of `layout` own
 
-Result RootShaderObjectLayoutImpl::addChildDescriptorSetsRec(ShaderObjectLayoutImpl* layout)
+Result RootShaderObjectLayoutImpl::addChildDescriptorSetsRec(ShaderObjectLayoutImpl* layout, uint64_t baseSpace)
 {
     for (const auto& subObject : layout->m_subObjectRanges)
     {
@@ -902,13 +941,24 @@ Result RootShaderObjectLayoutImpl::addChildDescriptorSetsRec(ShaderObjectLayoutI
         switch (bindingRange.bindingType)
         {
         case slang::BindingType::ParameterBlock:
-            SLANG_RETURN_ON_FAIL(addAllDescriptorSetsRec(subObject.layout));
+            // Each block in an array of blocks gets its own register space(s).
+            for (uint32_t i = 0; i < bindingRange.count; ++i)
+            {
+                uint64_t blockSpace = baseSpace + subObject.offset.space + i * subObject.stride.space;
+                if (blockSpace >= kMaxDescriptorSets)
+                    return SLANG_E_NOT_AVAILABLE;
+                SLANG_RETURN_ON_FAIL(addOwnDescriptorSets(subObject.layout, blockSpace));
+                SLANG_RETURN_ON_FAIL(addChildDescriptorSetsRec(subObject.layout, blockSpace + subObject.elementSpace));
+            }
             break;
 
         default:
             if (auto subObjectLayout = subObject.layout)
             {
-                SLANG_RETURN_ON_FAIL(addChildDescriptorSetsRec(subObject.layout));
+                SLANG_RETURN_ON_FAIL(addChildDescriptorSetsRec(
+                    subObject.layout,
+                    baseSpace + subObject.offset.space + subObject.elementSpace
+                ));
             }
             break;
         }
@@ -928,6 +978,7 @@ Result RootShaderObjectLayoutImpl::Builder::build(RootShaderObjectLayoutImpl** o
 void RootShaderObjectLayoutImpl::Builder::addGlobalParams(slang::VariableLayoutReflection* globalsLayout)
 {
     setElementTypeLayout(globalsLayout->getTypeLayout());
+    m_globalSpace = getElementSpace(globalsLayout, m_elementTypeLayout);
 
     // We need to populate our descriptor sets/ranges with information
     // from the layout of the global scope.
@@ -974,6 +1025,10 @@ void RootShaderObjectLayoutImpl::Builder::addEntryPoint(EntryPointLayout* entryP
     EntryPointInfo info;
     info.layout = entryPointLayout;
     info.offset = entryPointOffset;
+    // The constructor's `space` is the entry point's own offset; its sub-objects
+    // are relative to its element (as for the global scope), so replace it. The
+    // Vulkan backend computes the same constructor value and does not use it either.
+    info.offset.space = getElementSpace(entryPointVarLayout, entryPointLayout->getElementTypeLayout());
 
     // Similar to the case for the global scope, we expect the
     // type layout for the entry point parameters to be either
