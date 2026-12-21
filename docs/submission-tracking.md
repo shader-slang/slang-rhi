@@ -61,7 +61,7 @@ checks for completion.
 | `SLANG_OK`           | The submission has completed. An ID of 0 is always complete.                          |
 | `SLANG_E_TIME_OUT`   | The submission did not complete within the timeout.                                   |
 | `SLANG_E_INVALID_ARG`| The ID is larger than the ID of the last submission.                                  |
-| any other failure    | A device error, e.g. the device was lost or a submission failed to execute. Whether the submission has completed is not known. |
+| any other failure    | A device error, e.g. the device was lost. Whether the submission has completed is not known. |
 
 `waitOnHost` blocks until all work submitted to the queue has completed, without needing an ID.
 

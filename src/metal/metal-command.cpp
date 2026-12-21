@@ -10,8 +10,7 @@
 #include "metal-utils.h"
 #include "../strings.h"
 
-#include "core/platform.h"
-
+#include <chrono>
 #include <cstdio>
 
 namespace rhi::metal {
@@ -1248,10 +1247,6 @@ void CommandQueueImpl::init(NS::SharedPtr<MTL::CommandQueue> commandQueue)
 {
     m_commandQueue = commandQueue;
     m_queueFence = NS::TransferPtr(getDevice<DeviceImpl>()->m_device->newFence());
-    // Submission IDs start at 1, a new shared event has a signaled value of 0.
-    m_lastSubmittedID = 0;
-    m_lastFinishedID = 0;
-    m_trackingEvent = NS::TransferPtr(getDevice<DeviceImpl>()->m_device->newSharedEvent());
 }
 
 void CommandQueueImpl::waitAndReleaseCommandBuffers()
@@ -1263,14 +1258,12 @@ void CommandQueueImpl::waitAndReleaseCommandBuffers()
 void CommandQueueImpl::shutdown()
 {
     SLANG_RHI_ASSERT(m_commandBuffersInFlight.empty());
-    // All command buffers have completed in waitAndReleaseCommandBuffers(), also those that failed without
-    // signaling the tracking event, so no resource is in use by the GPU anymore.
-    m_lastFinishedID = m_lastSubmittedID;
+    // All command buffers have completed in waitAndReleaseCommandBuffers().
+    updateLastFinishedID();
     executeDeferredDeletes();
     SLANG_RHI_ASSERT(m_deferredDeleteQueue.empty());
     m_commandQueue.reset();
     m_queueFence.reset();
-    m_trackingEvent.reset();
 }
 
 void CommandQueueImpl::retireCommandBuffers()
@@ -1321,7 +1314,8 @@ void CommandQueueImpl::executeDeferredDeletes()
 
 uint64_t CommandQueueImpl::updateLastFinishedID()
 {
-    m_lastFinishedID = m_trackingEvent->signaledValue();
+    std::lock_guard<std::mutex> lock(m_tracking->mutex);
+    m_lastFinishedID = m_tracking->completedID;
     return m_lastFinishedID;
 }
 
@@ -1339,20 +1333,11 @@ Result CommandQueueImpl::waitOnHost()
 {
     AUTORELEASEPOOL
 
-    // Block until the command buffers have completed (or failed).
-    for (const auto& commandBuffer : m_commandBuffersInFlight)
-    {
-        commandBuffer->m_commandBuffer->waitUntilCompleted();
-    }
+    // The completion handlers run when the command buffers have completed (or failed).
+    SLANG_RETURN_ON_FAIL(waitForSubmission(m_lastSubmittedID, kTimeoutInfinite));
 
-    // Covers submissions without command buffers, and fails if a submission failed without signaling
-    // the tracking event. After the wait above this does not have to poll for long.
-    Result result = waitForSubmission(m_lastSubmittedID, kTimeoutInfinite);
-
-    // Retire the command buffers before reporting a failure.
     retireCommandBuffers();
     SLANG_RHI_ASSERT(m_commandBuffersInFlight.size() == 0);
-    SLANG_RETURN_ON_FAIL(result);
 
     // Should now have finished submitting
     SLANG_RHI_ASSERT(m_lastFinishedID == m_lastSubmittedID);
@@ -1373,41 +1358,41 @@ Result CommandQueueImpl::getCompletedSubmissionID(uint64_t* outID)
         return SLANG_E_INVALID_ARG;
     // This intentionally does not update m_lastFinishedID or retire command buffers,
     // so that it can be called from any thread.
-    *outID = m_trackingEvent->signaledValue();
+    std::lock_guard<std::mutex> lock(m_tracking->mutex);
+    *outID = m_tracking->completedID;
     return SLANG_OK;
 }
 
 Result CommandQueueImpl::waitForSubmissionImpl(uint64_t id, uint64_t timeout)
 {
-    AUTORELEASEPOOL
-
-    // Poll the event instead of waiting for a notification: a notification cannot be cancelled (a timed out wait
-    // would leave it pending), and it never arrives if the submission fails without signaling the event.
-    return pollUntil(
-        timeout,
-        [&](bool& done)
-        {
-            // Read the completed ID before the event: once the command buffer has completed, the event
-            // is signaled unless the command buffer failed.
-            uint64_t completedID = m_lastCompletedID->load();
-            done = m_trackingEvent->signaledValue() >= id;
-            if (!done && completedID >= id)
-                return SLANG_FAIL;
-            return SLANG_OK;
-        }
-    );
+    std::unique_lock<std::mutex> lock(m_tracking->mutex);
+    auto isCompleted = [&]()
+    {
+        return m_tracking->completedID >= id;
+    };
+    if (timeout == kTimeoutInfinite)
+    {
+        m_tracking->condition.wait(lock, isCompleted);
+        return SLANG_OK;
+    }
+    // Limit the duration, so that the deadline does not overflow.
+    const uint64_t kMaxTimeout = 1000000000ull * 60 * 60 * 24 * 365;
+    std::chrono::nanoseconds duration(timeout < kMaxTimeout ? timeout : kMaxTimeout);
+    return m_tracking->condition.wait_for(lock, duration, isCompleted) ? SLANG_OK : SLANG_E_TIME_OUT;
 }
 
 void CommandQueueImpl::addTrackingHandler(MTL::CommandBuffer* commandBuffer, uint64_t submissionID)
 {
-    // The block owns a reference to the counter, as it can run after the queue is destroyed.
-    std::shared_ptr<std::atomic<uint64_t>> lastCompletedID = m_lastCompletedID;
+    // The block owns a reference to the tracking state, as it can run after the queue is destroyed.
+    std::shared_ptr<Tracking> tracking = m_tracking;
     commandBuffer->addCompletedHandler(^(MTL::CommandBuffer*) {
-      // Handlers can run concurrently, so never move the ID backwards.
-      uint64_t current = lastCompletedID->load();
-      while (current < submissionID && !lastCompletedID->compare_exchange_weak(current, submissionID))
       {
+          std::lock_guard<std::mutex> lock(tracking->mutex);
+          // Handlers can run in any order, so never move the ID backwards.
+          if (submissionID > tracking->completedID)
+              tracking->completedID = submissionID;
       }
+      tracking->condition.notify_all();
     });
 }
 
@@ -1487,8 +1472,7 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionI
                 commandBuffer->m_commandBuffer->encodeSignalEvent(fence->m_event.get(), desc.signalFenceValues[j]);
             }
 
-            // Signal the submission event for tracking finished command buffers.
-            commandBuffer->m_commandBuffer->encodeSignalEvent(m_trackingEvent.get(), submissionID);
+            // Track completion of the submission.
             addTrackingHandler(commandBuffer->m_commandBuffer.get(), submissionID);
         }
 
@@ -1503,7 +1487,6 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc, uint64_t* outSubmissionI
             FenceImpl* fence = checked_cast<FenceImpl*>(desc.signalFences[i]);
             signalCommandBuffer->encodeSignalEvent(fence->m_event.get(), desc.signalFenceValues[i]);
         }
-        signalCommandBuffer->encodeSignalEvent(m_trackingEvent.get(), submissionID);
         addTrackingHandler(signalCommandBuffer, submissionID);
         addErrorHandler(signalCommandBuffer);
         signalCommandBuffer->commit();

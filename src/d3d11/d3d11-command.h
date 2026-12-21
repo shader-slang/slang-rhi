@@ -4,9 +4,6 @@
 #include "d3d11-constant-buffer-pool.h"
 #include "d3d11-shader-object.h"
 
-#include <deque>
-#include <vector>
-
 namespace rhi::d3d11 {
 
 class CommandQueueImpl : public CommandQueue
@@ -16,20 +13,16 @@ public:
 
     // Submission tracking.
     // Commands are executed on the immediate context in submit(), but the GPU processes them asynchronously.
-    // Completion is detected using event queries ("markers"), which are created lazily when completion
-    // is queried. A marker covers all submissions made before it was issued.
+    // Completion is detected using an event query (the "marker"), which is issued lazily when completion
+    // is queried and covers all submissions made before it was issued. Only one marker is pending at a time.
     // All of this uses the immediate context, so it is externally synchronized like the rest of the device.
-    struct SubmissionMarker
-    {
-        uint64_t submissionID;
-        ComPtr<ID3D11Query> query;
-    };
     uint64_t m_lastFinishedID = 0;
-    std::deque<SubmissionMarker> m_submissionMarkers;
-    std::vector<ComPtr<ID3D11Query>> m_markerQueryPool;
+    ComPtr<ID3D11Query> m_markerQuery;
+    /// Last submission covered by the pending marker, 0 if no marker is pending.
+    uint64_t m_markerID = 0;
 
-    /// Poll markers and advance m_lastFinishedID. If there is unfinished work not covered by a marker,
-    /// a new marker is issued.
+    /// Poll the marker and advance m_lastFinishedID. Issues a marker if none is pending
+    /// and there is unfinished work.
     Result updateLastFinishedID();
 
     CommandQueueImpl(Device* device, QueueType type);

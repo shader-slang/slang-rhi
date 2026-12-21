@@ -1247,17 +1247,10 @@ Result CommandQueueImpl::updateLastFinishedID(uint64_t timeoutNS)
 {
     DeviceImpl* device = getDevice<DeviceImpl>();
 
-    // Request a marker if there is unfinished work that is not covered by one yet.
-    // Markers can be behind m_lastFinishedID (after waitOnHost); those are dropped by the polling below.
-    uint64_t lastSubmittedID = m_lastSubmittedID;
-    uint64_t lastCoveredID = m_lastFinishedID;
-    if (!m_submissionMarkers.empty())
-        lastCoveredID = std::max(lastCoveredID, m_submissionMarkers.back().submissionID);
-    if (lastCoveredID < lastSubmittedID)
+    // Request a marker if none is pending and there is unfinished work.
+    if (m_markerID == 0 && m_lastFinishedID < m_lastSubmittedID)
     {
-        SubmissionMarker marker;
-        marker.submissionID = lastSubmittedID;
-        marker.status = std::make_shared<WGPUQueueWorkDoneStatus>(WGPUQueueWorkDoneStatus(0));
+        m_markerStatus = std::make_shared<WGPUQueueWorkDoneStatus>(WGPUQueueWorkDoneStatus(0));
         // The callback owns a reference to the status, as it can be called after the queue is destroyed.
         // It is called exactly once, at the latest when the instance is released.
         WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
@@ -1268,27 +1261,23 @@ Result CommandQueueImpl::updateLastFinishedID(uint64_t timeoutNS)
             **status = status_;
             delete status;
         };
-        callbackInfo.userdata1 = new std::shared_ptr<WGPUQueueWorkDoneStatus>(marker.status);
-        marker.future = device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo);
-        m_submissionMarkers.push_back(marker);
+        callbackInfo.userdata1 = new std::shared_ptr<WGPUQueueWorkDoneStatus>(m_markerStatus);
+        m_markerFuture = device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo);
+        m_markerID = m_lastSubmittedID;
     }
 
-    // Poll markers in order. The queue executes in order, so markers complete in order.
-    // Only the oldest marker is waited for, the next call continues with the following ones.
-    while (!m_submissionMarkers.empty())
+    // Wait for the pending marker.
+    if (m_markerID != 0)
     {
-        const SubmissionMarker& marker = m_submissionMarkers.front();
-        WGPUWaitStatus waitStatus = wgpu::wait(device->m_ctx, marker.future, timeoutNS);
-        timeoutNS = 0;
+        WGPUWaitStatus waitStatus = wgpu::wait(device->m_ctx, m_markerFuture, timeoutNS);
         if (waitStatus == WGPUWaitStatus_TimedOut)
-            break;
+            return SLANG_OK;
+        const uint64_t markerID = m_markerID;
+        m_markerID = 0;
         // The future completing does not mean that the work was done: the status reports failures.
-        bool succeeded = waitStatus == WGPUWaitStatus_Success && *marker.status == WGPUQueueWorkDoneStatus_Success;
-        if (succeeded)
-            advanceFinishedSubmissionID(m_lastFinishedID, marker.submissionID);
-        m_submissionMarkers.pop_front();
-        if (!succeeded)
+        if (waitStatus != WGPUWaitStatus_Success || *m_markerStatus != WGPUQueueWorkDoneStatus_Success)
             return SLANG_FAIL;
+        advanceFinishedSubmissionID(m_lastFinishedID, markerID);
     }
 
     return SLANG_OK;
@@ -1305,8 +1294,8 @@ Result CommandQueueImpl::getCompletedSubmissionID(uint64_t* outID)
 
 Result CommandQueueImpl::waitForSubmissionImpl(uint64_t id, uint64_t timeout)
 {
-    // Block on the markers instead of polling them. Each call waits for the oldest marker only,
-    // so repeat until the marker covering the submission has completed.
+    // Block on the marker instead of polling it. The pending marker can have been requested before
+    // the submission was made, so repeat until a marker covering the submission has completed.
     uint64_t startTime = getMonotonicTimeNs();
     while (true)
     {
@@ -1349,7 +1338,6 @@ Result CommandQueueImpl::waitOnHost()
         }
     }
 
-    // Markers that are already covered are dropped when they are polled next.
     advanceFinishedSubmissionID(m_lastFinishedID, lastSubmittedID);
     return SLANG_OK;
 }

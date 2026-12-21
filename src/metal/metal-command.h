@@ -5,8 +5,9 @@
 
 #include "core/ring-queue.h"
 
-#include <atomic>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 
 namespace rhi::metal {
 
@@ -73,14 +74,13 @@ namespace rhi::metal {
 ///     The first encoder in the first-ever command buffer waits on a
 ///     never-updated fence, which completes immediately.
 ///
-///   m_trackingEvent (MTL::SharedEvent) -- CPU-side tracking
-///     Analogous to a VkFence/ID3D12Fence signaled at the end of each
-///     submit. A monotonic counter signaled on the last command buffer of
-///     each submit() call. Used solely for:
+///   m_tracking (completion handlers) -- CPU-side tracking
+///     The last command buffer of each submit() call has a completion
+///     handler that records the submission ID as completed. Used solely for:
 ///       - Deferred deletion: resources are tagged with the submission ID
-///         and freed once signaledValue() passes that ID.
-///       - waitOnHost(): blocks CPU until all submitted work completes.
-///     This event does NOT participate in GPU-side memory visibility.
+///         and freed once that ID has completed.
+///       - Submission IDs and waitOnHost().
+///     This does NOT participate in GPU-side memory visibility.
 ///
 /// Device-level operations (readBuffer, createBuffer with init data,
 /// createTexture with init data) create ad-hoc blit encoders that participate
@@ -98,16 +98,21 @@ public:
     /// for untracked resources. See synchronization model above.
     NS::SharedPtr<MTL::Fence> m_queueFence;
 
-    /// Tracking event for deferred deletion and CPU-side waiting.
-    /// Signaled on the last CB of each submit() with m_lastSubmittedID.
-    NS::SharedPtr<MTL::SharedEvent> m_trackingEvent;
+    /// Submission tracking for deferred deletion and CPU-side waiting.
+    /// The queue executes command buffers in order, so a submission and all earlier ones have completed
+    /// (successfully or with an error) once the completion handler of its last command buffer has run.
+    /// The handlers can run after the queue is destroyed, so they share ownership of this state.
+    struct Tracking
+    {
+        std::mutex mutex;
+        std::condition_variable condition;
+        uint64_t completedID = 0;
+    };
+    std::shared_ptr<Tracking> m_tracking = std::make_shared<Tracking>();
+    /// Value of Tracking::completedID when it was last read by updateLastFinishedID().
     uint64_t m_lastFinishedID = 0;
-    /// Highest submission ID whose command buffer signaling the tracking event has completed, successfully
-    /// or with an error. If it is complete but the tracking event was not signaled, the submission failed.
-    /// Written by completion handlers, which can run after the queue is destroyed, so they share ownership.
-    std::shared_ptr<std::atomic<uint64_t>> m_lastCompletedID = std::make_shared<std::atomic<uint64_t>>(0);
 
-    /// Add a completion handler that advances m_lastCompletedID to the given ID.
+    /// Add a completion handler that records the submission as completed.
     void addTrackingHandler(MTL::CommandBuffer* commandBuffer, uint64_t submissionID);
     std::list<InternalRefPtr<CommandBufferImpl>> m_commandBuffersInFlight;
 
