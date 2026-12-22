@@ -274,7 +274,7 @@ if(NOT DEFINED SLANG_RHI_METAL_CPP_URL)
 endif()
 
 # Dawn WebGPU (not used for Emscripten - uses emdawnwebgpu port instead)
-if(NOT DEFINED SLANG_RHI_DAWN_URL AND NOT EMSCRIPTEN)
+if(SLANG_RHI_ENABLE_WGPU AND NOT DEFINED SLANG_RHI_DAWN_URL AND NOT EMSCRIPTEN)
     set(DAWN_VERSION "160.0.8195.19")
     if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
         set(DAWN_OS "windows")
