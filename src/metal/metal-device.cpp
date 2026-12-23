@@ -97,6 +97,31 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
         return SLANG_FAIL;
     }
 
+    // Metal has no device-level switch for shader validation. The property
+    // `shaderValidation` of each pipeline descriptor selects it, so we only remember the
+    // choice here and the pipeline creation functions apply it.
+    {
+        const DebugLayerOptions debugLayerOptions = getRHI()->getDebugLayerOptions();
+        if (debugLayerOptions.coreValidation)
+        {
+            // MTLShaderValidation and the property `shaderValidation` need macOS 15.0.
+            if (NS::ProcessInfo::processInfo()->operatingSystemVersion().majorVersion >= 15)
+            {
+                m_shaderValidationEnabled = true;
+            }
+            else
+            {
+                printMessage(
+                    debugLayerOptions.required ? DebugMessageType::Error : DebugMessageType::Warning,
+                    DebugMessageSource::Layer,
+                    "Metal shader validation requested but not available (requires macOS 15.0 or later).\n"
+                );
+                if (debugLayerOptions.required)
+                    return SLANG_FAIL;
+            }
+        }
+    }
+
     // Gate on Argument Buffers Tier 2 - the actual functional requirement
     // for gpuAddress() and bindless argument buffer access.
     if (m_device->argumentBuffersSupport() < MTL::ArgumentBuffersTier2)
@@ -268,6 +293,10 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     {
         addFeature(Feature::AccelerationStructure);
         addFeature(Feature::RayQuery);
+        if (__builtin_available(macOS 15.0, iOS 18.0, *))
+        {
+            m_hasRowMajorPreTransform = m_device->supportsFamily(MTL::GPUFamilyApple9);
+        }
     }
 
     m_hasArgumentBufferTier2 = m_device->argumentBuffersSupport() >= MTL::ArgumentBuffersTier2;
@@ -293,11 +322,8 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
         addCapability(Capability::metallib_3_1);
     if (osVersion.majorVersion >= 15)
         addCapability(Capability::metallib_3_2);
-    // TODO: Re-enable once Slang passes -std=metal4.0 to the downstream Metal compiler.
-    // Slang 2026.12.2 emits Metal 4.0-only attributes when this capability is enabled.
-    // https://github.com/shader-slang/slang/issues/12325
-    // if (osVersion.majorVersion >= 26)
-    //     addCapability(Capability::metallib_4_0);
+    if (osVersion.majorVersion >= 26)
+        addCapability(Capability::metallib_4_0);
 
     auto supportsAnyGPUFamilyInRange = [&](MTL::GPUFamily first, MTL::GPUFamily last)
     {
@@ -442,7 +468,7 @@ Result DeviceImpl::getAccelerationStructureSizes(
     AUTORELEASEPOOL
 
     AccelerationStructureBuildDescConverter converter;
-    SLANG_RETURN_ON_FAIL(converter.convert(desc, nullptr, m_debugCallback));
+    SLANG_RETURN_ON_FAIL(converter.convert(desc, nullptr, m_hasRowMajorPreTransform, m_debugCallback));
     MTL::AccelerationStructureSizes sizes = m_device->accelerationStructureSizes(converter.descriptor.get());
     outSizes->accelerationStructureSize = sizes.accelerationStructureSize;
     outSizes->scratchSize = sizes.buildScratchBufferSize;

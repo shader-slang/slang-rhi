@@ -594,6 +594,19 @@ void CommandRecorder::clearTextureWithCopy(TextureImpl* texture, const Subresour
 void CommandRecorder::cmdUploadTextureData(const commands::UploadTextureData& cmd)
 {
     auto dst = checked_cast<TextureImpl*>(cmd.dst);
+
+    // WebGPU does not allow copies into some formats (e.g. Depth32Float).
+    FormatSupport formatSupport = FormatSupport::None;
+    m_device->getFormatSupport(dst->m_desc.format, &formatSupport);
+    if (!is_set(formatSupport, FormatSupport::CopyDestination))
+    {
+        m_device->printError(
+            "uploadTextureData: format %s does not support copies into it on WebGPU\n",
+            getFormatInfo(dst->m_desc.format).name
+        );
+        return;
+    }
+
     SubresourceRange subresourceRange = cmd.subresourceRange;
 
     SubresourceLayout* srLayout = cmd.layouts;
@@ -1250,11 +1263,7 @@ Result CommandQueueImpl::waitOnHost()
         WGPUQueueWorkDoneStatus status = WGPUQueueWorkDoneStatus(0);
         WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
         callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
-#if !SLANG_WASM
-        callbackInfo.callback = [](WGPUQueueWorkDoneStatus status_, void* userdata1, void* userdata2)
-#else
         callbackInfo.callback = [](WGPUQueueWorkDoneStatus status_, WGPUStringView, void* userdata1, void* userdata2)
-#endif
         {
             *(WGPUQueueWorkDoneStatus*)userdata1 = status_;
         };

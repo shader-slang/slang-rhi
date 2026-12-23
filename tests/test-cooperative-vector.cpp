@@ -666,6 +666,12 @@ inline std::vector<MatrixConvertTestConfig> getMatrixConvertTestConfigs()
     return configs;
 }
 
+// D3D12 (ConvertLinearAlgebraMatrix) only converts the layout of a matrix, not its component type.
+inline bool supportsComponentTypeConversion(IDevice* device)
+{
+    return device->getDeviceType() != DeviceType::D3D12;
+}
+
 GPU_TEST_CASE("cooperative-vector-convert-matrix-host", D3D12 | Vulkan | CUDA)
 {
     if (!device->hasFeature(Feature::CooperativeVector))
@@ -673,6 +679,8 @@ GPU_TEST_CASE("cooperative-vector-convert-matrix-host", D3D12 | Vulkan | CUDA)
 
     for (const auto& config : getMatrixConvertTestConfigs())
     {
+        if (config.srcComponentType != config.dstComponentType && !supportsComponentTypeConversion(device))
+            continue;
         CAPTURE(config.rows);
         CAPTURE(config.cols);
         CAPTURE(config.srcLayout);
@@ -692,6 +700,8 @@ GPU_TEST_CASE("cooperative-vector-convert-matrix-device", D3D12 | Vulkan | CUDA)
 
     for (const auto& config : getMatrixConvertTestConfigs())
     {
+        if (config.srcComponentType != config.dstComponentType && !supportsComponentTypeConversion(device))
+            continue;
         CAPTURE(config.rows);
         CAPTURE(config.cols);
         CAPTURE(config.srcLayout);
@@ -703,3 +713,191 @@ GPU_TEST_CASE("cooperative-vector-convert-matrix-device", D3D12 | Vulkan | CUDA)
         testMatrixConvertDevice(device, config);
     }
 };
+
+// Runs test-cooperative-vector-mul-add.slang: result = matrix * input + bias, with float16 data.
+// The matrix is uploaded in row-major layout. For other layouts it is converted on the GPU first.
+inline void testCooperativeVectorMulAdd(IDevice* device, CooperativeVectorMatrixLayout layout)
+{
+    const uint32_t K = 16; // input size, must match the shader
+    const uint32_t M = 8;  // output size, must match the shader
+
+    // Check that float16 multiply-add is supported.
+    uint32_t propertiesCount = 0;
+    REQUIRE_CALL(device->getCooperativeVectorProperties(nullptr, &propertiesCount));
+    std::vector<CooperativeVectorProperties> properties(propertiesCount);
+    REQUIRE_CALL(device->getCooperativeVectorProperties(properties.data(), &propertiesCount));
+    bool float16Supported = false;
+    for (const auto& props : properties)
+    {
+        if (props.inputType == CooperativeVectorComponentType::Float16 &&
+            props.inputInterpretation == CooperativeVectorComponentType::Float16 &&
+            props.matrixInterpretation == CooperativeVectorComponentType::Float16 &&
+            props.biasInterpretation == CooperativeVectorComponentType::Float16 &&
+            props.resultType == CooperativeVectorComponentType::Float16)
+        {
+            float16Supported = true;
+        }
+    }
+    if (!float16Supported)
+        SKIP("float16 cooperative vector multiply-add not supported");
+
+    const char* entryPoint = nullptr;
+    switch (layout)
+    {
+    case CooperativeVectorMatrixLayout::RowMajor:
+        entryPoint = "mulAddRowMajor";
+        break;
+    case CooperativeVectorMatrixLayout::InferencingOptimal:
+        entryPoint = "mulAddInferencingOptimal";
+        break;
+    default:
+        FAIL("unsupported layout");
+    }
+
+    ComPtr<IShaderProgram> shaderProgram;
+    REQUIRE_CALL(loadAndLinkProgram(device, "test-cooperative-vector-mul-add", entryPoint, shaderProgram.writeRef()));
+    ComputePipelineDesc pipelineDesc = {};
+    pipelineDesc.program = shaderProgram.get();
+    ComPtr<IComputePipeline> pipeline;
+    REQUIRE_CALL(device->createComputePipeline(pipelineDesc, pipeline.writeRef()));
+
+    // Small multiples of 0.5, so that every product and sum is exact in float16.
+    std::vector<float> input(K);
+    for (uint32_t k = 0; k < K; ++k)
+        input[k] = float(int(k % 5) - 2);
+    std::vector<float> matrix(M * K);
+    for (uint32_t m = 0; m < M; ++m)
+        for (uint32_t k = 0; k < K; ++k)
+            matrix[m * K + k] = float(int((m * 3 + k) % 7) - 3) * 0.5f;
+    std::vector<float> bias(M);
+    for (uint32_t m = 0; m < M; ++m)
+        bias[m] = float(m) - 4.f;
+
+    std::vector<float> expected(M);
+    for (uint32_t m = 0; m < M; ++m)
+    {
+        float value = bias[m];
+        for (uint32_t k = 0; k < K; ++k)
+            value += matrix[m * K + k] * input[k];
+        expected[m] = value;
+    }
+
+    auto toHalf = [](const std::vector<float>& values)
+    {
+        std::vector<uint16_t> result(values.size());
+        for (size_t i = 0; i < values.size(); ++i)
+            result[i] = math::floatToHalf(values[i]);
+        return result;
+    };
+    auto createBuffer = [&](size_t size, const void* data)
+    {
+        BufferDesc desc = {};
+        desc.size = size;
+        desc.usage = BufferUsage::ShaderResource | BufferUsage::UnorderedAccess | BufferUsage::CopySource |
+                     BufferUsage::CopyDestination;
+        desc.defaultState = ResourceState::ShaderResource;
+        ComPtr<IBuffer> buffer;
+        REQUIRE_CALL(device->createBuffer(desc, data, buffer.writeRef()));
+        return buffer;
+    };
+
+    std::vector<uint16_t> inputHalf = toHalf(input);
+    std::vector<uint16_t> matrixHalf = toHalf(matrix);
+    std::vector<uint16_t> biasHalf = toHalf(bias);
+    ComPtr<IBuffer> inputBuffer = createBuffer(inputHalf.size() * 2, inputHalf.data());
+    ComPtr<IBuffer> rowMajorMatrixBuffer = createBuffer(matrixHalf.size() * 2, matrixHalf.data());
+    ComPtr<IBuffer> biasBuffer = createBuffer(biasHalf.size() * 2, biasHalf.data());
+
+    ComPtr<IBuffer> resultBuffer;
+    {
+        BufferDesc desc = {};
+        desc.size = M * sizeof(float);
+        desc.elementSize = sizeof(float);
+        desc.usage = BufferUsage::UnorderedAccess | BufferUsage::CopySource;
+        desc.defaultState = ResourceState::UnorderedAccess;
+        REQUIRE_CALL(device->createBuffer(desc, nullptr, resultBuffer.writeRef()));
+    }
+
+    auto queue = device->getQueue(QueueType::Graphics);
+    auto commandEncoder = queue->createCommandEncoder();
+
+    ComPtr<IBuffer> matrixBuffer = rowMajorMatrixBuffer;
+    if (layout != CooperativeVectorMatrixLayout::RowMajor)
+    {
+        size_t convertedSize = 0;
+        REQUIRE_CALL(device->getCooperativeVectorMatrixSize(
+            M,
+            K,
+            CooperativeVectorComponentType::Float16,
+            layout,
+            0,
+            &convertedSize
+        ));
+        matrixBuffer = createBuffer(convertedSize, nullptr);
+
+        CooperativeVectorMatrixDesc srcDesc = {};
+        srcDesc.rowCount = M;
+        srcDesc.colCount = K;
+        srcDesc.componentType = CooperativeVectorComponentType::Float16;
+        srcDesc.layout = CooperativeVectorMatrixLayout::RowMajor;
+        srcDesc.size = matrixHalf.size() * 2;
+        srcDesc.rowColumnStride = K * 2;
+        CooperativeVectorMatrixDesc dstDesc = {};
+        dstDesc.rowCount = M;
+        dstDesc.colCount = K;
+        dstDesc.componentType = CooperativeVectorComponentType::Float16;
+        dstDesc.layout = layout;
+        dstDesc.size = convertedSize;
+        commandEncoder->convertCooperativeVectorMatrix(matrixBuffer, &dstDesc, rowMajorMatrixBuffer, &srcDesc, 1);
+    }
+
+    auto rootObject = device->createRootShaderObject(pipeline);
+    ShaderCursor cursor(rootObject);
+    cursor["inputBuffer"].setBinding(inputBuffer);
+    cursor["matrixBuffer"].setBinding(matrixBuffer);
+    cursor["biasBuffer"].setBinding(biasBuffer);
+    cursor["resultBuffer"].setBinding(resultBuffer);
+
+    auto passEncoder = commandEncoder->beginComputePass();
+    passEncoder->bindPipeline(pipeline, rootObject);
+    passEncoder->dispatchCompute(1, 1, 1);
+    passEncoder->end();
+    queue->submit(commandEncoder->finish());
+    queue->waitOnHost();
+
+    compareComputeResult(device, resultBuffer, std::span<float>(expected));
+}
+
+// TODO: Enable CUDA once we ship the OptiX 9.1 headers. The OptiX 9.0 headers disable cooperative vectors by default
+// when compiling with NVRTC, so OptixCoopVec is undefined.
+GPU_TEST_CASE("cooperative-vector-mul-add-row-major", D3D12 | Vulkan)
+{
+    if (!device->hasFeature(Feature::CooperativeVector))
+        SKIP("cooperative vector not supported");
+    testCooperativeVectorMulAdd(device, CooperativeVectorMatrixLayout::RowMajor);
+}
+
+GPU_TEST_CASE("cooperative-vector-mul-add-inferencing-optimal", D3D12 | Vulkan)
+{
+    if (!device->hasFeature(Feature::CooperativeVector))
+        SKIP("cooperative vector not supported");
+    testCooperativeVectorMulAdd(device, CooperativeVectorMatrixLayout::InferencingOptimal);
+}
+
+// Cooperative vectors on D3D12 need Shader Model 6.10. With an explicit target profile below Shader Model 6.10, Slang
+// cannot emit cooperative vector code, so the device must not report the feature even if it supports it.
+GPU_TEST_CASE("cooperative-vector-requires-sm-6-10-profile", D3D12)
+{
+    if (!device->hasFeature(Feature::CooperativeVector))
+        SKIP("cooperative vector not supported");
+
+    DeviceDesc desc = {};
+    desc.deviceType = DeviceType::D3D12;
+    desc.adapter = getSelectedDeviceAdapter(DeviceType::D3D12);
+    desc.debugCallback = getTestingDebugCallback();
+    desc.slang.targetProfile = "sm_6_9";
+    ComPtr<IDevice> sm69Device;
+    REQUIRE_CALL(getRHI()->createDevice(desc, sm69Device.writeRef()));
+    CHECK_FALSE(sm69Device->hasFeature(Feature::CooperativeVector));
+    CHECK_FALSE(sm69Device->hasFeature(Feature::LinearAlgebra1));
+}

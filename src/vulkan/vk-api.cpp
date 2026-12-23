@@ -133,26 +133,6 @@ Result VulkanApi::initInstanceProcs(VkInstance instance)
 
     // Get optional
     VK_API_INSTANCE_PROCS_OPT(VK_API_GET_INSTANCE_PROC)
-    if (!vkGetPhysicalDeviceFeatures2)
-    {
-        vkGetPhysicalDeviceFeatures2 =
-            (PFN_vkGetPhysicalDeviceFeatures2)vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceFeatures2KHR");
-    }
-    if (!vkGetPhysicalDeviceProperties2)
-    {
-        vkGetPhysicalDeviceProperties2 =
-            (PFN_vkGetPhysicalDeviceProperties2)vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties2KHR");
-    }
-    if (!vkGetPhysicalDeviceFormatProperties2)
-    {
-        vkGetPhysicalDeviceFormatProperties2 = (PFN_vkGetPhysicalDeviceFormatProperties2)
-            vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceFormatProperties2KHR");
-    }
-    if (!vkGetPhysicalDeviceImageFormatProperties2)
-    {
-        vkGetPhysicalDeviceImageFormatProperties2 = (PFN_vkGetPhysicalDeviceImageFormatProperties2)
-            vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceImageFormatProperties2KHR");
-    }
     if (!vkGetPhysicalDeviceCalibrateableTimeDomainsKHR && vkGetPhysicalDeviceCalibrateableTimeDomainsEXT)
         vkGetPhysicalDeviceCalibrateableTimeDomainsKHR = vkGetPhysicalDeviceCalibrateableTimeDomainsEXT;
     if (!vkGetPhysicalDeviceCalibrateableTimeDomainsEXT && vkGetPhysicalDeviceCalibrateableTimeDomainsKHR)
@@ -181,25 +161,25 @@ Result VulkanApi::initPhysicalDevice(VkPhysicalDevice physicalDevice)
 
 void VulkanApi::initDerivedDeviceProperties()
 {
-    m_supportedShaderStageFlags = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    m_supportedShaderStageFlags = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
 
     if (m_deviceFeatures.tessellationShader)
     {
-        m_supportedShaderStageFlags |=
-            VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT | VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT;
+        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_2_TESSELLATION_CONTROL_SHADER_BIT |
+                                       VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT;
     }
 
     if (m_deviceFeatures.geometryShader)
-        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT;
+        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT;
 
     if (m_extendedFeatures.rayTracingPipelineFeatures.rayTracingPipeline)
-        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
+        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
 
     if (m_extendedFeatures.meshShaderFeatures.taskShader)
-        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_TASK_SHADER_BIT_EXT;
+        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT;
     if (m_extendedFeatures.meshShaderFeatures.meshShader)
-        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT;
+        m_supportedShaderStageFlags |= VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT;
 }
 
 Result VulkanApi::initDeviceProcs(VkDevice device)
@@ -210,30 +190,11 @@ Result VulkanApi::initDeviceProcs(VkDevice device)
 
     VK_API_ALL_DEVICE_PROCS(VK_API_GET_DEVICE_PROC)
 
-    if (!vkGetBufferMemoryRequirements2)
-    {
-        vkGetBufferMemoryRequirements2 =
-            (PFN_vkGetBufferMemoryRequirements2)vkGetDeviceProcAddr(device, "vkGetBufferMemoryRequirements2KHR");
-    }
-    if (!vkGetImageMemoryRequirements2)
-    {
-        vkGetImageMemoryRequirements2 =
-            (PFN_vkGetImageMemoryRequirements2)vkGetDeviceProcAddr(device, "vkGetImageMemoryRequirements2KHR");
-    }
-
     if (!areDefined(ProcType::Device))
     {
         return SLANG_FAIL;
     }
 
-    if (!vkGetBufferDeviceAddressKHR && vkGetBufferDeviceAddressEXT)
-        vkGetBufferDeviceAddressKHR = vkGetBufferDeviceAddressEXT;
-    if (!vkGetBufferDeviceAddress && vkGetBufferDeviceAddressKHR)
-        vkGetBufferDeviceAddress = vkGetBufferDeviceAddressKHR;
-    if (!vkGetSemaphoreCounterValue && vkGetSemaphoreCounterValueKHR)
-        vkGetSemaphoreCounterValue = vkGetSemaphoreCounterValueKHR;
-    if (!vkSignalSemaphore && vkSignalSemaphoreKHR)
-        vkSignalSemaphore = vkSignalSemaphoreKHR;
     if (!vkGetCalibratedTimestampsKHR && vkGetCalibratedTimestampsEXT)
         vkGetCalibratedTimestampsKHR = vkGetCalibratedTimestampsEXT;
     if (!vkGetCalibratedTimestampsEXT && vkGetCalibratedTimestampsKHR)

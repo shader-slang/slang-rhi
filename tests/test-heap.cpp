@@ -38,7 +38,16 @@ void runCopyBufferShader(IDevice* device, IBuffer* src, IBuffer* dst)
     REQUIRE_CALL(queue->submit(cb));
 }
 
-void runInitPointerShader(IDevice* device, uint32_t val, DeviceAddress dst, uint32_t numElements)
+// If waitFence is set, the submission does not start until the fence reaches
+// waitValue. The caller must signal it before any check that could abort the test.
+void runInitPointerShader(
+    IDevice* device,
+    uint32_t val,
+    DeviceAddress dst,
+    uint32_t numElements,
+    IFence* waitFence = nullptr,
+    uint64_t waitValue = 0
+)
 {
     ComPtr<IShaderProgram> shaderProgram;
     REQUIRE_CALL(loadProgram(device, "test-pointer-init", "computeMain", shaderProgram.writeRef()));
@@ -61,7 +70,17 @@ void runInitPointerShader(IDevice* device, uint32_t val, DeviceAddress dst, uint
     passEncoder->end();
 
     ComPtr<ICommandBuffer> cb = commandEncoder->finish();
-    REQUIRE_CALL(queue->submit(cb));
+    ICommandBuffer* commandBuffers[] = {cb.get()};
+    SubmitDesc submitDesc = {};
+    submitDesc.commandBuffers = commandBuffers;
+    submitDesc.commandBufferCount = 1;
+    if (waitFence)
+    {
+        submitDesc.waitFences = &waitFence;
+        submitDesc.waitFenceValues = &waitValue;
+        submitDesc.waitFenceCount = 1;
+    }
+    REQUIRE_CALL(queue->submit(submitDesc));
 }
 
 void runCopyPointerShader(IDevice* device, DeviceAddress src, DeviceAddress dst, uint32_t numElements)
@@ -263,20 +282,29 @@ GPU_TEST_CASE("heap-vulkan-deferred-retirement", Vulkan)
     CHECK_EQ(report.totalMemUsage, 256 * 1024 * 1024); // assume 1 small page of 256 MB
     CHECK_EQ(report.numPages, 1);
 
-    // Actually USE the heap allocation - write a pattern to it via shader
+    // Actually USE the heap allocation - write a pattern to it via shader.
+    // The submission waits on a host-signaled fence, so the GPU is guaranteed to
+    // be busy when free() runs. Otherwise a fast device (e.g. lavapipe) can finish
+    // the dispatch before submit() returns, and free() would retire immediately.
+    ComPtr<IFence> gate;
+    REQUIRE_CALL(device->createFence({}, gate.writeRef()));
     uint32_t numElements = (uint32_t)(allocDesc.size / sizeof(uint32_t));
-    runInitPointerShader(device, 0xDEADBEEF, allocation.getDeviceAddress(), numElements);
+    runInitPointerShader(device, 0xDEADBEEF, allocation.getDeviceAddress(), numElements, gate, 1);
 
     // Request a free - Vulkan defers until GPU completion
-    REQUIRE_CALL(heap->free(allocation));
-    report = heap->report();
-    CHECK_EQ(report.totalAllocated, allocDesc.size); // Still allocated (deferred)
-    CHECK_EQ(report.numAllocations, 1);
-    CHECK_EQ(report.totalMemUsage, 256 * 1024 * 1024);
-    CHECK_EQ(report.numPages, 1);
+    Result freeResult = heap->free(allocation);
+    HeapReport deferredReport = heap->report();
+
+    // Unblock the queue before any assertion can abort the test.
+    REQUIRE_CALL(gate->setCurrentValue(1));
+    REQUIRE_CALL(freeResult);
+    CHECK_EQ(deferredReport.totalAllocated, allocDesc.size); // Still allocated (deferred)
+    CHECK_EQ(deferredReport.numAllocations, 1);
+    CHECK_EQ(deferredReport.totalMemUsage, 256 * 1024 * 1024);
+    CHECK_EQ(deferredReport.numPages, 1);
 
     // Wait for the queue to complete
-    device->getQueue(QueueType::Graphics)->waitOnHost();
+    REQUIRE_CALL(device->getQueue(QueueType::Graphics)->waitOnHost());
 
     // Flush the heap to process pending frees
     REQUIRE_CALL(heap->flush());

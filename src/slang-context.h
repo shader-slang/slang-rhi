@@ -27,6 +27,12 @@ public:
         {
             globalSession = desc.slangGlobalSession;
         }
+        else if (desc.slangGlobalSessionProvider)
+        {
+            SLANG_RETURN_ON_FAIL(desc.slangGlobalSessionProvider->getSlangGlobalSession(globalSession.writeRef()));
+            if (!globalSession)
+                return SLANG_FAIL;
+        }
         else
         {
             SLANG_RETURN_ON_FAIL(slang::createGlobalSession(globalSession.writeRef()));

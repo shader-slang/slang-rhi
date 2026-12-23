@@ -216,7 +216,7 @@ Entry-point-scoped descriptors return `SLANG_E_NOT_IMPLEMENTED` at program creat
 | `clearTextureFloat`                    | :x: | yes  | yes   | yes   | yes    | yes   | :x:  |
 | `clearTextureUint`                     | :x: | yes  | yes   | yes   | yes    | yes   | :x:  |
 | `clearTextureSint`                     | :x: | yes  | yes   | yes   | yes    | yes   | :x:  |
-| `clearTextureDepthStencil`             | :x: | :x:  | yes   | yes   | yes    | yes   | :x:  |
+| `clearTextureDepthStencil`             | :x: | :x:  | yes   | yes   | yes    | yes   | yes  |
 | `resolveQuery`                         | yes | yes (1) | :x:   | yes   | yes (1) | yes   | :x:  |
 | `buildAccelerationStructure`           | :x: | yes (1) | :x:   | yes   | yes (1) | yes   | :x:  |
 | `buildMicromap`                        | :x: | yes  | :x:   | yes   | yes    | :x:   | :x:  |

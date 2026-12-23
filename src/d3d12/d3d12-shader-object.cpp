@@ -36,19 +36,26 @@ inline BindingDataImpl::RootParameter createRootUAV(UINT index, D3D12_GPU_VIRTUA
     return result;
 }
 
+/// Minimum capacity of the resource state arrays in `BindingDataImpl` once allocated.
+/// The arrays grow by doubling.
+static constexpr uint32_t kMinResourceStateCapacity = 16;
+
 inline void writeBufferState(BindingDataBuilder* builder, BufferImpl* buffer, ResourceState state)
 {
     BindingDataImpl* bindingData = builder->m_bindingData;
     if (bindingData->bufferStateCount >= bindingData->bufferStateCapacity)
     {
-        bindingData->bufferStateCapacity *= 2;
+        bindingData->bufferStateCapacity = max(kMinResourceStateCapacity, bindingData->bufferStateCapacity * 2);
         BindingDataImpl::BufferState* newBufferStates =
             builder->m_allocator->allocate<BindingDataImpl::BufferState>(bindingData->bufferStateCapacity);
-        std::memcpy(
-            newBufferStates,
-            bindingData->bufferStates,
-            bindingData->bufferStateCount * sizeof(BindingDataImpl::BufferState)
-        );
+        if (bindingData->bufferStateCount > 0)
+        {
+            std::memcpy(
+                newBufferStates,
+                bindingData->bufferStates,
+                bindingData->bufferStateCount * sizeof(BindingDataImpl::BufferState)
+            );
+        }
         bindingData->bufferStates = newBufferStates;
     }
     bindingData->bufferStates[bindingData->bufferStateCount++] = {buffer, state};
@@ -59,14 +66,17 @@ inline void writeTextureState(BindingDataBuilder* builder, TextureViewImpl* text
     BindingDataImpl* bindingData = builder->m_bindingData;
     if (bindingData->textureStateCount >= bindingData->textureStateCapacity)
     {
-        bindingData->textureStateCapacity *= 2;
+        bindingData->textureStateCapacity = max(kMinResourceStateCapacity, bindingData->textureStateCapacity * 2);
         BindingDataImpl::TextureState* newTextureStates =
             builder->m_allocator->allocate<BindingDataImpl::TextureState>(bindingData->textureStateCapacity);
-        std::memcpy(
-            newTextureStates,
-            bindingData->textureStates,
-            bindingData->textureStateCount * sizeof(BindingDataImpl::TextureState)
-        );
+        if (bindingData->textureStateCount > 0)
+        {
+            std::memcpy(
+                newTextureStates,
+                bindingData->textureStates,
+                bindingData->textureStateCount * sizeof(BindingDataImpl::TextureState)
+            );
+        }
         bindingData->textureStates = newTextureStates;
     }
     bindingData->textureStates[bindingData->textureStateCount++] = {textureView, state};
@@ -84,15 +94,21 @@ Result BindingDataBuilder::bindAsRoot(
     BindingDataImpl* bindingData = m_allocator->allocate<BindingDataImpl>();
     m_bindingData = bindingData;
 
-    // TODO(shaderobject): allocate actual number of buffer/texture resources
-    // For now we use a fixed starting capacity and grow as needed.
-    m_bindingData->bufferStateCapacity = 1024;
+    // Size the resource state arrays from the counts of the previous bind with this
+    // layout, which usually avoids growing them. Without a hint they are allocated
+    // on first use and grow as needed (see writeBufferState / writeTextureState),
+    // so binds without resources allocate nothing.
+    m_bindingData->bufferStateCapacity = specializedLayout->m_bufferStateCountHint.load(std::memory_order_relaxed);
     m_bindingData->bufferStates =
-        m_allocator->allocate<BindingDataImpl::BufferState>(m_bindingData->bufferStateCapacity);
+        m_bindingData->bufferStateCapacity > 0
+            ? m_allocator->allocate<BindingDataImpl::BufferState>(m_bindingData->bufferStateCapacity)
+            : nullptr;
     m_bindingData->bufferStateCount = 0;
-    m_bindingData->textureStateCapacity = 1024;
+    m_bindingData->textureStateCapacity = specializedLayout->m_textureStateCountHint.load(std::memory_order_relaxed);
     m_bindingData->textureStates =
-        m_allocator->allocate<BindingDataImpl::TextureState>(m_bindingData->textureStateCapacity);
+        m_bindingData->textureStateCapacity > 0
+            ? m_allocator->allocate<BindingDataImpl::TextureState>(m_bindingData->textureStateCapacity)
+            : nullptr;
     m_bindingData->textureStateCount = 0;
 
     uint32_t rootParameterCount = specializedLayout->m_rootSignatureTotalParameterCount;
@@ -157,6 +173,8 @@ Result BindingDataBuilder::bindAsRoot(
         );
     }
 #endif
+
+    specializedLayout->updateResourceStateCountHints(m_bindingData->bufferStateCount, m_bindingData->textureStateCount);
 
     outBindingData = bindingData;
 

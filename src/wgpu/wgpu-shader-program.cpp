@@ -195,16 +195,9 @@ Result ShaderProgramImpl::createShaderModule(const ShaderModuleDesc& desc, ComPt
         return SLANG_FAIL;
     module.code = code;
 
-#if !SLANG_WASM
-    WGPUShaderModuleWGSLDescriptor wgslDesc = {};
-    wgslDesc.chain.sType = WGPUSType_ShaderSourceWGSL;
-    wgslDesc.code.data = module.code.c_str();
-    wgslDesc.code.length = module.code.size();
-#else
     WGPUShaderSourceWGSL wgslDesc = {};
     wgslDesc.chain.sType = WGPUSType_ShaderSourceWGSL;
     wgslDesc.code = WGPUStringView{module.code.c_str(), module.code.size()};
-#endif
     WGPUShaderModuleDescriptor moduleDesc = {};
     moduleDesc.nextInChain = (WGPUChainedStruct*)&wgslDesc;
 

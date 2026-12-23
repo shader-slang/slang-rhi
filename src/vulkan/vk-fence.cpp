@@ -2,6 +2,10 @@
 #include "vk-device.h"
 #include "vk-utils.h"
 
+#if SLANG_WINDOWS_FAMILY
+#include <windows.h>
+#endif
+
 namespace rhi::vk {
 
 FenceImpl::FenceImpl(Device* device, const FenceDesc& desc)

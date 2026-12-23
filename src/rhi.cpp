@@ -195,7 +195,11 @@ void RHI::decrementLiveDeviceCount()
 
 void RHI::enableDebugLayers()
 {
-    m_debugLayerOptions.coreValidation = true;
+    if (m_debugLayerOptions.coreValidation)
+        return;
+    DebugLayerOptions options = m_debugLayerOptions;
+    options.coreValidation = true;
+    setDebugLayerOptions(options);
 }
 
 Result RHI::setDebugLayerOptions(DebugLayerOptions options)
@@ -291,30 +295,48 @@ IAdapter* RHI::getAdapter(DeviceType type, uint32_t index)
     return backend ? backend->getAdapter(index) : nullptr;
 }
 
-Result RHI::getAdapters(DeviceType type, ISlangBlob** outAdaptersBlob)
-{
-    std::vector<AdapterInfo> adapterInfos;
+namespace {
 
-    for (uint32_t i = 0;; ++i)
+/// Forwards to another global session provider and caches its result, so the provider is called at most once
+/// (and still only when a device first needs the session) when DeviceType::Default tries several backends.
+class CachingSlangGlobalSessionProvider : public ISlangGlobalSessionProvider
+{
+public:
+    explicit CachingSlangGlobalSessionProvider(ISlangGlobalSessionProvider* provider)
+        : m_provider(provider)
     {
-        IAdapter* adapter = getAdapter(type, i);
-        if (!adapter)
-        {
-            break;
-        }
-        adapterInfos.push_back(adapter->getInfo());
     }
 
-    auto adaptersBlob = OwnedBlob::create(adapterInfos.data(), adapterInfos.size() * sizeof(AdapterInfo));
-    returnComPtr(outAdaptersBlob, adaptersBlob);
-    return SLANG_OK;
-}
+    virtual SLANG_NO_THROW Result SLANG_MCALL getSlangGlobalSession(slang::IGlobalSession** outGlobalSession) override
+    {
+        if (!m_called)
+        {
+            m_called = true;
+            m_result = m_provider->getSlangGlobalSession(m_globalSession.writeRef());
+        }
+        *outGlobalSession = m_globalSession.get();
+        if (m_globalSession)
+            m_globalSession->addRef();
+        return m_result;
+    }
+
+private:
+    ISlangGlobalSessionProvider* m_provider;
+    ComPtr<slang::IGlobalSession> m_globalSession;
+    Result m_result = SLANG_OK;
+    bool m_called = false;
+};
+
+} // namespace
 
 Result RHI::createDeviceImpl(const DeviceDesc& desc, IDevice** outDevice)
 {
     if (desc.deviceType == DeviceType::Default)
     {
         DeviceDesc newDesc = desc;
+        CachingSlangGlobalSessionProvider cachingProvider(desc.slang.slangGlobalSessionProvider);
+        if (desc.slang.slangGlobalSessionProvider)
+            newDesc.slang.slangGlobalSessionProvider = &cachingProvider;
 #if SLANG_WINDOWS_FAMILY
         newDesc.deviceType = DeviceType::D3D12;
         if (SLANG_SUCCEEDED(createDeviceImpl(newDesc, outDevice)))

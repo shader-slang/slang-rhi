@@ -14,8 +14,6 @@
 
 #include "core/platform.h"
 
-#include <chrono>
-#include <thread>
 
 namespace rhi::d3d11 {
 
@@ -995,7 +993,7 @@ Result CommandQueueImpl::waitOnHost()
     // for seconds on some D3D11 drivers even after an explicit Flush above.
     while ((hr = device->m_immediateContext->GetData(m_waitQuery, nullptr, 0, 0)) == S_FALSE)
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        sleepMilliseconds(1);
     }
     SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, device);
 
@@ -1043,7 +1041,7 @@ Result CommandQueueImpl::getTimestampCalibration(TimestampCalibration* outCalibr
     HRESULT hr = S_FALSE;
     while ((hr = device->m_immediateContext->GetData(disjointQuery, &disjointData, sizeof(disjointData), 0)) == S_FALSE)
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        sleepMilliseconds(1);
     }
     SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, device);
     const uint64_t after = getCpuTimestamp();
@@ -1058,7 +1056,7 @@ Result CommandQueueImpl::getTimestampCalibration(TimestampCalibration* outCalibr
     while ((hr = device->m_immediateContext->GetData(timestampQuery, &gpuTimestamp, sizeof(gpuTimestamp), 0)) ==
            S_FALSE)
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        sleepMilliseconds(1);
     }
     SLANG_D3D_RETURN_ON_FAIL_REPORT(hr, device);
 

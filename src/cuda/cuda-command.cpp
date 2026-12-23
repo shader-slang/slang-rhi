@@ -15,7 +15,6 @@
 #include "core/deferred.h"
 #include "core/platform.h"
 
-#include <chrono>
 
 namespace rhi::cuda {
 
@@ -59,10 +58,7 @@ static constexpr uint64_t kCudaTimestampAnchorMaxAgeNs = 4ull * 1000ull * 1000ul
 
 static uint64_t getTimestampAnchorTimeNs()
 {
-    return uint64_t(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
-            .count()
-    );
+    return getMonotonicTimeNs();
 }
 
 static void destroyTimestampAnchor(TimestampAnchor& anchor)

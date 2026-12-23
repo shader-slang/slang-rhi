@@ -361,65 +361,62 @@ VkImageLayout translateImageLayout(ResourceState state)
     }
 }
 
-VkAccessFlagBits calcAccessFlags(ResourceState state)
+VkAccessFlags2 calcAccessFlags(ResourceState state)
 {
     switch (state)
     {
     case ResourceState::Undefined:
     case ResourceState::Present:
-        return VkAccessFlagBits(0);
+        return VK_ACCESS_2_NONE;
     case ResourceState::VertexBuffer:
-        return VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+        return VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT;
     case ResourceState::ConstantBuffer:
-        return VK_ACCESS_UNIFORM_READ_BIT;
+        return VK_ACCESS_2_UNIFORM_READ_BIT;
     case ResourceState::IndexBuffer:
-        return VK_ACCESS_INDEX_READ_BIT;
+        return VK_ACCESS_2_INDEX_READ_BIT;
     case ResourceState::RenderTarget:
-        return VkAccessFlagBits(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT);
+        return VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
     case ResourceState::ShaderResource:
         // Cover ordinary shader reads as well as input attachment reads.
-        return VkAccessFlagBits(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INPUT_ATTACHMENT_READ_BIT);
+        return VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT;
     case ResourceState::UnorderedAccess:
-        return VkAccessFlagBits(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        return VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
     case ResourceState::DepthRead:
-        return VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+        return VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
     case ResourceState::DepthWrite:
-        return VkAccessFlagBits(
-            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
-        );
+        return VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     case ResourceState::IndirectArgument:
-        return VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+        return VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
     case ResourceState::ResolveDestination:
     case ResourceState::CopyDestination:
-        return VK_ACCESS_TRANSFER_WRITE_BIT;
+        return VK_ACCESS_2_TRANSFER_WRITE_BIT;
     case ResourceState::ResolveSource:
     case ResourceState::CopySource:
-        return VK_ACCESS_TRANSFER_READ_BIT;
+        return VK_ACCESS_2_TRANSFER_READ_BIT;
     case ResourceState::AccelerationStructureRead:
-        return VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+        return VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
     case ResourceState::AccelerationStructureWrite:
-        return VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+        return VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
     case ResourceState::AccelerationStructureBuildInput:
-        return VK_ACCESS_SHADER_READ_BIT;
+        return VK_ACCESS_2_SHADER_READ_BIT;
     case ResourceState::AccelerationStructureBuildScratch:
-        return VkAccessFlagBits(
-            VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR
-        );
+        return VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
     case ResourceState::MicromapBuildInput:
+        return VK_ACCESS_2_SHADER_READ_BIT;
     case ResourceState::MicromapRead:
-        return VK_ACCESS_MEMORY_READ_BIT;
+        return VK_ACCESS_2_MICROMAP_READ_BIT_EXT;
     case ResourceState::MicromapWrite:
-        return VK_ACCESS_MEMORY_WRITE_BIT;
+        return VK_ACCESS_2_MICROMAP_WRITE_BIT_EXT;
     case ResourceState::General:
-        return VkAccessFlagBits(VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+        return VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
     default:
         SLANG_RHI_ASSERT_FAILURE("Unsupported");
-        return VkAccessFlagBits(0);
+        return VK_ACCESS_2_NONE;
     }
 }
 
-VkPipelineStageFlags calcPipelineStageFlags(
-    VkPipelineStageFlags supportedShaderStageFlags,
+VkPipelineStageFlags2 calcPipelineStageFlags(
+    VkPipelineStageFlags2 supportedShaderStageFlags,
     ResourceState state,
     bool src
 )
@@ -428,59 +425,68 @@ VkPipelineStageFlags calcPipelineStageFlags(
     {
     case ResourceState::Undefined:
         SLANG_RHI_ASSERT(src);
-        return VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        return VK_PIPELINE_STAGE_2_NONE;
     case ResourceState::VertexBuffer:
+        return VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT;
     case ResourceState::IndexBuffer:
-        return VK_PIPELINE_STAGE_VERTEX_INPUT_BIT;
+        return VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT;
     case ResourceState::ConstantBuffer:
     case ResourceState::UnorderedAccess:
-        return supportedShaderStageFlags;
     case ResourceState::ShaderResource:
         return supportedShaderStageFlags;
     case ResourceState::RenderTarget:
-        return VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        return VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
     case ResourceState::DepthRead:
     case ResourceState::DepthWrite:
-        return VkPipelineStageFlagBits(
-            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
-        );
+        return VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
     case ResourceState::IndirectArgument:
-        return VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
+        return VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
     case ResourceState::CopySource:
     case ResourceState::CopyDestination:
     case ResourceState::ResolveSource:
     case ResourceState::ResolveDestination:
-        return VK_PIPELINE_STAGE_TRANSFER_BIT;
+        return VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
     case ResourceState::Present:
-        return src ? VkPipelineStageFlagBits(VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)
-                   : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        // Presentation is synchronized with the semaphore signaled at submit, so no stage waits for the barrier.
+        return src ? VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_2_NONE;
     case ResourceState::General:
-        return VkPipelineStageFlagBits(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+        return VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     case ResourceState::AccelerationStructureRead:
-        return supportedShaderStageFlags | VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+        return supportedShaderStageFlags | VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
     case ResourceState::AccelerationStructureWrite:
-        return VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
     case ResourceState::AccelerationStructureBuildInput:
     case ResourceState::AccelerationStructureBuildScratch:
-        return VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+        return VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
     case ResourceState::MicromapBuildInput:
-    case ResourceState::MicromapRead:
     case ResourceState::MicromapWrite:
-        return VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        return VK_PIPELINE_STAGE_2_MICROMAP_BUILD_BIT_EXT;
+    case ResourceState::MicromapRead:
+        // Micromaps are read by micromap builds and by acceleration structure builds that reference them.
+        return VK_PIPELINE_STAGE_2_MICROMAP_BUILD_BIT_EXT | VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
     default:
         SLANG_RHI_ASSERT_FAILURE("Unsupported");
-        return VkPipelineStageFlagBits(0);
+        return VK_PIPELINE_STAGE_2_NONE;
     }
 }
 
-VkAccessFlags translateAccelerationStructureAccessFlag(AccessFlag access)
+void cmdMemoryBarrier(
+    const VulkanApi& api,
+    VkCommandBuffer commandBuffer,
+    VkPipelineStageFlags2 srcStageMask,
+    VkAccessFlags2 srcAccessMask,
+    VkPipelineStageFlags2 dstStageMask,
+    VkAccessFlags2 dstAccessMask
+)
 {
-    VkAccessFlags result = 0;
-    if ((uint32_t)access & (uint32_t)AccessFlag::Read)
-        result |= VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_SHADER_READ_BIT;
-    if ((uint32_t)access & (uint32_t)AccessFlag::Write)
-        result |= VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
-    return result;
+    VkMemoryBarrier2 barrier = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = srcStageMask;
+    barrier.srcAccessMask = srcAccessMask;
+    barrier.dstStageMask = dstStageMask;
+    barrier.dstAccessMask = dstAccessMask;
+    VkDependencyInfo dependencyInfo = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependencyInfo.memoryBarrierCount = 1;
+    dependencyInfo.pMemoryBarriers = &barrier;
+    api.vkCmdPipelineBarrier2(commandBuffer, &dependencyInfo);
 }
 
 VkBufferUsageFlagBits _calcBufferUsageFlags(BufferUsage usage)
@@ -639,71 +645,6 @@ VkImageUsageFlags _calcImageUsageFlags(TextureUsage usage, MemoryType memoryType
     }
 
     return flags;
-}
-
-VkAccessFlags calcAccessFlagsFromImageLayout(VkImageLayout layout)
-{
-    switch (layout)
-    {
-    case VK_IMAGE_LAYOUT_UNDEFINED:
-    case VK_IMAGE_LAYOUT_GENERAL:
-    case VK_IMAGE_LAYOUT_PREINITIALIZED:
-    case VK_IMAGE_LAYOUT_PRESENT_SRC_KHR:
-        return (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
-    case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
-        return (VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
-    case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL:
-    case VK_IMAGE_LAYOUT_STENCIL_ATTACHMENT_OPTIMAL:
-    case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL:
-    case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL:
-        return (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
-    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL:
-    case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL:
-    case VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL:
-        return VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
-    case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
-        return VK_ACCESS_SHADER_READ_BIT;
-    case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
-        return VK_ACCESS_TRANSFER_READ_BIT;
-    case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
-        return VK_ACCESS_TRANSFER_WRITE_BIT;
-    default:
-        SLANG_RHI_ASSERT_FAILURE("Unsupported VkImageLayout");
-        return (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
-    }
-}
-
-VkPipelineStageFlags calcPipelineStageFlagsFromImageLayout(VkImageLayout layout)
-{
-    switch (layout)
-    {
-    case VK_IMAGE_LAYOUT_UNDEFINED:
-    case VK_IMAGE_LAYOUT_PREINITIALIZED:
-    case VK_IMAGE_LAYOUT_PRESENT_SRC_KHR:
-    case VK_IMAGE_LAYOUT_GENERAL:
-        return VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-    case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
-        return VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
-        return (VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-    case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
-        return VK_PIPELINE_STAGE_TRANSFER_BIT;
-    case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
-        return VK_PIPELINE_STAGE_TRANSFER_BIT;
-    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
-    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL:
-    case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL:
-    case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL:
-    case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL:
-    case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL:
-    case VK_IMAGE_LAYOUT_STENCIL_ATTACHMENT_OPTIMAL:
-    case VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL:
-        return (VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
-    default:
-        SLANG_RHI_ASSERT_FAILURE("Unsupported VkImageLayout");
-        return VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-    }
 }
 
 VkImageAspectFlags getAspectMaskFromFormat(VkFormat format, TextureAspect aspect)
