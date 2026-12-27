@@ -588,7 +588,6 @@ public:
     std::vector<OptixModule> m_modules;
     std::vector<OptixProgramGroup> m_programGroups;
     std::map<std::string, uint32_t> m_programGroupIndexByName;
-    std::vector<uint32_t> m_raygenEntryPointIndices;
     OptixPipeline m_pipeline = nullptr;
 
     virtual ~PipelineImpl() override
@@ -874,7 +873,6 @@ public:
         // Phase 2: Create program groups sequentially (no task API available).
         std::vector<OptixProgramGroup> optixProgramGroups;
         std::map<std::string, uint32_t> programGroupIndexByName;
-        std::vector<uint32_t> raygenEntryPointIndices;
         for (size_t i = 0; i < program->m_modules.size(); ++i)
         {
             const auto& module = program->m_modules[i];
@@ -896,7 +894,6 @@ public:
                 {
                     int entryPointIndex = program->m_rootObjectLayout->getEntryPointIndex(module.entryPointName);
                     SLANG_RHI_ASSERT(entryPointIndex >= 0);
-                    raygenEntryPointIndices.push_back(entryPointIndex);
                     size_t entryPointParamsSize =
                         program->m_rootObjectLayout->getEntryPoint(entryPointIndex).paramsSize;
                     if (entryPointParamsSize > 0)
@@ -1066,7 +1063,6 @@ public:
         pipeline->m_modules = std::move(optixModules);
         pipeline->m_programGroups = std::move(optixProgramGroups);
         pipeline->m_programGroupIndexByName = std::move(programGroupIndexByName);
-        pipeline->m_raygenEntryPointIndices = std::move(raygenEntryPointIndices);
         pipeline->m_pipeline = optixPipeline;
 
         // OptiX does not derive pipeline stack sizes from a linked call graph. Accumulate the
@@ -1164,12 +1160,18 @@ public:
         // Reserve space for a dummy miss record if there are no miss shaders.
         size_t tableSize = 0;
 
-        // Raygen records
+        // Raygen records, and their infos for dispatch time
         for (uint32_t i = 0; i < shaderTable->m_rayGenShaderCount; i++)
         {
-            uint32_t entryPointIndex = pipelineImpl->m_raygenEntryPointIndices[i];
-            size_t paramsSize = pipelineImpl->m_rootObjectLayout->getEntryPoint(entryPointIndex).paramsSize;
+            // The shader table can list the raygen shaders in any order, so look up the entry point by name.
+            int entryPointIndex =
+                pipelineImpl->m_rootObjectLayout->getEntryPointIndex(shaderTable->m_rayGenShaderEntryPointNames[i]);
+            size_t paramsSize =
+                entryPointIndex < 0 ? 0 : pipelineImpl->m_rootObjectLayout->getEntryPoint(entryPointIndex).paramsSize;
             size_t paramsSizeAligned = math::calcAligned2(paramsSize, OPTIX_SBT_RECORD_ALIGNMENT);
+            shaderBindingTable->m_raygenInfos.push_back(
+                {uint32_t(entryPointIndex), tableSize, paramsSize, paramsSizeAligned}
+            );
             tableSize += sizeof(SbtRecord) + paramsSizeAligned;
         }
 
@@ -1181,17 +1183,6 @@ public:
 
         // Callable records
         tableSize += shaderTable->m_callableShaderCount * callableRecordSize;
-
-        // Setup raygen infos for dispatch time
-        uint64_t sbtOffset = 0;
-        for (uint32_t i = 0; i < shaderTable->m_rayGenShaderCount; i++)
-        {
-            uint32_t entryPointIndex = pipelineImpl->m_raygenEntryPointIndices[i];
-            size_t paramsSize = pipelineImpl->m_rootObjectLayout->getEntryPoint(entryPointIndex).paramsSize;
-            size_t paramsSizeAligned = math::calcAligned2(paramsSize, OPTIX_SBT_RECORD_ALIGNMENT);
-            shaderBindingTable->m_raygenInfos.push_back({entryPointIndex, sbtOffset, paramsSize, paramsSizeAligned});
-            sbtOffset += sizeof(SbtRecord) + paramsSizeAligned;
-        }
 
         auto hostBuffer = std::make_unique<uint8_t[]>(tableSize);
         std::memset(hostBuffer.get(), 0, tableSize);
@@ -1563,14 +1554,17 @@ public:
         SLANG_RHI_ASSERT(rayGenShaderIndex < shaderBindingTableImpl->m_raygenInfos.size());
         const ShaderBindingTableImpl::RaygenInfo& info = shaderBindingTableImpl->m_raygenInfos[rayGenShaderIndex];
         sbt.raygenRecord += info.sbtOffset;
-        SLANG_RHI_ASSERT(info.entryPointIndex < bindingData->entryPointCount);
-        SLANG_RHI_ASSERT(bindingData->entryPoints[info.entryPointIndex].size <= info.paramsSize);
-        SLANG_CUDA_ASSERT_ON_FAIL(cuMemcpyHtoDAsync(
-            sbt.raygenRecord + sizeof(SbtRecord),
-            bindingData->entryPoints[info.entryPointIndex].data,
-            bindingData->entryPoints[info.entryPointIndex].size,
-            stream
-        ));
+        if (info.paramsSize > 0)
+        {
+            SLANG_RHI_ASSERT(info.entryPointIndex < bindingData->entryPointCount);
+            SLANG_RHI_ASSERT(bindingData->entryPoints[info.entryPointIndex].size <= info.paramsSize);
+            SLANG_CUDA_ASSERT_ON_FAIL(cuMemcpyHtoDAsync(
+                sbt.raygenRecord + sizeof(SbtRecord),
+                bindingData->entryPoints[info.entryPointIndex].data,
+                bindingData->entryPoints[info.entryPointIndex].size,
+                stream
+            ));
+        }
 
         const auto& desc = m_device->m_preLaunchCallbackDesc;
         if (desc.callback)

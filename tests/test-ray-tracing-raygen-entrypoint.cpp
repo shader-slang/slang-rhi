@@ -259,3 +259,81 @@ GPU_TEST_CASE("ray-tracing-raygen-entrypoint-2", ALL)
     // rayGenB: output[i] = value + i * 2 = 200 + i * 2
     compareComputeResult(device, outputBuffer, std::array<uint32_t, 4>{200, 202, 204, 206});
 }
+
+// Test verifies that each raygen record gets the parameters of the entry point it names
+// when the shader table does not list the raygen shaders in the order of the program.
+GPU_TEST_CASE("ray-tracing-raygen-entrypoint-table-order", ALL)
+{
+    if (!device->hasFeature(Feature::RayTracing))
+        SKIP("ray tracing not supported");
+    SKIP_IF_ARM64_WARP(device);
+
+    ComPtr<IShaderProgram> program;
+    REQUIRE_CALL(loadProgram(device, "test-ray-tracing-raygen-entrypoint", {"rayGenA", "rayGenC"}, program.writeRef()));
+
+    ComPtr<IRayTracingPipeline> pipeline;
+    RayTracingPipelineDesc pipelineDesc = {};
+    pipelineDesc.program = program;
+    REQUIRE_CALL(device->createRayTracingPipeline(pipelineDesc, pipeline.writeRef()));
+
+    std::vector<const char*> rayGenNames;
+    SUBCASE("reversed")
+    {
+        rayGenNames = {"rayGenC", "rayGenA"};
+    }
+    SUBCASE("second-only")
+    {
+        rayGenNames = {"rayGenC"};
+    }
+    SUBCASE("repeated")
+    {
+        rayGenNames = {"rayGenC", "rayGenC", "rayGenA"};
+    }
+
+    ComPtr<IShaderTable> shaderTable;
+    ShaderTableDesc shaderTableDesc = {};
+    shaderTableDesc.program = program;
+    shaderTableDesc.rayGenShaderCount = (uint32_t)rayGenNames.size();
+    shaderTableDesc.rayGenShaderEntryPointNames = rayGenNames.data();
+    REQUIRE_CALL(device->createShaderTable(shaderTableDesc, shaderTable.writeRef()));
+
+    const uint32_t width = 2;
+    const uint32_t height = 2;
+
+    BufferDesc bufferDesc;
+    bufferDesc.size = width * height * sizeof(uint32_t);
+    bufferDesc.usage = BufferUsage::UnorderedAccess | BufferUsage::CopySource;
+    ComPtr<IBuffer> outputBuffer = device->createBuffer(bufferDesc, nullptr);
+    REQUIRE(outputBuffer != nullptr);
+
+    auto queue = device->getQueue(QueueType::Graphics);
+
+    for (uint32_t recordIndex = 0; recordIndex < rayGenNames.size(); recordIndex++)
+    {
+        CAPTURE(recordIndex);
+        const uint32_t valueA = 100 * (recordIndex + 1);
+        const uint32_t valueC = 1000 * (recordIndex + 1);
+        const uint32_t offsetsC[] = {5, 6, 7, 8};
+
+        auto commandEncoder = queue->createCommandEncoder();
+
+        auto passEncoder = commandEncoder->beginRayTracingPass();
+        auto rootObject = passEncoder->bindPipeline(pipeline, shaderTable);
+        auto cursorA = ShaderCursor(rootObject->getEntryPoint(0));
+        cursorA["output"].setBinding(outputBuffer);
+        cursorA["value"].setData<uint32_t>(valueA);
+        auto cursorC = ShaderCursor(rootObject->getEntryPoint(1));
+        cursorC["output"].setBinding(outputBuffer);
+        cursorC["value"].setData<uint32_t>(valueC);
+        cursorC["offsets"].setData(offsetsC, sizeof(offsetsC));
+        passEncoder->dispatchRays(recordIndex, width, height, 1);
+        passEncoder->end();
+
+        queue->submit(commandEncoder->finish());
+
+        std::array<uint32_t, 4> expected = {valueC + 5, valueC + 6, valueC + 7, valueC + 8};
+        if (strcmp(rayGenNames[recordIndex], "rayGenA") == 0)
+            expected = {valueA, valueA + 1, valueA + 2, valueA + 3};
+        compareComputeResult(device, outputBuffer, expected);
+    }
+}
