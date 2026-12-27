@@ -95,11 +95,11 @@ struct RayTracingSphereIntersectionTest
         queue->waitOnHost();
     }
 
-    void run()
+    void run(AccelerationStructureBuildFlags blasFlags = AccelerationStructureBuildFlags::AllowCompaction)
     {
         ComPtr<ICommandQueue> queue = device->getQueue(QueueType::Graphics);
 
-        ThreeSphereBLAS blas(device, queue);
+        ThreeSphereBLAS blas(device, queue, blasFlags);
         TLAS tlas(device, queue, blas.blas);
 
         std::vector<const char*> raygenNames = {"rayGenShader"};
@@ -152,6 +152,29 @@ GPU_TEST_CASE("ray-tracing-sphere-intersection", ALL)
     RayTracingSphereIntersectionTest test;
     test.init(device);
     test.run();
+}
+
+// The built-in OptiX intersection module is requested without build flags. Unlike LSS, spheres are hit
+// with every flag below, so the CUDA backend passes the build preferences on for them.
+GPU_TEST_CASE("ray-tracing-sphere-build-flags", CUDA)
+{
+    if (!device->hasFeature(Feature::RayTracing))
+        SKIP("ray tracing not supported");
+    if (!device->hasFeature(Feature::AccelerationStructureSpheres))
+        SKIP("acceleration structure spheres not supported");
+
+    for (auto buildFlags :
+         {AccelerationStructureBuildFlags::None,
+          AccelerationStructureBuildFlags::PreferFastBuild,
+          AccelerationStructureBuildFlags::PreferFastTrace,
+          AccelerationStructureBuildFlags::AllowUpdate,
+          AccelerationStructureBuildFlags::AllowCompaction})
+    {
+        CAPTURE(buildFlags);
+        RayTracingSphereIntersectionTest test;
+        test.init(device);
+        test.run(buildFlags);
+    }
 }
 
 namespace {

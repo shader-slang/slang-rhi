@@ -1507,6 +1507,7 @@ enum class AccelerationStructureBuildFlags
     None = 0,
     AllowUpdate = (1 << 0),
     AllowCompaction = (1 << 1),
+    // OptiX builds of linear swept spheres ignore PreferFastTrace and PreferFastBuild.
     PreferFastTrace = (1 << 2),
     PreferFastBuild = (1 << 3),
     MinimizeMemory = (1 << 4),
