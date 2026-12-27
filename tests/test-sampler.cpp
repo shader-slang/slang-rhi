@@ -62,16 +62,20 @@ struct TestRecord
     float expectedColor[4];
 };
 
-static void testSampler(IDevice* device, const SamplerDesc& samplerDesc, std::span<TestRecord> testRecords)
+static void testSampler(
+    IDevice* device,
+    const SamplerDesc& samplerDesc,
+    std::span<TestRecord> testRecords,
+    bool useTextureSampler = true
+)
 {
     ComPtr<ISampler> sampler;
     REQUIRE_CALL(device->createSampler(samplerDesc, sampler.writeRef()));
 
     ComPtr<ITexture> texture;
-    // On CUDA, we need to have a sampler associated with the texture for sampling to work.
-    REQUIRE_CALL(
-        createTestTexture(device, device->getDeviceType() == DeviceType::CUDA ? sampler : nullptr, texture.writeRef())
-    );
+    // CUDA samples with the sampler of the texture and ignores the sampler binding.
+    bool setTextureSampler = useTextureSampler && device->getDeviceType() == DeviceType::CUDA;
+    REQUIRE_CALL(createTestTexture(device, setTextureSampler ? sampler : nullptr, texture.writeRef()));
 
     ComPtr<IShaderProgram> shaderProgram;
     REQUIRE_CALL(loadProgram(device, "test-sampler", "sampleTexture", shaderProgram.writeRef()));
@@ -214,6 +218,18 @@ GPU_TEST_CASE("sampler-lod-clamp", WGPU)
         {0.25f, 0.25f, 1.f, {1.f, 1.f, 1.f, 1.f}},
     };
     testSampler(device, desc, lastMipRecords);
+}
+
+// Without a sampler in the texture description, CUDA uses tri-linear filtering over all mip levels.
+GPU_TEST_CASE("sampler-texture-default", CUDA)
+{
+    TestRecord testRecords[] = {
+        {0.25f, 0.25f, 0.f, {1.f, 0.f, 0.f, 0.f}},
+        {0.25f, 0.25f, 0.5f, {1.f, 0.5f, 0.5f, 0.5f}},
+        {0.25f, 0.25f, 1.f, {1.f, 1.f, 1.f, 1.f}},
+    };
+
+    testSampler(device, {}, testRecords, false);
 }
 
 GPU_TEST_CASE("sampler-border-black-transparent", D3D11 | D3D12 | Vulkan | Metal | CUDA)
