@@ -39,3 +39,13 @@ void rayGenB(RWStructuredBuffer<uint> output, uniform uint value)
     uint linearIndex = index.y * dim.x + index.x;
     output[linearIndex] = value + linearIndex * 2;
 }
+
+// Has more parameter data than rayGenA, so its shader record is larger.
+[shader("raygeneration")]
+void rayGenC(RWStructuredBuffer<uint> output, uniform uint value, uniform uint4 offsets)
+{
+    uint3 index = DispatchRaysIndex();
+    uint3 dim = DispatchRaysDimensions();
+    uint linearIndex = index.y * dim.x + index.x;
+    output[linearIndex] = value + offsets[linearIndex];
+}
