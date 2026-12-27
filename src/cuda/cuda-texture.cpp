@@ -288,6 +288,7 @@ Result DeviceImpl::createTexture(const TextureDesc& desc_, const SubresourceData
         samplerSettings.filterMode = CU_TR_FILTER_MODE_LINEAR;
         samplerSettings.maxAnisotropy = 1;
         samplerSettings.mipmapFilterMode = CU_TR_FILTER_MODE_LINEAR;
+        samplerSettings.maxMipmapLevelClamp = SamplerDesc{}.maxLOD;
     }
 
     // The size of the element/texel in bytes
