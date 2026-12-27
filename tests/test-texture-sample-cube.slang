@@ -1,5 +1,7 @@
 // xyz: direction, w: cube index (cube arrays only)
 uniform StructuredBuffer<float4> inputs;
+// mip level relative to the view
+uniform StructuredBuffer<float> levels;
 uniform RWStructuredBuffer<float> results;
 uniform uint count;
 uniform SamplerState samplerState;
@@ -13,7 +15,7 @@ void sampleCube(uint tid: SV_DispatchThreadID)
 {
     if (tid >= count)
         return;
-    results[tid] = textureCube.SampleLevel(samplerState, inputs[tid].xyz, 0);
+    results[tid] = textureCube.SampleLevel(samplerState, inputs[tid].xyz, levels[tid]);
 }
 
 [shader("compute")]
@@ -22,5 +24,5 @@ void sampleCubeArray(uint tid: SV_DispatchThreadID)
 {
     if (tid >= count)
         return;
-    results[tid] = textureCubeArray.SampleLevel(samplerState, inputs[tid], 0);
+    results[tid] = textureCubeArray.SampleLevel(samplerState, inputs[tid], levels[tid]);
 }
