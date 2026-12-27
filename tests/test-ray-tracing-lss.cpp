@@ -32,11 +32,11 @@ struct RayTracingLssTest
     uint32_t width = 128;
     uint32_t height = 128;
 
-    void run()
+    void run(AccelerationStructureBuildFlags blasFlags = AccelerationStructureBuildFlags::AllowCompaction)
     {
         ComPtr<ICommandQueue> queue = device->getQueue(QueueType::Graphics);
 
-        TwoSegmentLssBLAS blas(device, queue);
+        TwoSegmentLssBLAS blas(device, queue, blasFlags);
         TLAS tlas(device, queue, blas.blas);
 
         createResultTexture();
@@ -145,6 +145,29 @@ GPU_TEST_CASE("ray-tracing-lss-intersection", ALL)
     RayTracingLssTest test;
     test.init(device);
     test.run();
+}
+
+// The built-in OptiX intersection module is requested without build flags. Rays miss LSS built with
+// OPTIX_BUILD_FLAG_PREFER_FAST_BUILD, so the CUDA backend leaves the build preferences out for LSS.
+GPU_TEST_CASE("ray-tracing-lss-build-flags", CUDA)
+{
+    if (!device->hasFeature(Feature::RayTracing))
+        SKIP("ray tracing not supported");
+    if (!device->hasFeature(Feature::AccelerationStructureLinearSweptSpheres))
+        SKIP("acceleration structure linear swept spheres not supported");
+
+    for (auto buildFlags :
+         {AccelerationStructureBuildFlags::None,
+          AccelerationStructureBuildFlags::PreferFastBuild,
+          AccelerationStructureBuildFlags::PreferFastTrace,
+          AccelerationStructureBuildFlags::AllowUpdate,
+          AccelerationStructureBuildFlags::AllowCompaction})
+    {
+        CAPTURE(buildFlags);
+        RayTracingLssTest test;
+        test.init(device);
+        test.run(buildFlags);
+    }
 }
 
 struct TestResult

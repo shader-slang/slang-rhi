@@ -265,7 +265,10 @@ public:
     Result convert(const AccelerationStructureBuildDesc& buildDesc, IDebugCallback* debugCallback);
 
 private:
-    unsigned int translateBuildFlags(AccelerationStructureBuildFlags flags) const;
+    unsigned int translateBuildFlags(
+        AccelerationStructureBuildFlags flags,
+        AccelerationStructureBuildInputType type
+    ) const;
     unsigned int translateGeometryFlags(AccelerationStructureGeometryFlags flags) const;
 };
 
@@ -294,7 +297,7 @@ Result AccelerationStructureBuildDescConverter::convert(
         }
     }
 
-    buildOptions.buildFlags = translateBuildFlags(buildDesc.flags);
+    buildOptions.buildFlags = translateBuildFlags(buildDesc.flags, type);
     buildOptions.motionOptions.numKeys = buildDesc.motionOptions.keyCount;
     buildOptions.motionOptions.flags = OPTIX_MOTION_FLAG_NONE;
     buildOptions.motionOptions.timeBegin = buildDesc.motionOptions.timeStart;
@@ -531,7 +534,10 @@ Result AccelerationStructureBuildDescConverter::convert(
     return SLANG_OK;
 }
 
-unsigned int AccelerationStructureBuildDescConverter::translateBuildFlags(AccelerationStructureBuildFlags flags) const
+unsigned int AccelerationStructureBuildDescConverter::translateBuildFlags(
+    AccelerationStructureBuildFlags flags,
+    AccelerationStructureBuildInputType type
+) const
 {
     unsigned int result = OPTIX_BUILD_FLAG_NONE;
     if (is_set(flags, AccelerationStructureBuildFlags::AllowCompaction))
@@ -546,13 +552,19 @@ unsigned int AccelerationStructureBuildDescConverter::translateBuildFlags(Accele
     {
         // result |= OPTIX_BUILD_FLAG_MINIMIZE_MEMORY;
     }
-    if (is_set(flags, AccelerationStructureBuildFlags::PreferFastBuild))
+    // The built-in intersection module for LSS is requested without build flags. Rays miss LSS built
+    // with PREFER_FAST_BUILD. PREFER_FAST_TRACE was seen to hit, but is also left out so that the
+    // structure and the module do not differ in a preference.
+    if (type != AccelerationStructureBuildInputType::LinearSweptSpheres)
     {
-        result |= OPTIX_BUILD_FLAG_PREFER_FAST_BUILD;
-    }
-    if (is_set(flags, AccelerationStructureBuildFlags::PreferFastTrace))
-    {
-        result |= OPTIX_BUILD_FLAG_PREFER_FAST_TRACE;
+        if (is_set(flags, AccelerationStructureBuildFlags::PreferFastBuild))
+        {
+            result |= OPTIX_BUILD_FLAG_PREFER_FAST_BUILD;
+        }
+        if (is_set(flags, AccelerationStructureBuildFlags::PreferFastTrace))
+        {
+            result |= OPTIX_BUILD_FLAG_PREFER_FAST_TRACE;
+        }
     }
     if (is_set(flags, AccelerationStructureBuildFlags::AllowOpacityMicromapUpdate))
     {

@@ -198,7 +198,8 @@ struct SphereBLAS
         ICommandQueue* queue,
         int sphereCount,
         const Vertex* positionData,
-        const float* radiusData
+        const float* radiusData,
+        AccelerationStructureBuildFlags flags = AccelerationStructureBuildFlags::AllowCompaction
     )
     {
         BufferDesc positionBufferDesc;
@@ -230,7 +231,7 @@ struct SphereBLAS
         AccelerationStructureBuildDesc buildDesc = {};
         buildDesc.inputs = &buildInput;
         buildDesc.inputCount = 1;
-        buildDesc.flags = AccelerationStructureBuildFlags::AllowCompaction;
+        buildDesc.flags = flags;
 
         // Query buffer size for acceleration structure build.
         AccelerationStructureSizes sizes;
@@ -242,6 +243,20 @@ struct SphereBLAS
         scratchBufferDesc.defaultState = ResourceState::UnorderedAccess;
         scratchBufferDesc.size = sizes.scratchSize;
         ComPtr<IBuffer> scratchBuffer = device->createBuffer(scratchBufferDesc);
+
+        if (!is_set(flags, AccelerationStructureBuildFlags::AllowCompaction))
+        {
+            AccelerationStructureDesc createDesc;
+            createDesc.kind = AccelerationStructureKind::BottomLevel;
+            createDesc.size = sizes.accelerationStructureSize;
+            REQUIRE_CALL(device->createAccelerationStructure(createDesc, blas.writeRef()));
+
+            auto commandEncoder = queue->createCommandEncoder();
+            commandEncoder->buildAccelerationStructure(buildDesc, blas, nullptr, scratchBuffer, 0, nullptr);
+            REQUIRE_CALL(queue->submit(commandEncoder->finish()));
+            REQUIRE_CALL(queue->waitOnHost());
+            return;
+        }
 
         // Build acceleration structure.
         ComPtr<IQueryPool> compactedSizeQuery;
@@ -308,8 +323,12 @@ struct ThreeSphereBLAS : public SphereBLAS
 
     inline static const float kRadiusData[kSphereCount] = {0.4f, 0.2f, 0.6f};
 
-    ThreeSphereBLAS(IDevice* device, ICommandQueue* queue)
-        : SphereBLAS(device, queue, kSphereCount, kSphereData, kRadiusData)
+    ThreeSphereBLAS(
+        IDevice* device,
+        ICommandQueue* queue,
+        AccelerationStructureBuildFlags flags = AccelerationStructureBuildFlags::AllowCompaction
+    )
+        : SphereBLAS(device, queue, kSphereCount, kSphereData, kRadiusData, flags)
     {
     }
 };
@@ -530,7 +549,8 @@ struct LssBLAS
         const Vertex* positionData,
         const float* radiusData,
         int primitiveCount,
-        const unsigned* indexData
+        const unsigned* indexData,
+        AccelerationStructureBuildFlags flags = AccelerationStructureBuildFlags::AllowCompaction
     )
     {
         BufferDesc positionBufferDesc;
@@ -575,7 +595,7 @@ struct LssBLAS
         AccelerationStructureBuildDesc buildDesc = {};
         buildDesc.inputs = &buildInput;
         buildDesc.inputCount = 1;
-        buildDesc.flags = AccelerationStructureBuildFlags::AllowCompaction;
+        buildDesc.flags = flags;
 
         // Query buffer size for acceleration structure build.
         AccelerationStructureSizes sizes;
@@ -587,6 +607,20 @@ struct LssBLAS
         scratchBufferDesc.defaultState = ResourceState::UnorderedAccess;
         scratchBufferDesc.size = sizes.scratchSize;
         ComPtr<IBuffer> scratchBuffer = device->createBuffer(scratchBufferDesc);
+
+        if (!is_set(flags, AccelerationStructureBuildFlags::AllowCompaction))
+        {
+            AccelerationStructureDesc createDesc;
+            createDesc.kind = AccelerationStructureKind::BottomLevel;
+            createDesc.size = sizes.accelerationStructureSize;
+            REQUIRE_CALL(device->createAccelerationStructure(createDesc, blas.writeRef()));
+
+            auto commandEncoder = queue->createCommandEncoder();
+            commandEncoder->buildAccelerationStructure(buildDesc, blas, nullptr, scratchBuffer, 0, nullptr);
+            REQUIRE_CALL(queue->submit(commandEncoder->finish()));
+            REQUIRE_CALL(queue->waitOnHost());
+            return;
+        }
 
         // Build acceleration structure.
         ComPtr<IQueryPool> compactedSizeQuery;
@@ -663,8 +697,12 @@ struct TwoSegmentLssBLAS : public LssBLAS
     static inline constexpr unsigned kIndices[kPrimitiveCount] = {0, 1};
 
 
-    TwoSegmentLssBLAS(IDevice* device, ICommandQueue* queue)
-        : LssBLAS(device, queue, kVertexCount, kPositions, kRadii, kPrimitiveCount, kIndices)
+    TwoSegmentLssBLAS(
+        IDevice* device,
+        ICommandQueue* queue,
+        AccelerationStructureBuildFlags flags = AccelerationStructureBuildFlags::AllowCompaction
+    )
+        : LssBLAS(device, queue, kVertexCount, kPositions, kRadii, kPrimitiveCount, kIndices, flags)
     {
     }
 };
