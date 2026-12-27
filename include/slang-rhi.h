@@ -1150,6 +1150,8 @@ struct TextureViewDesc
 
     Format format = Format::Undefined;
     TextureAspect aspect = TextureAspect::All;
+    /// On CUDA, a view of only some faces of a `TextureCube` is not available,
+    /// and `createTextureView` returns `SLANG_E_NOT_AVAILABLE`.
     SubresourceRange subresourceRange = kEntireTexture;
 
     /// Sampler to use for the texture view.

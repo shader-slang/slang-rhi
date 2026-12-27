@@ -231,8 +231,12 @@ CUtexObject TextureImpl::getTexObject(
     CUDA_RESOURCE_VIEW_DESC viewDesc = m_baseResourceViewDesc;
     viewDesc.firstMipmapLevel = range.mip;
     viewDesc.lastMipmapLevel = range.mip + range.mipCount - 1;
-    viewDesc.firstLayer = range.layer;
-    viewDesc.lastLayer = range.layer + range.layerCount - 1;
+    // CUDA requires a zero layer range for arrays that are not layered. The six faces of a plain cube are not layers.
+    if (m_desc.type != TextureType::TextureCube)
+    {
+        viewDesc.firstLayer = range.layer;
+        viewDesc.lastLayer = range.layer + range.layerCount - 1;
+    }
 
     SLANG_CUDA_ASSERT_ON_FAIL(
         cuTexObjectCreate(&texObject, &resDesc, &texDesc, isEntireTexture(range) ? nullptr : &viewDesc)
@@ -696,6 +700,13 @@ Result DeviceImpl::createTextureView(ITexture* texture, const TextureViewDesc& d
     if (view->m_desc.format == Format::Undefined)
         view->m_desc.format = view->m_texture->m_desc.format;
     view->m_desc.subresourceRange = view->m_texture->resolveSubresourceRange(desc.subresourceRange);
+    // CUDA cannot restrict a texture object of a plain cube to some of its faces.
+    const TextureDesc& textureDesc = view->m_texture->m_desc;
+    if (textureDesc.type == TextureType::TextureCube &&
+        view->m_desc.subresourceRange.layerCount != textureDesc.getLayerCount())
+    {
+        return SLANG_E_NOT_AVAILABLE;
+    }
     view->m_samplerSettings = desc.sampler ? checked_cast<SamplerImpl*>(desc.sampler)->m_samplerSettings
                                            : view->m_texture->m_defaultSamplerSettings;
     returnComPtr(outView, view);
