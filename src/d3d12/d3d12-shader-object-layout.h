@@ -335,9 +335,22 @@ public:
             ///
             uint32_t offsetForRangeType[kRangeTypeCount] = {0, 0, 0, 0};
 
+            /// The `space` that an explicit `register` gives to each register class,
+            /// relative to `spaceOffset`.
+            ///
+            /// The classes are separate because the `space` of an explicit `register`
+            /// applies only to the class of that register.
+            ///
+            uint32_t explicitSpaceForRangeType[kRangeTypeCount] = {0, 0, 0, 0};
+
             uint32_t& operator[](D3D12_DESCRIPTOR_RANGE_TYPE type) { return offsetForRangeType[int(type)]; }
 
             uint32_t operator[](D3D12_DESCRIPTOR_RANGE_TYPE type) const { return offsetForRangeType[int(type)]; }
+
+            uint32_t getSpace(D3D12_DESCRIPTOR_RANGE_TYPE type) const
+            {
+                return spaceOffset + explicitSpaceForRangeType[int(type)];
+            }
 
             BindingRegisterOffset() {}
 
@@ -354,6 +367,15 @@ public:
                         (UINT)varLayout->getOffset(SLANG_PARAMETER_CATEGORY_UNORDERED_ACCESS);
                     offsetForRangeType[D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER] =
                         (UINT)varLayout->getOffset(SLANG_PARAMETER_CATEGORY_SAMPLER_STATE);
+
+                    explicitSpaceForRangeType[D3D12_DESCRIPTOR_RANGE_TYPE_CBV] =
+                        (UINT)varLayout->getBindingSpace(SLANG_PARAMETER_CATEGORY_CONSTANT_BUFFER);
+                    explicitSpaceForRangeType[D3D12_DESCRIPTOR_RANGE_TYPE_SRV] =
+                        (UINT)varLayout->getBindingSpace(SLANG_PARAMETER_CATEGORY_SHADER_RESOURCE);
+                    explicitSpaceForRangeType[D3D12_DESCRIPTOR_RANGE_TYPE_UAV] =
+                        (UINT)varLayout->getBindingSpace(SLANG_PARAMETER_CATEGORY_UNORDERED_ACCESS);
+                    explicitSpaceForRangeType[D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER] =
+                        (UINT)varLayout->getBindingSpace(SLANG_PARAMETER_CATEGORY_SAMPLER_STATE);
                 }
             }
 
@@ -363,6 +385,7 @@ public:
                 for (int i = 0; i < kRangeTypeCount; ++i)
                 {
                     offsetForRangeType[i] += other.offsetForRangeType[i];
+                    explicitSpaceForRangeType[i] += other.explicitSpaceForRangeType[i];
                 }
             }
         };
@@ -435,6 +458,21 @@ public:
         );
 
         void addAsValue(slang::VariableLayoutReflection* varLayout, uint32_t physicalDescriptorSetIndex);
+
+        /// Add the constant buffers that hold the ordinary data of a scope or of a
+        /// `ConstantBuffer`, if there is any.
+        ///
+        /// `bufferCount` is the number of elements for an array of `ConstantBuffer`.
+        ///
+        void addOrdinaryDataBuffer(
+            slang::TypeLayoutReflection* elementTypeLayout,
+            uint32_t physicalDescriptorSetIndex,
+            const BindingRegisterOffset& bufferOffset,
+            uint32_t bufferCount
+        );
+
+        /// Add the global-scope parameters to the root signature.
+        void addGlobalParams(slang::VariableLayoutReflection* varLayout, uint32_t physicalDescriptorSetIndex);
 
         /// Add binding ranges and parameter blocks to the root signature.
         ///
