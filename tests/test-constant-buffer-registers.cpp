@@ -179,3 +179,90 @@ GPU_TEST_CASE("constant-buffer-nested", ALL & ~D3D11)
         makeArray<uint32_t>(31u, 34u, 41u, 44u)
     );
 }
+
+// The elements of an array of constant buffers have different values, so that a test fails when two elements share a
+// descriptor. The tests that read the array leave out Vulkan, whose backend writes every element to the first
+// descriptor, and WebGPU, which has no arrays of uniform buffers.
+
+GPU_TEST_CASE("constant-buffer-array", D3D12 | CPU)
+{
+    testConstantBufferRegisters(
+        device,
+        "test-constant-buffer-array",
+        "computeMain",
+        [](ShaderCursor cursor)
+        {
+            cursor["elements"][0]["value"].setData(UInt4{11, 12, 13, 14});
+            cursor["elements"][1]["value"].setData(UInt4{21, 22, 23, 24});
+            cursor["elements"][2]["value"].setData(UInt4{31, 32, 33, 34});
+        },
+        makeArray<uint32_t>(11u, 22u, 33u, 0u)
+    );
+}
+
+static void setArrayParameters(ShaderCursor cursor)
+{
+    cursor["elements"][0]["value"].setData(UInt4{11, 12, 13, 14});
+    cursor["elements"][1]["value"].setData(UInt4{21, 22, 23, 24});
+    cursor["last"]["value"].setData(UInt4{31, 32, 33, 34});
+}
+
+GPU_TEST_CASE("constant-buffer-array-global-uniform", D3D12 | CPU)
+{
+    testConstantBufferRegisters(
+        device,
+        "test-constant-buffer-array-global-uniform",
+        "computeAll",
+        [](ShaderCursor cursor)
+        {
+            setArrayParameters(cursor);
+            cursor["offset"].setData(uint32_t(100));
+        },
+        makeArray<uint32_t>(100u, 11u, 22u, 33u)
+    );
+}
+
+GPU_TEST_CASE("constant-buffer-array-global-uniform-array-unused", D3D12 | Vulkan | CPU | WGPU)
+{
+    testConstantBufferRegisters(
+        device,
+        "test-constant-buffer-array-global-uniform",
+        "computeLast",
+        [](ShaderCursor cursor)
+        {
+            setArrayParameters(cursor);
+            cursor["offset"].setData(uint32_t(100));
+        },
+        makeArray<uint32_t>(100u, 31u, 34u, 0u)
+    );
+}
+
+GPU_TEST_CASE("constant-buffer-array-in-constant-buffer", D3D12 | CPU)
+{
+    testConstantBufferRegisters(
+        device,
+        "test-constant-buffer-array-nested",
+        "computeBuffer",
+        [](ShaderCursor cursor)
+        {
+            cursor["buffer"]["value"].setData(UInt4{41, 42, 43, 44});
+            setArrayParameters(cursor["buffer"]);
+        },
+        makeArray<uint32_t>(41u, 12u, 23u, 34u)
+    );
+}
+
+GPU_TEST_CASE("constant-buffer-array-in-parameter-block", D3D12 | CPU)
+{
+    testConstantBufferRegisters(
+        device,
+        "test-constant-buffer-array-nested",
+        "computeBlock",
+        [](ShaderCursor cursor)
+        {
+            cursor["block"]["value"].setData(UInt4{41, 42, 43, 44});
+            setArrayParameters(cursor["block"]);
+        },
+        makeArray<uint32_t>(41u, 12u, 23u, 34u)
+    );
+}

@@ -459,13 +459,16 @@ public:
 
         void addAsValue(slang::VariableLayoutReflection* varLayout, uint32_t physicalDescriptorSetIndex);
 
-        /// Add the constant buffer that holds the ordinary data of a scope or of a
+        /// Add the constant buffers that hold the ordinary data of a scope or of a
         /// `ConstantBuffer`, if there is any.
+        ///
+        /// `bufferCount` is the number of elements for an array of `ConstantBuffer`.
         ///
         void addOrdinaryDataBuffer(
             slang::TypeLayoutReflection* elementTypeLayout,
             uint32_t physicalDescriptorSetIndex,
-            const BindingRegisterOffset& bufferOffset
+            const BindingRegisterOffset& bufferOffset,
+            uint32_t bufferCount
         );
 
         /// Add the global-scope parameters to the root signature.

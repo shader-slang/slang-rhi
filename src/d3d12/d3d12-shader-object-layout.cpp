@@ -334,6 +334,10 @@ Result ShaderObjectLayoutImpl::Builder::setElementTypeLayout(slang::TypeLayoutRe
             break;
         }
 
+        subObjectRange.stride.rootParam = objectCounts.rootParam;
+        subObjectRange.stride.resource = objectCounts.resource;
+        subObjectRange.stride.sampler = objectCounts.sampler;
+
         // Once we've computed the usage for each object in the range, we can
         // easily compute the usage for the entire range.
         //
@@ -627,7 +631,8 @@ void RootShaderObjectLayoutImpl::RootSignatureDescBuilder::addAsValue(
 void RootShaderObjectLayoutImpl::RootSignatureDescBuilder::addOrdinaryDataBuffer(
     slang::TypeLayoutReflection* elementTypeLayout,
     uint32_t physicalDescriptorSetIndex,
-    const BindingRegisterOffset& bufferOffset
+    const BindingRegisterOffset& bufferOffset,
+    uint32_t bufferCount
 )
 {
     if (elementTypeLayout->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == 0)
@@ -638,7 +643,7 @@ void RootShaderObjectLayoutImpl::RootSignatureDescBuilder::addOrdinaryDataBuffer
         D3D12_DESCRIPTOR_RANGE_TYPE_CBV,
         bufferOffset[D3D12_DESCRIPTOR_RANGE_TYPE_CBV],
         bufferOffset.getSpace(D3D12_DESCRIPTOR_RANGE_TYPE_CBV),
-        1,
+        bufferCount,
         false
     );
 }
@@ -662,7 +667,7 @@ void RootShaderObjectLayoutImpl::RootSignatureDescBuilder::addGlobalParams(
 
     BindingRegisterOffset bufferOffset(varLayout);
     bufferOffset += BindingRegisterOffset(typeLayout->getContainerVarLayout());
-    addOrdinaryDataBuffer(elementTypeLayout, physicalDescriptorSetIndex, bufferOffset);
+    addOrdinaryDataBuffer(elementTypeLayout, physicalDescriptorSetIndex, bufferOffset, 1);
 
     addAsValue(elementTypeLayout, physicalDescriptorSetIndex, bufferOffset, BindingRegisterOffset());
 }
@@ -786,7 +791,13 @@ void RootShaderObjectLayoutImpl::RootSignatureDescBuilder::addAsValue(
             // buffer takes the register of the container and does not move the elements.
             BindingRegisterOffset bufferOffset = subObjectRangeElementOffset;
             bufferOffset += BindingRegisterOffset(containerVarLayout);
-            addOrdinaryDataBuffer(elementTypeLayout, physicalDescriptorSetIndex, bufferOffset);
+
+            // An array in the shader needs one range that covers all its elements. Slang only accepts arrays whose
+            // elements hold nothing but ordinary data, so the buffers of the elements are next to each other in the
+            // descriptor table.
+            uint32_t bufferCount = (uint32_t)typeLayout->getBindingRangeBindingCount(bindingRangeIndex);
+            SLANG_RHI_ASSERT(bufferCount == 1 || elementTypeLayout->getBindingRangeCount() == 0);
+            addOrdinaryDataBuffer(elementTypeLayout, physicalDescriptorSetIndex, bufferOffset, bufferCount);
 
             addAsValue(elementTypeLayout, physicalDescriptorSetIndex, containerOffset, elementOffset);
             break;
