@@ -720,14 +720,8 @@ void CommandRecorder::cmdResolveQuery(const commands::ResolveQuery& cmd)
     }
     m_commandBuffer->m_queryResolveScratch.push_back(scratch);
 
-    m_ctx.api.wgpuCommandEncoderResolveQuerySet(
-        m_commandEncoder,
-        queryPool->m_querySet,
-        cmd.index,
-        cmd.count,
-        scratch,
-        0
-    );
+    m_ctx.api
+        .wgpuCommandEncoderResolveQuerySet(m_commandEncoder, queryPool->m_querySet, cmd.index, cmd.count, scratch, 0);
     m_ctx.api.wgpuCommandEncoderCopyBufferToBuffer(
         m_commandEncoder,
         scratch,
@@ -1684,7 +1678,9 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
 
     WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
     callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
-    callbackInfo.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void*, void*) {};
+    callbackInfo.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void*, void*)
+    {
+    };
     m_pendingSubmissions.push_back(
         {m_lastSubmittedID, device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo)}
     );
