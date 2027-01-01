@@ -5,7 +5,6 @@
 #include "wgpu-constant-buffer-pool.h"
 
 #include <deque>
-#include <vector>
 
 namespace rhi::wgpu {
 
@@ -28,7 +27,8 @@ public:
     CommandQueueImpl(Device* device, QueueType type);
     ~CommandQueueImpl();
 
-    uint64_t updateLastFinishedID();
+    /// Retires finished submissions, waiting up to `timeoutNS` for each.
+    uint64_t updateLastFinishedID(uint64_t timeoutNS = 0);
 
     // ICommandQueue implementation
     virtual SLANG_NO_THROW Result SLANG_MCALL createCommandEncoder(
@@ -68,7 +68,6 @@ public:
     WGPUCommandBuffer m_commandBuffer = nullptr;
     ConstantBufferPool m_constantBufferPool;
     BindingCache m_bindingCache;
-    std::vector<WGPUBuffer> m_queryResolveScratch;
 
     CommandBufferImpl(Device* device, CommandQueueImpl* queue);
     ~CommandBufferImpl();
