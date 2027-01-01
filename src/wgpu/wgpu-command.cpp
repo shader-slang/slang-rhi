@@ -87,6 +87,7 @@ public:
         BindingDataImpl* bindingData
     );
     void replayPassDebugGroups();
+    void closePassDebugGroups();
     void splitActivePassForTimestamp(QueryPoolImpl* queryPool, uint32_t queryIndex);
     void emitDummyTimestampPass(const PendingTimestampWrite& pending);
     bool takePendingTimestampWrite(WGPUPassTimestampWrites& writes);
@@ -705,9 +706,16 @@ void CommandRecorder::cmdResolveQuery(const commands::ResolveQuery& cmd)
     }
 
     endPassEncoder();
+#if SLANG_WASM
+    // Deferred encoder timestamps must be written before an explicit resolve
+    // copies those query results to the destination buffer.
+    flushRemainingPendingTimestampWrites();
+#endif
 
     QueryPoolImpl* queryPool = checked_cast<QueryPoolImpl*>(cmd.queryPool);
     BufferImpl* buffer = checked_cast<BufferImpl*>(cmd.buffer);
+    if (buffer->m_uploadData)
+        buffer->m_uploadDataStale = true;
     const uint64_t resolveSize = math::calcAligned2(uint64_t(cmd.count) * sizeof(uint64_t), 4);
 
     WGPUBufferDescriptor scratchDesc = {};
@@ -1469,6 +1477,22 @@ void CommandRecorder::replayPassDebugGroups()
     }
 }
 
+void CommandRecorder::closePassDebugGroups()
+{
+    // Keep m_passDebugGroups so the continuation pass can replay the same stack.
+    for (size_t i = m_passDebugGroups.size(); i > 0; --i)
+    {
+        if (m_renderPassEncoder)
+        {
+            m_ctx.api.wgpuRenderPassEncoderPopDebugGroup(m_renderPassEncoder);
+        }
+        else if (m_computePassEncoder)
+        {
+            m_ctx.api.wgpuComputePassEncoderPopDebugGroup(m_computePassEncoder);
+        }
+    }
+}
+
 void CommandRecorder::restorePassStateAfterSplit(
     bool restoreRenderState,
     const RenderState& renderState,
@@ -1508,6 +1532,9 @@ void CommandRecorder::splitActivePassForTimestamp(QueryPoolImpl* queryPool, uint
     BindingDataImpl* bindingData = m_bindingData;
     PendingTimestampWrite pending{queryPool, queryIndex};
 
+    // WebGPU rejects ending a pass with an open debug group stack. Close the
+    // groups on this encoder; the continuation pass replays m_passDebugGroups.
+    closePassDebugGroups();
     endPassEncoder();
     if (m_renderPassActive)
     {
