@@ -168,12 +168,16 @@ Result CommandRecorder::record(CommandBufferImpl* commandBuffer, const char* enc
     flushPendingTimestamp();
 #endif
 
-    // Mirror each written range into the pool's host-readable buffer.
+    // A buffer being mapped cannot be used by another submission.
     for (const auto& write : commandList.getQueryWrites())
     {
         auto* pool = checked_cast<QueryPoolImpl*>(write.queryPool);
-        uint64_t offset = uint64_t(write.index) * sizeof(uint64_t);
-        cmdResolveQuery({pool, write.index, write.count, pool->m_readbackBuffer, offset});
+        if (!pool->isValidQueryRange(write.index, write.count))
+            return SLANG_E_INVALID_ARG;
+        InternalRefPtr<BufferImpl> buffer;
+        SLANG_RETURN_ON_FAIL(pool->acquireReadback(buffer));
+        cmdResolveQuery({pool, write.index, write.count, buffer, 0});
+        commandBuffer->m_queryReadbacks.push_back(std::move(buffer));
     }
 
     WGPUCommandBufferDescriptor commandBufferDesc = {};
@@ -1451,8 +1455,6 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
 {
     DeviceImpl* device = getDevice<DeviceImpl>();
 
-    updateLastFinishedID();
-
     // Wait for fences.
     for (uint32_t i = 0; i < desc.waitFenceCount; ++i)
     {
@@ -1465,27 +1467,27 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
         }
     }
 
-    ++m_lastSubmittedID;
-
     // Submit command buffers.
-    bool writesTimestamp = false;
     short_vector<WGPUCommandBuffer, 16> commandBuffers;
     for (uint32_t i = 0; i < desc.commandBufferCount; i++)
     {
-        CommandBufferImpl* commandBuffer = checked_cast<CommandBufferImpl*>(desc.commandBuffers[i]);
-        writesTimestamp |= commandBuffer->m_commandList.writesTimestamp();
-        for (const auto& queryWrite : commandBuffer->m_commandList.getQueryWrites())
-        {
-            checked_cast<QueryPool*>(queryWrite.queryPool)
-                ->markQueryRangeSubmitted(queryWrite.index, queryWrite.count, m_lastSubmittedID);
-        }
-        commandBuffers.push_back(commandBuffer->m_commandBuffer);
+        commandBuffers.push_back(checked_cast<CommandBufferImpl*>(desc.commandBuffers[i])->m_commandBuffer);
     }
     device->m_ctx.api.wgpuQueueSubmit(m_queue, commandBuffers.size(), commandBuffers.data());
 
-    // Only timestamp queries need a completion future for non-blocking readiness checks.
-    if (writesTimestamp)
-        trackSubmission();
+    for (uint32_t i = 0; i < desc.commandBufferCount; ++i)
+    {
+        auto* commands = checked_cast<CommandBufferImpl*>(desc.commandBuffers[i]);
+        size_t index = 0;
+        for (const auto& write : commands->m_commandList.getQueryWrites())
+        {
+            auto* pool = checked_cast<QueryPoolImpl*>(write.queryPool);
+            auto& buffer = commands->m_queryReadbacks[index++];
+            if (!buffer)
+                return SLANG_E_INVALID_ARG; // Command buffer already submitted.
+            pool->mapReadback(write.index, write.count, std::move(buffer));
+        }
+    }
 
     // Signal fences.
     for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
@@ -1496,53 +1498,28 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     return SLANG_OK;
 }
 
-void CommandQueueImpl::trackSubmission()
-{
-    m_pendingSubmissions.emplace_back();
-    PendingSubmission& pending = m_pendingSubmissions.back();
-    pending.submissionID = m_lastSubmittedID;
-
-    WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
-    callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
-    callbackInfo.callback = [](WGPUQueueWorkDoneStatus status, WGPUStringView, void* userdata1, void*)
-    {
-        *static_cast<WGPUQueueWorkDoneStatus*>(userdata1) = status;
-    };
-    callbackInfo.userdata1 = &pending.status;
-    pending.future = getDevice<DeviceImpl>()->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo);
-}
-
-uint64_t CommandQueueImpl::updateLastFinishedID(uint64_t waitThroughID)
-{
-    DeviceImpl* device = getDevice<DeviceImpl>();
-    while (!m_pendingSubmissions.empty())
-    {
-        const PendingSubmission& pending = m_pendingSubmissions.front();
-        const uint64_t timeoutNS = pending.submissionID <= waitThroughID ? UINT64_MAX : 0;
-        if (wgpu::wait(device->m_ctx, pending.future, timeoutNS) != WGPUWaitStatus_Success)
-            break;
-        if (pending.status != WGPUQueueWorkDoneStatus_Success)
-        {
-            // Work-done failure is queue-wide (device lost, destroyed queue, or
-            // a cancelled callback). Later unresolved queries should fail too.
-            m_submissionsFailed = true;
-        }
-        else if (!m_submissionsFailed)
-        {
-            // Never advance past a failed submission, or it would look finished.
-            m_lastFinishedID = pending.submissionID;
-        }
-        m_pendingSubmissions.pop_front();
-    }
-    return m_lastFinishedID;
-}
-
 Result CommandQueueImpl::waitOnHost()
 {
-    // Include work since the last timestamped submission.
-    trackSubmission();
-    updateLastFinishedID(UINT64_MAX);
-    return m_submissionsFailed || !m_pendingSubmissions.empty() ? SLANG_FAIL : SLANG_OK;
+    DeviceImpl* device = getDevice<DeviceImpl>();
+
+    // Wait for the command buffer to finish executing
+    {
+        WGPUQueueWorkDoneStatus status = WGPUQueueWorkDoneStatus(0);
+        WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
+        callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
+        callbackInfo.callback = [](WGPUQueueWorkDoneStatus status_, WGPUStringView, void* userdata1, void* userdata2)
+        {
+            *(WGPUQueueWorkDoneStatus*)userdata1 = status_;
+        };
+        callbackInfo.userdata1 = &status;
+        WGPUFuture future = device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo);
+        WGPUWaitStatus waitStatus = wgpu::wait(device->m_ctx, future);
+        if (waitStatus != WGPUWaitStatus_Success || status != WGPUQueueWorkDoneStatus_Success)
+        {
+            return SLANG_FAIL;
+        }
+    }
+    return SLANG_OK;
 }
 
 Result CommandQueueImpl::getNativeHandle(NativeHandle* outHandle)

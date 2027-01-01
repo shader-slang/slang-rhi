@@ -32,10 +32,6 @@ Context::~Context()
 
 DeviceImpl::~DeviceImpl()
 {
-    // The callbacks reference pending submissions owned by the queue.
-    if (m_queue)
-        m_queue->updateLastFinishedID(UINT64_MAX);
-
     m_shaderObjectLayoutCache = decltype(m_shaderObjectLayoutCache)();
 
     m_shaderCache.free();
