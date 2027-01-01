@@ -113,14 +113,20 @@ Result QueryPoolImpl::getResultState(uint32_t queryIndex, uint32_t count, QueryR
     }
 
     CommandQueueImpl* queue = getDevice<DeviceImpl>()->m_queue.get();
-    if (queue->updateLastFinishedID() < queryInfo.submissionID)
+    queue->updateLastFinishedID();
+    if (queue->m_lastFinishedID >= queryInfo.submissionID)
     {
-        *outState = QueryResultState::Pending;
+        markQueryRangeResolved(queryIndex, count, queryInfo.submissionID);
+        *outState = QueryResultState::Resolved;
         return SLANG_OK;
     }
+    if (queue->m_submissionsFailed)
+    {
+        *outState = QueryResultState::Pending;
+        return SLANG_FAIL;
+    }
 
-    markQueryRangeResolved(queryIndex, count, queryInfo.submissionID);
-    *outState = QueryResultState::Resolved;
+    *outState = QueryResultState::Pending;
     return SLANG_OK;
 }
 
@@ -185,9 +191,19 @@ Result QueryPoolImpl::getResult(uint32_t queryIndex, uint32_t count, uint64_t* o
     }
 
     CommandQueueImpl* queue = getDevice<DeviceImpl>()->m_queue.get();
-    if (queue->updateLastFinishedID() < queryInfo.submissionID)
+    queue->updateLastFinishedID();
+    if (queue->m_lastFinishedID < queryInfo.submissionID)
     {
-        SLANG_RETURN_ON_FAIL(queue->waitOnHost());
+        if (queue->m_submissionsFailed)
+        {
+            return SLANG_FAIL;
+        }
+        Result waitResult = queue->waitOnHost();
+        queue->updateLastFinishedID();
+        if (queue->m_lastFinishedID < queryInfo.submissionID)
+        {
+            return SLANG_FAILED(waitResult) ? waitResult : SLANG_FAIL;
+        }
     }
 
     SLANG_RETURN_ON_FAIL(readResults(queryIndex, count, outData));

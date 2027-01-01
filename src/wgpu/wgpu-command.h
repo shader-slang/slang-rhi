@@ -20,8 +20,10 @@ public:
     {
         uint64_t submissionID = 0;
         WGPUFuture future = {};
+        WGPUQueueWorkDoneStatus status = WGPUQueueWorkDoneStatus(0);
     };
     std::deque<PendingSubmission> m_pendingSubmissions;
+    bool m_submissionsFailed = false;
 
     CommandQueueImpl(Device* device, QueueType type);
     ~CommandQueueImpl();

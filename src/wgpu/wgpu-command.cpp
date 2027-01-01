@@ -1648,6 +1648,10 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
 {
     DeviceImpl* device = getDevice<DeviceImpl>();
 
+    // Retire completed work-done futures so the pending list tracks outstanding
+    // submissions rather than the queue's lifetime submission count.
+    updateLastFinishedID();
+
     // Wait for fences.
     for (uint32_t i = 0; i < desc.waitFenceCount; ++i)
     {
@@ -1676,14 +1680,18 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     }
     device->m_ctx.api.wgpuQueueSubmit(m_queue, commandBuffers.size(), commandBuffers.data());
 
+    m_pendingSubmissions.emplace_back();
+    PendingSubmission& pending = m_pendingSubmissions.back();
+    pending.submissionID = m_lastSubmittedID;
+
     WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
     callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
-    callbackInfo.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void*, void*)
+    callbackInfo.callback = [](WGPUQueueWorkDoneStatus status, WGPUStringView, void* userdata1, void*)
     {
+        *static_cast<WGPUQueueWorkDoneStatus*>(userdata1) = status;
     };
-    m_pendingSubmissions.push_back(
-        {m_lastSubmittedID, device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo)}
-    );
+    callbackInfo.userdata1 = &pending.status;
+    pending.future = device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo);
 
     // Signal fences.
     for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
@@ -1706,7 +1714,17 @@ uint64_t CommandQueueImpl::updateLastFinishedID()
         {
             break;
         }
-        m_lastFinishedID = m_pendingSubmissions.front().submissionID;
+        const PendingSubmission& pending = m_pendingSubmissions.front();
+        if (pending.status == WGPUQueueWorkDoneStatus_Success)
+        {
+            m_lastFinishedID = pending.submissionID;
+        }
+        else
+        {
+            // Work-done failure is queue-wide (device lost, destroyed queue, or
+            // a cancelled callback). Later unresolved queries should fail too.
+            m_submissionsFailed = true;
+        }
         m_pendingSubmissions.pop_front();
     }
     return m_lastFinishedID;
@@ -1717,8 +1735,9 @@ Result CommandQueueImpl::waitOnHost()
     DeviceImpl* device = getDevice<DeviceImpl>();
 
     // Wait for the command buffer to finish executing
+    WGPUQueueWorkDoneStatus status = WGPUQueueWorkDoneStatus(0);
+    WGPUWaitStatus waitStatus = WGPUWaitStatus_Error;
     {
-        WGPUQueueWorkDoneStatus status = WGPUQueueWorkDoneStatus(0);
         WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
         callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
         callbackInfo.callback = [](WGPUQueueWorkDoneStatus status_, WGPUStringView, void* userdata1, void* userdata2)
@@ -1727,14 +1746,37 @@ Result CommandQueueImpl::waitOnHost()
         };
         callbackInfo.userdata1 = &status;
         WGPUFuture future = device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo);
-        WGPUWaitStatus waitStatus = wgpu::wait(device->m_ctx, future);
-        if (waitStatus != WGPUWaitStatus_Success || status != WGPUQueueWorkDoneStatus_Success)
+        waitStatus = wgpu::wait(device->m_ctx, future);
+    }
+
+    // Dawn keeps WaitAnyOnly futures tracked until they are waited on. Retire
+    // each pending submission event before dropping the handle, including when
+    // the queue wait itself fails.
+    bool failed = waitStatus != WGPUWaitStatus_Success || status != WGPUQueueWorkDoneStatus_Success;
+    if (failed)
+    {
+        m_submissionsFailed = true;
+    }
+    while (!m_pendingSubmissions.empty())
+    {
+        PendingSubmission& pending = m_pendingSubmissions.front();
+        WGPUWaitStatus pendingWaitStatus = wgpu::wait(device->m_ctx, pending.future);
+        if (pendingWaitStatus != WGPUWaitStatus_Success || pending.status != WGPUQueueWorkDoneStatus_Success)
         {
-            return SLANG_FAIL;
+            m_submissionsFailed = true;
+            failed = true;
         }
+        else
+        {
+            m_lastFinishedID = pending.submissionID;
+        }
+        m_pendingSubmissions.pop_front();
+    }
+    if (failed)
+    {
+        return SLANG_FAIL;
     }
     m_lastFinishedID = m_lastSubmittedID;
-    m_pendingSubmissions.clear();
     return SLANG_OK;
 }
 
