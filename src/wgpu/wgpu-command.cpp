@@ -75,17 +75,11 @@ public:
     void resolveTimestampQueryResults(const CommandList::QueryWriteRangeList& queryWrites);
 #if SLANG_WASM
     bool hasTimestampQuery() const;
+    bool usesTimestampPassEmulation() const;
     void storeRenderPassDesc(const RenderPassDesc& desc);
     void beginStoredRenderPass(bool loadExistingContents, const PendingTimestampWrite* timestampWrite);
     void beginStoredComputePass(const PendingTimestampWrite* timestampWrite);
-    void restorePassStateAfterSplit(
-        bool restoreRenderState,
-        const RenderState& renderState,
-        RenderPipelineImpl* renderPipeline,
-        bool restoreComputeState,
-        ComputePipelineImpl* computePipeline,
-        BindingDataImpl* bindingData
-    );
+    void restorePassStateAfterSplit();
     void replayPassDebugGroups();
     void closePassDebugGroups();
     void splitActivePassForTimestamp(QueryPoolImpl* queryPool, uint32_t queryIndex);
@@ -138,7 +132,7 @@ public:
     void cmdWriteTimestamp(const commands::WriteTimestamp& cmd);
     void cmdExecuteCallback(const commands::ExecuteCallback& cmd);
 
-    void endPassEncoder();
+    void endPassEncoder(bool keepPassState = false);
 
     void clearTextureWithRenderPass(
         TextureImpl* texture,
@@ -774,12 +768,16 @@ void CommandRecorder::cmdBeginRenderPass(const commands::BeginRenderPass& cmd)
     const RenderPassDesc& desc = cmd.desc;
 
 #if SLANG_WASM
-    storeRenderPassDesc(desc);
-    m_passDebugGroups.clear();
-    endPassEncoder();
-    beginStoredRenderPass(false, nullptr);
-    m_renderPassActive = true;
-#else
+    if (usesTimestampPassEmulation())
+    {
+        storeRenderPassDesc(desc);
+        m_passDebugGroups.clear();
+        endPassEncoder();
+        beginStoredRenderPass(false, nullptr);
+        m_renderPassActive = true;
+        return;
+    }
+#endif
     short_vector<WGPURenderPassColorAttachment, 8> colorAttachments(desc.colorAttachmentCount, {});
     for (uint32_t i = 0; i < desc.colorAttachmentCount; ++i)
     {
@@ -835,7 +833,6 @@ void CommandRecorder::cmdBeginRenderPass(const commands::BeginRenderPass& cmd)
     endPassEncoder();
     m_renderPassEncoder = m_ctx.api.wgpuCommandEncoderBeginRenderPass(m_commandEncoder, &passDesc);
     m_renderPassActive = true;
-#endif
 }
 
 void CommandRecorder::cmdEndRenderPass(const commands::EndRenderPass& cmd)
@@ -843,7 +840,10 @@ void CommandRecorder::cmdEndRenderPass(const commands::EndRenderPass& cmd)
     endPassEncoder();
     m_renderPassActive = false;
 #if SLANG_WASM
-    m_passDebugGroups.clear();
+    if (usesTimestampPassEmulation())
+    {
+        m_passDebugGroups.clear();
+    }
 #endif
 }
 
@@ -1087,11 +1087,15 @@ void CommandRecorder::cmdBeginComputePass(const commands::BeginComputePass& cmd)
     SLANG_UNUSED(cmd);
     endPassEncoder();
 #if SLANG_WASM
-    m_passDebugGroups.clear();
-    beginStoredComputePass(nullptr);
-#else
-    m_computePassEncoder = m_ctx.api.wgpuCommandEncoderBeginComputePass(m_commandEncoder, nullptr);
+    if (usesTimestampPassEmulation())
+    {
+        m_passDebugGroups.clear();
+        beginStoredComputePass(nullptr);
+        m_computePassActive = true;
+        return;
+    }
 #endif
+    m_computePassEncoder = m_ctx.api.wgpuCommandEncoderBeginComputePass(m_commandEncoder, nullptr);
     m_computePassActive = true;
 }
 
@@ -1100,7 +1104,10 @@ void CommandRecorder::cmdEndComputePass(const commands::EndComputePass& cmd)
     endPassEncoder();
     m_computePassActive = false;
 #if SLANG_WASM
-    m_passDebugGroups.clear();
+    if (usesTimestampPassEmulation())
+    {
+        m_passDebugGroups.clear();
+    }
 #endif
 }
 
@@ -1247,14 +1254,20 @@ void CommandRecorder::cmdPushDebugGroup(const commands::PushDebugGroup& cmd)
     {
         m_ctx.api.wgpuRenderPassEncoderPushDebugGroup(m_renderPassEncoder, translateString(cmd.name));
 #if SLANG_WASM
-        m_passDebugGroups.emplace_back(cmd.name ? cmd.name : "");
+        if (usesTimestampPassEmulation())
+        {
+            m_passDebugGroups.emplace_back(cmd.name ? cmd.name : "");
+        }
 #endif
     }
     else if (m_computePassActive)
     {
         m_ctx.api.wgpuComputePassEncoderPushDebugGroup(m_computePassEncoder, translateString(cmd.name));
 #if SLANG_WASM
-        m_passDebugGroups.emplace_back(cmd.name ? cmd.name : "");
+        if (usesTimestampPassEmulation())
+        {
+            m_passDebugGroups.emplace_back(cmd.name ? cmd.name : "");
+        }
 #endif
     }
     else
@@ -1269,7 +1282,7 @@ void CommandRecorder::cmdPopDebugGroup(const commands::PopDebugGroup& cmd)
     {
         m_ctx.api.wgpuRenderPassEncoderPopDebugGroup(m_renderPassEncoder);
 #if SLANG_WASM
-        if (!m_passDebugGroups.empty())
+        if (usesTimestampPassEmulation() && !m_passDebugGroups.empty())
         {
             m_passDebugGroups.pop_back();
         }
@@ -1279,7 +1292,7 @@ void CommandRecorder::cmdPopDebugGroup(const commands::PopDebugGroup& cmd)
     {
         m_ctx.api.wgpuComputePassEncoderPopDebugGroup(m_computePassEncoder);
 #if SLANG_WASM
-        if (!m_passDebugGroups.empty())
+        if (usesTimestampPassEmulation() && !m_passDebugGroups.empty())
         {
             m_passDebugGroups.pop_back();
         }
@@ -1346,6 +1359,11 @@ void CommandRecorder::cmdWriteTimestamp(const commands::WriteTimestamp& cmd)
 bool CommandRecorder::hasTimestampQuery() const
 {
     return m_device->hasFeature(Feature::TimestampQuery);
+}
+
+bool CommandRecorder::usesTimestampPassEmulation() const
+{
+    return m_commandBuffer && m_commandBuffer->m_commandList.writesTimestamp() && hasTimestampQuery();
 }
 
 void CommandRecorder::fillPassTimestampWrites(WGPUPassTimestampWrites& writes, const PendingTimestampWrite& pending)
@@ -1493,49 +1511,36 @@ void CommandRecorder::closePassDebugGroups()
     }
 }
 
-void CommandRecorder::restorePassStateAfterSplit(
-    bool restoreRenderState,
-    const RenderState& renderState,
-    RenderPipelineImpl* renderPipeline,
-    bool restoreComputeState,
-    ComputePipelineImpl* computePipeline,
-    BindingDataImpl* bindingData
-)
+void CommandRecorder::restorePassStateAfterSplit()
 {
-    if (restoreRenderState && m_renderPassEncoder)
+    if (m_renderPassActive && m_renderStateValid && m_renderPassEncoder)
     {
         commands::SetRenderState cmd = {};
-        cmd.state = renderState;
-        cmd.pipeline = renderPipeline;
-        cmd.bindingData = bindingData;
+        cmd.state = m_renderState;
+        cmd.pipeline = m_renderPipeline;
+        cmd.bindingData = m_bindingData;
         m_renderStateValid = false;
         cmdSetRenderState(cmd);
     }
-    else if (restoreComputeState && m_computePassEncoder)
+    else if (m_computePassActive && m_computeStateValid && m_computePassEncoder)
     {
         commands::SetComputeState cmd = {};
-        cmd.pipeline = computePipeline;
-        cmd.bindingData = bindingData;
+        cmd.pipeline = m_computePipeline;
+        cmd.bindingData = m_bindingData;
         m_computeStateValid = false;
-        m_bindingData = nullptr;
         cmdSetComputeState(cmd);
     }
 }
 
 void CommandRecorder::splitActivePassForTimestamp(QueryPoolImpl* queryPool, uint32_t queryIndex)
 {
-    const bool restoreRenderState = m_renderPassActive && m_renderStateValid;
-    const bool restoreComputeState = m_computePassActive && m_computeStateValid;
-    const RenderState renderState = m_renderState;
-    RefPtr<RenderPipelineImpl> renderPipeline = m_renderPipeline;
-    RefPtr<ComputePipelineImpl> computePipeline = m_computePipeline;
-    BindingDataImpl* bindingData = m_bindingData;
     PendingTimestampWrite pending{queryPool, queryIndex};
 
     // WebGPU rejects ending a pass with an open debug group stack. Close the
     // groups on this encoder; the continuation pass replays m_passDebugGroups.
     closePassDebugGroups();
-    endPassEncoder();
+    // Keep pipeline, bindings, and pass state so the continuation can rebind them.
+    endPassEncoder(true);
     if (m_renderPassActive)
     {
         beginStoredRenderPass(true, &pending);
@@ -1545,14 +1550,7 @@ void CommandRecorder::splitActivePassForTimestamp(QueryPoolImpl* queryPool, uint
         beginStoredComputePass(&pending);
     }
 
-    restorePassStateAfterSplit(
-        restoreRenderState,
-        renderState,
-        renderPipeline,
-        restoreComputeState,
-        computePipeline,
-        bindingData
-    );
+    restorePassStateAfterSplit();
 }
 
 void CommandRecorder::emitDummyTimestampPass(const PendingTimestampWrite& pending)
@@ -1621,7 +1619,7 @@ void CommandRecorder::cmdExecuteCallback(const commands::ExecuteCallback& cmd)
     invokeExecuteCallback(cmd, nativeHandle);
 }
 
-void CommandRecorder::endPassEncoder()
+void CommandRecorder::endPassEncoder(bool keepPassState)
 {
     if (m_renderPassEncoder)
     {
@@ -1629,9 +1627,12 @@ void CommandRecorder::endPassEncoder()
         m_device->m_ctx.api.wgpuRenderPassEncoderRelease(m_renderPassEncoder);
         m_renderPassEncoder = nullptr;
 
-        m_renderStateValid = false;
-        m_renderState = {};
-        m_renderPipeline = nullptr;
+        if (!keepPassState)
+        {
+            m_renderStateValid = false;
+            m_renderState = {};
+            m_renderPipeline = nullptr;
+        }
     }
     if (m_computePassEncoder)
     {
@@ -1639,11 +1640,17 @@ void CommandRecorder::endPassEncoder()
         m_device->m_ctx.api.wgpuComputePassEncoderRelease(m_computePassEncoder);
         m_computePassEncoder = nullptr;
 
-        m_computeStateValid = false;
-        m_computePipeline = nullptr;
+        if (!keepPassState)
+        {
+            m_computeStateValid = false;
+            m_computePipeline = nullptr;
+        }
     }
 
-    m_bindingData = nullptr;
+    if (!keepPassState)
+    {
+        m_bindingData = nullptr;
+    }
 }
 
 // CommandQueueImpl
