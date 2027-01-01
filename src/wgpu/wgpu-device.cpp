@@ -32,6 +32,13 @@ Context::~Context()
 
 DeviceImpl::~DeviceImpl()
 {
+    // Retire pending work-done futures before the queue is destroyed. Otherwise, Dawn invokes their
+    // callbacks when the instance is released, writing to submission state the queue has already freed.
+    if (m_queue)
+    {
+        m_queue->waitOnHost();
+    }
+
     m_shaderObjectLayoutCache = decltype(m_shaderObjectLayoutCache)();
 
     m_shaderCache.free();
