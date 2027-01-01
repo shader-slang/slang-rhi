@@ -1568,10 +1568,12 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     ++m_lastSubmittedID;
 
     // Submit command buffers.
+    bool writesTimestamp = false;
     short_vector<WGPUCommandBuffer, 16> commandBuffers;
     for (uint32_t i = 0; i < desc.commandBufferCount; i++)
     {
         CommandBufferImpl* commandBuffer = checked_cast<CommandBufferImpl*>(desc.commandBuffers[i]);
+        writesTimestamp |= commandBuffer->m_commandList.writesTimestamp();
         for (const auto& queryWrite : commandBuffer->m_commandList.getQueryWrites())
         {
             checked_cast<QueryPool*>(queryWrite.queryPool)
@@ -1581,18 +1583,22 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     }
     device->m_ctx.api.wgpuQueueSubmit(m_queue, commandBuffers.size(), commandBuffers.data());
 
-    m_pendingSubmissions.emplace_back();
-    PendingSubmission& pending = m_pendingSubmissions.back();
-    pending.submissionID = m_lastSubmittedID;
-
-    WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
-    callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
-    callbackInfo.callback = [](WGPUQueueWorkDoneStatus status, WGPUStringView, void* userdata1, void*)
+    // Only timestamp queries need a completion future for non-blocking readiness checks.
+    if (writesTimestamp)
     {
-        *static_cast<WGPUQueueWorkDoneStatus*>(userdata1) = status;
-    };
-    callbackInfo.userdata1 = &pending.status;
-    pending.future = device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo);
+        m_pendingSubmissions.emplace_back();
+        PendingSubmission& pending = m_pendingSubmissions.back();
+        pending.submissionID = m_lastSubmittedID;
+
+        WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
+        callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
+        callbackInfo.callback = [](WGPUQueueWorkDoneStatus status, WGPUStringView, void* userdata1, void*)
+        {
+            *static_cast<WGPUQueueWorkDoneStatus*>(userdata1) = status;
+        };
+        callbackInfo.userdata1 = &pending.status;
+        pending.future = device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo);
+    }
 
     // Signal fences.
     for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
