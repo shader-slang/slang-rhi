@@ -5,6 +5,7 @@
 
 #include "core/common.h"
 
+#include <cstdint>
 #include <cstring>
 
 namespace rhi::wgpu {
@@ -43,7 +44,19 @@ Result QueryPoolImpl::init()
 
     WGPUQuerySetDescriptor querySetDesc = {};
     querySetDesc.label = translateString(m_desc.label);
+    // Browser timestampWrites must name both indices, and Emscripten's glue
+    // forwards WGPU_QUERY_SET_INDEX_UNDEFINED as a real index. Keep one hidden
+    // slot so a pass can write a deferred timestamp at the beginning and dump
+    // the unused end write into this scratch index.
+#if SLANG_WASM
+    if (m_desc.count == UINT32_MAX)
+    {
+        return SLANG_E_INVALID_ARG;
+    }
+    querySetDesc.count = m_desc.count + 1;
+#else
     querySetDesc.count = m_desc.count;
+#endif
     querySetDesc.type = WGPUQueryType_Timestamp;
     m_querySet = api.wgpuDeviceCreateQuerySet(device->m_ctx.device, &querySetDesc);
     if (!m_querySet)
