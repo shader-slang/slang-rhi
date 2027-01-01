@@ -50,6 +50,7 @@ class CommandBufferImpl : public CommandBuffer
 public:
     CommandQueueImpl* m_queue;
     WGPUCommandBuffer m_commandBuffer = nullptr;
+    short_vector<InternalRefPtr<BufferImpl>, 1> m_queryReadbacks;
     ConstantBufferPool m_constantBufferPool;
     BindingCache m_bindingCache;
 

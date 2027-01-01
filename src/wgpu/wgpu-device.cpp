@@ -271,6 +271,12 @@ Result DeviceImpl::initialize(const DeviceDesc& desc, BackendImpl* backend)
     {
         addFeature(Feature::TextureFormatsTier2);
     }
+    if (api.wgpuDeviceHasFeature(m_ctx.device, WGPUFeatureName_TimestampQuery))
+    {
+        addFeature(Feature::TimestampQuery);
+        // WebGPU timestamp query results are specified in nanoseconds.
+        m_info.timestampFrequency = 1'000'000'000;
+    }
 
     addCapability(Capability::wgsl);
 
