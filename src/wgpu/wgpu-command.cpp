@@ -1,6 +1,7 @@
 #include "wgpu-command.h"
 #include "wgpu-device.h"
 #include "wgpu-buffer.h"
+#include "wgpu-query.h"
 #include "wgpu-texture.h"
 #include "wgpu-pipeline.h"
 #include "wgpu-shader-object.h"
@@ -47,6 +48,7 @@ public:
     RefPtr<ComputePipelineImpl> m_computePipeline;
 
     BindingDataImpl* m_bindingData = nullptr;
+    CommandBufferImpl* m_commandBuffer = nullptr;
 
     CommandRecorder(DeviceImpl* device)
         : m_device(device)
@@ -55,6 +57,7 @@ public:
     }
 
     Result record(CommandBufferImpl* commandBuffer, const char* encoderLabel = nullptr);
+    void resolveTimestampQueryResults(const CommandList::QueryWriteRangeList& queryWrites);
 
     void cmdCopyBuffer(const commands::CopyBuffer& cmd);
     void cmdCopyTexture(const commands::CopyTexture& cmd);
@@ -115,6 +118,7 @@ public:
 
 Result CommandRecorder::record(CommandBufferImpl* commandBuffer, const char* encoderLabel)
 {
+    m_commandBuffer = commandBuffer;
     WGPUCommandEncoderDescriptor encoderDesc = {};
     encoderDesc.label = translateString(encoderLabel);
     m_commandEncoder = m_ctx.api.wgpuDeviceCreateCommandEncoder(m_ctx.device, &encoderDesc);
@@ -144,6 +148,11 @@ Result CommandRecorder::record(CommandBufferImpl* commandBuffer, const char* enc
     }
 
     endPassEncoder();
+
+    if (commandList.writesTimestamp())
+    {
+        resolveTimestampQueryResults(commandList.getQueryWrites());
+    }
 
     WGPUCommandBufferDescriptor commandBufferDesc = {};
     commandBufferDesc.label = translateString(commandBuffer->m_desc.label);
@@ -652,7 +661,72 @@ void CommandRecorder::cmdUploadTextureData(const commands::UploadTextureData& cm
 
 void CommandRecorder::cmdResolveQuery(const commands::ResolveQuery& cmd)
 {
-    NOT_SUPPORTED(ICommandEncoder, resolveQuery);
+    if (cmd.count == 0)
+    {
+        return;
+    }
+
+    endPassEncoder();
+
+    QueryPoolImpl* queryPool = checked_cast<QueryPoolImpl*>(cmd.queryPool);
+    BufferImpl* buffer = checked_cast<BufferImpl*>(cmd.buffer);
+    const uint64_t resolveSize = math::calcAligned2(uint64_t(cmd.count) * sizeof(uint64_t), 4);
+
+    WGPUBufferDescriptor scratchDesc = {};
+    scratchDesc.size = resolveSize;
+    scratchDesc.usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc;
+    WGPUBuffer scratch = m_ctx.api.wgpuDeviceCreateBuffer(m_ctx.device, &scratchDesc);
+    if (!scratch)
+    {
+        return;
+    }
+    m_commandBuffer->m_queryResolveScratch.push_back(scratch);
+
+    m_ctx.api.wgpuCommandEncoderResolveQuerySet(
+        m_commandEncoder,
+        queryPool->m_querySet,
+        cmd.index,
+        cmd.count,
+        scratch,
+        0
+    );
+    m_ctx.api.wgpuCommandEncoderCopyBufferToBuffer(
+        m_commandEncoder,
+        scratch,
+        0,
+        buffer->m_buffer,
+        cmd.offset,
+        uint64_t(cmd.count) * sizeof(uint64_t)
+    );
+}
+
+void CommandRecorder::resolveTimestampQueryResults(const CommandList::QueryWriteRangeList& queryWrites)
+{
+    for (const auto& queryWrite : queryWrites)
+    {
+        if (queryWrite.queryPool->getDesc().type != QueryType::Timestamp || queryWrite.count == 0)
+        {
+            continue;
+        }
+
+        QueryPoolImpl* queryPool = checked_cast<QueryPoolImpl*>(queryWrite.queryPool);
+        m_ctx.api.wgpuCommandEncoderResolveQuerySet(
+            m_commandEncoder,
+            queryPool->m_querySet,
+            queryWrite.index,
+            queryWrite.count,
+            queryPool->m_resolveBuffer,
+            0
+        );
+        m_ctx.api.wgpuCommandEncoderCopyBufferToBuffer(
+            m_commandEncoder,
+            queryPool->m_resolveBuffer,
+            0,
+            queryPool->m_readbackBuffer,
+            uint64_t(queryWrite.index) * sizeof(uint64_t),
+            uint64_t(queryWrite.count) * sizeof(uint64_t)
+        );
+    }
 }
 
 void CommandRecorder::cmdBeginRenderPass(const commands::BeginRenderPass& cmd)
@@ -1158,8 +1232,19 @@ void CommandRecorder::cmdInsertDebugMarker(const commands::InsertDebugMarker& cm
 
 void CommandRecorder::cmdWriteTimestamp(const commands::WriteTimestamp& cmd)
 {
-    SLANG_UNUSED(cmd);
-    NOT_SUPPORTED(ICommandEncoder, writeTimestamp);
+    QueryPoolImpl* queryPool = checked_cast<QueryPoolImpl*>(cmd.queryPool);
+    if (m_renderPassActive)
+    {
+        m_ctx.api.wgpuRenderPassEncoderWriteTimestamp(m_renderPassEncoder, queryPool->m_querySet, cmd.queryIndex);
+    }
+    else if (m_computePassActive)
+    {
+        m_ctx.api.wgpuComputePassEncoderWriteTimestamp(m_computePassEncoder, queryPool->m_querySet, cmd.queryIndex);
+    }
+    else
+    {
+        m_ctx.api.wgpuCommandEncoderWriteTimestamp(m_commandEncoder, queryPool->m_querySet, cmd.queryIndex);
+    }
 }
 
 void CommandRecorder::cmdExecuteCallback(const commands::ExecuteCallback& cmd)
@@ -1237,13 +1322,28 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
         }
     }
 
+    ++m_lastSubmittedID;
+
     // Submit command buffers.
     short_vector<WGPUCommandBuffer, 16> commandBuffers;
     for (uint32_t i = 0; i < desc.commandBufferCount; i++)
     {
-        commandBuffers.push_back(checked_cast<CommandBufferImpl*>(desc.commandBuffers[i])->m_commandBuffer);
+        CommandBufferImpl* commandBuffer = checked_cast<CommandBufferImpl*>(desc.commandBuffers[i]);
+        for (const auto& queryWrite : commandBuffer->m_commandList.getQueryWrites())
+        {
+            checked_cast<QueryPool*>(queryWrite.queryPool)
+                ->markQueryRangeSubmitted(queryWrite.index, queryWrite.count, m_lastSubmittedID);
+        }
+        commandBuffers.push_back(commandBuffer->m_commandBuffer);
     }
     device->m_ctx.api.wgpuQueueSubmit(m_queue, commandBuffers.size(), commandBuffers.data());
+
+    WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
+    callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
+    callbackInfo.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void*, void*) {};
+    m_pendingSubmissions.push_back(
+        {m_lastSubmittedID, device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo)}
+    );
 
     // Signal fences.
     for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
@@ -1252,6 +1352,24 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     }
 
     return SLANG_OK;
+}
+
+uint64_t CommandQueueImpl::updateLastFinishedID()
+{
+    DeviceImpl* device = getDevice<DeviceImpl>();
+    while (!m_pendingSubmissions.empty())
+    {
+        WGPUFutureWaitInfo waitInfo = {};
+        waitInfo.future = m_pendingSubmissions.front().future;
+        WGPUWaitStatus waitStatus = device->m_ctx.api.wgpuInstanceWaitAny(device->m_ctx.instance, 1, &waitInfo, 0);
+        if (waitStatus != WGPUWaitStatus_Success || !waitInfo.completed)
+        {
+            break;
+        }
+        m_lastFinishedID = m_pendingSubmissions.front().submissionID;
+        m_pendingSubmissions.pop_front();
+    }
+    return m_lastFinishedID;
 }
 
 Result CommandQueueImpl::waitOnHost()
@@ -1275,6 +1393,8 @@ Result CommandQueueImpl::waitOnHost()
             return SLANG_FAIL;
         }
     }
+    m_lastFinishedID = m_lastSubmittedID;
+    m_pendingSubmissions.clear();
     return SLANG_OK;
 }
 
@@ -1386,6 +1506,11 @@ Result CommandBufferImpl::reset()
     DeviceImpl* device = getDevice<DeviceImpl>();
     m_constantBufferPool.reset();
     m_bindingCache.reset(device);
+    for (WGPUBuffer scratch : m_queryResolveScratch)
+    {
+        device->m_ctx.api.wgpuBufferRelease(scratch);
+    }
+    m_queryResolveScratch.clear();
     return CommandBuffer::reset();
 }
 

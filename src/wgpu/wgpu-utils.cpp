@@ -13,15 +13,10 @@ WGPUDawnTogglesDescriptor getDawnTogglesDescriptor()
 {
     WGPUDawnTogglesDescriptor togglesDesc = {};
     togglesDesc.chain.sType = WGPUSType_DawnTogglesDescriptor;
-    // Currently no toggles are needed.
-#if 0
-    static constexpr const char* enabledToggles[] = {"foo"};
-    togglesDesc.enabledToggleCount = std::size(enabledToggles);
+    // Dawn currently treats command-encoder writeTimestamp as an unsafe API.
+    static constexpr const char* enabledToggles[] = {"allow_unsafe_apis"};
+    togglesDesc.enabledToggleCount = 1;
     togglesDesc.enabledToggles = enabledToggles;
-    static constexpr const char* disabledToggles[] = {"foo"};
-    togglesDesc.disabledToggleCount = std::size(disabledToggles);
-    togglesDesc.disabledToggles = disabledToggles;
-#endif
     return togglesDesc;
 }
 #endif

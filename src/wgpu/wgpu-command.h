@@ -4,15 +4,29 @@
 #include "wgpu-shader-object.h"
 #include "wgpu-constant-buffer-pool.h"
 
+#include <deque>
+#include <vector>
+
 namespace rhi::wgpu {
 
 class CommandQueueImpl : public CommandQueue
 {
 public:
     WGPUQueue m_queue = nullptr;
+    uint64_t m_lastSubmittedID = 0;
+    uint64_t m_lastFinishedID = 0;
+
+    struct PendingSubmission
+    {
+        uint64_t submissionID = 0;
+        WGPUFuture future = {};
+    };
+    std::deque<PendingSubmission> m_pendingSubmissions;
 
     CommandQueueImpl(Device* device, QueueType type);
     ~CommandQueueImpl();
+
+    uint64_t updateLastFinishedID();
 
     // ICommandQueue implementation
     virtual SLANG_NO_THROW Result SLANG_MCALL createCommandEncoder(
@@ -52,6 +66,7 @@ public:
     WGPUCommandBuffer m_commandBuffer = nullptr;
     ConstantBufferPool m_constantBufferPool;
     BindingCache m_bindingCache;
+    std::vector<WGPUBuffer> m_queryResolveScratch;
 
     CommandBufferImpl(Device* device, CommandQueueImpl* queue);
     ~CommandBufferImpl();
