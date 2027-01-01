@@ -1,11 +1,9 @@
 #include "wgpu-query.h"
+#include "wgpu-buffer.h"
 #include "wgpu-command.h"
 #include "wgpu-device.h"
 #include "wgpu-utils.h"
 
-#include "core/common.h"
-
-#include <cstdint>
 #include <cstring>
 
 namespace rhi::wgpu {
@@ -26,10 +24,6 @@ QueryPoolImpl::~QueryPoolImpl()
     {
         device->m_ctx.api.wgpuBufferRelease(m_resolveBuffer);
     }
-    if (m_readbackBuffer)
-    {
-        device->m_ctx.api.wgpuBufferRelease(m_readbackBuffer);
-    }
 }
 
 Result QueryPoolImpl::init()
@@ -44,11 +38,8 @@ Result QueryPoolImpl::init()
 
     WGPUQuerySetDescriptor querySetDesc = {};
     querySetDesc.label = translateString(m_desc.label);
-    // Browser timestampWrites must name both indices, and Emscripten's glue
-    // forwards WGPU_QUERY_SET_INDEX_UNDEFINED as a real index. Keep one hidden
-    // slot so a pass can write a deferred timestamp at the beginning and dump
-    // the unused end write into this scratch index.
 #if SLANG_WASM
+    // Emscripten forwards undefined timestamp indices to JS. Reserve a scratch slot for one-sided writes.
     if (m_desc.count == UINT32_MAX)
     {
         return SLANG_E_INVALID_ARG;
@@ -64,10 +55,8 @@ Result QueryPoolImpl::init()
         return SLANG_FAIL;
     }
 
-    m_bufferSize = math::calcAligned2(uint64_t(m_desc.count) * sizeof(uint64_t), 4);
-
     WGPUBufferDescriptor resolveDesc = {};
-    resolveDesc.size = m_bufferSize;
+    resolveDesc.size = uint64_t(m_desc.count) * sizeof(uint64_t);
     resolveDesc.usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc;
     m_resolveBuffer = api.wgpuDeviceCreateBuffer(device->m_ctx.device, &resolveDesc);
     if (!m_resolveBuffer)
@@ -75,15 +64,13 @@ Result QueryPoolImpl::init()
         return SLANG_FAIL;
     }
 
-    WGPUBufferDescriptor readbackDesc = {};
-    readbackDesc.size = m_bufferSize;
-    readbackDesc.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst;
-    m_readbackBuffer = api.wgpuDeviceCreateBuffer(device->m_ctx.device, &readbackDesc);
-    if (!m_readbackBuffer)
-    {
-        return SLANG_FAIL;
-    }
-
+    BufferDesc readbackDesc = {};
+    readbackDesc.size = resolveDesc.size;
+    readbackDesc.memoryType = MemoryType::ReadBack;
+    readbackDesc.usage = BufferUsage::CopyDestination;
+    ComPtr<IBuffer> buffer;
+    SLANG_RETURN_ON_FAIL(device->createBuffer(readbackDesc, nullptr, buffer.writeRef()));
+    m_readbackBuffer = checked_cast<BufferImpl*>(buffer.get());
     return SLANG_OK;
 }
 
@@ -94,81 +81,17 @@ Result QueryPoolImpl::getResultState(uint32_t queryIndex, uint32_t count, QueryR
         return SLANG_E_INVALID_ARG;
     }
 
-    if (count == 0)
-    {
-        *outState = QueryResultState::Resolved;
+    QueryRangeInfo info = getQueryRangeInfo(queryIndex, count);
+    *outState = info.state;
+    if (info.state != QueryResultState::Pending)
         return SLANG_OK;
-    }
-
-    QueryRangeInfo queryInfo = getQueryRangeInfo(queryIndex, count);
-    if (queryInfo.state == QueryResultState::Reset)
-    {
-        *outState = QueryResultState::Reset;
-        return SLANG_OK;
-    }
-    if (queryInfo.state == QueryResultState::Resolved)
-    {
-        *outState = QueryResultState::Resolved;
-        return SLANG_OK;
-    }
 
     CommandQueueImpl* queue = getDevice<DeviceImpl>()->m_queue.get();
-    queue->updateLastFinishedID();
-    if (queue->m_lastFinishedID >= queryInfo.submissionID)
-    {
-        markQueryRangeResolved(queryIndex, count, queryInfo.submissionID);
-        *outState = QueryResultState::Resolved;
-        return SLANG_OK;
-    }
-    if (queue->m_submissionsFailed)
-    {
-        *outState = QueryResultState::Pending;
-        return SLANG_FAIL;
-    }
+    if (queue->updateLastFinishedID() < info.submissionID)
+        return queue->m_submissionsFailed ? SLANG_FAIL : SLANG_OK;
 
-    *outState = QueryResultState::Pending;
-    return SLANG_OK;
-}
-
-Result QueryPoolImpl::readResults(uint32_t queryIndex, uint32_t count, uint64_t* outData)
-{
-    DeviceImpl* device = getDevice<DeviceImpl>();
-    API& api = device->m_ctx.api;
-
-    WGPUMapAsyncStatus status = WGPUMapAsyncStatus(0);
-    WGPUBufferMapCallbackInfo callbackInfo = {};
-    callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
-    callbackInfo.callback = [](WGPUMapAsyncStatus status_, WGPUStringView message, void* userdata1, void* userdata2)
-    {
-        *(WGPUMapAsyncStatus*)userdata1 = status_;
-        if (status_ != WGPUMapAsyncStatus_Success)
-        {
-            static_cast<DeviceImpl*>(userdata2)->reportError("wgpuBufferMapAsync", message);
-        }
-    };
-    callbackInfo.userdata1 = &status;
-    callbackInfo.userdata2 = device;
-
-    WGPUFuture future = api.wgpuBufferMapAsync(m_readbackBuffer, WGPUMapMode_Read, 0, m_bufferSize, callbackInfo);
-    WGPUWaitStatus waitStatus = wgpu::wait(device->m_ctx, future);
-    if (waitStatus != WGPUWaitStatus_Success || status != WGPUMapAsyncStatus_Success)
-    {
-        return SLANG_FAIL;
-    }
-
-    const void* mapped = api.wgpuBufferGetConstMappedRange(m_readbackBuffer, 0, m_bufferSize);
-    if (!mapped)
-    {
-        api.wgpuBufferUnmap(m_readbackBuffer);
-        return SLANG_FAIL;
-    }
-
-    std::memcpy(
-        outData,
-        static_cast<const uint8_t*>(mapped) + uint64_t(queryIndex) * sizeof(uint64_t),
-        count * sizeof(uint64_t)
-    );
-    api.wgpuBufferUnmap(m_readbackBuffer);
+    markQueryRangeResolved(queryIndex, count, info.submissionID);
+    *outState = QueryResultState::Resolved;
     return SLANG_OK;
 }
 
@@ -178,36 +101,29 @@ Result QueryPoolImpl::getResult(uint32_t queryIndex, uint32_t count, uint64_t* o
     {
         return SLANG_E_INVALID_ARG;
     }
-
-    if (count == 0)
-    {
+    if (!count)
         return SLANG_OK;
-    }
 
-    QueryRangeInfo queryInfo = getQueryRangeInfo(queryIndex, count);
-    if (queryInfo.state == QueryResultState::Reset)
+    QueryRangeInfo info = getQueryRangeInfo(queryIndex, count);
+    if (info.state == QueryResultState::Reset)
+        return SLANG_FAIL;
+
+    DeviceImpl* device = getDevice<DeviceImpl>();
+    if (info.state == QueryResultState::Pending &&
+        device->m_queue->updateLastFinishedID(info.submissionID) < info.submissionID)
+        return SLANG_FAIL;
+
+    void* mapped = nullptr;
+    SLANG_RETURN_ON_FAIL(device->mapBuffer(m_readbackBuffer, CpuAccessMode::Read, &mapped));
+    if (!mapped)
     {
+        device->unmapBuffer(m_readbackBuffer);
         return SLANG_FAIL;
     }
+    std::memcpy(outData, static_cast<const uint64_t*>(mapped) + queryIndex, count * sizeof(uint64_t));
+    SLANG_RETURN_ON_FAIL(device->unmapBuffer(m_readbackBuffer));
 
-    CommandQueueImpl* queue = getDevice<DeviceImpl>()->m_queue.get();
-    queue->updateLastFinishedID();
-    if (queue->m_lastFinishedID < queryInfo.submissionID)
-    {
-        if (queue->m_submissionsFailed)
-        {
-            return SLANG_FAIL;
-        }
-        Result waitResult = queue->waitOnHost();
-        queue->updateLastFinishedID();
-        if (queue->m_lastFinishedID < queryInfo.submissionID)
-        {
-            return SLANG_FAILED(waitResult) ? waitResult : SLANG_FAIL;
-        }
-    }
-
-    SLANG_RETURN_ON_FAIL(readResults(queryIndex, count, outData));
-    markQueryRangeResolved(queryIndex, count, queryInfo.submissionID);
+    markQueryRangeResolved(queryIndex, count, info.submissionID);
     return SLANG_OK;
 }
 

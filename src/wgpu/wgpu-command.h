@@ -27,8 +27,9 @@ public:
     CommandQueueImpl(Device* device, QueueType type);
     ~CommandQueueImpl();
 
-    /// Retires finished submissions, waiting up to `timeoutNS` for each.
-    uint64_t updateLastFinishedID(uint64_t timeoutNS = 0);
+    void trackSubmission();
+    /// Poll by default, or wait through the requested submission.
+    uint64_t updateLastFinishedID(uint64_t waitThroughID = 0);
 
     // ICommandQueue implementation
     virtual SLANG_NO_THROW Result SLANG_MCALL createCommandEncoder(

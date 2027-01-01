@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace rhi::wgpu {
 
@@ -23,6 +24,8 @@ inline bool arraysEqual(uint32_t countA, uint32_t countB, const T* a, const T* b
 {
     return (countA == countB) ? std::memcmp(a, b, countA * sizeof(T)) == 0 : false;
 }
+
+using CommandSlot = CommandList::CommandSlot;
 
 class CommandRecorder
 {
@@ -50,14 +53,6 @@ public:
     BindingDataImpl* m_bindingData = nullptr;
 
 #if SLANG_WASM
-    const CommandList* m_commandList = nullptr;
-    /// Command that began the current pass.
-    const CommandList::CommandSlot* m_passBegin = nullptr;
-    /// Timestamp inside the current pass at which the pass has to be split.
-    const CommandList::CommandSlot* m_passSplit = nullptr;
-    /// Timestamp written at the end of the current pass. May follow the pass.
-    const commands::WriteTimestamp* m_passEndTimestamp = nullptr;
-    /// Timestamp to be written at the beginning of the next pass.
     const commands::WriteTimestamp* m_pendingTimestamp = nullptr;
 #endif
 
@@ -68,18 +63,9 @@ public:
     }
 
     Result record(CommandBufferImpl* commandBuffer, const char* encoderLabel = nullptr);
-    void resolveQueries(QueryPoolImpl* queryPool, uint32_t index, uint32_t count, WGPUBuffer dst, uint64_t dstOffset);
-    void beginRenderPass(
-        const RenderPassDesc& desc,
-        const WGPUPassTimestampWrites* timestampWrites = nullptr,
-        bool loadContents = false,
-        bool storeContents = false
-    );
+    void recordCommand(const CommandList& commandList, const CommandSlot* command);
 #if SLANG_WASM
-    bool usesTimestampPassEmulation() const;
-    bool findPassTimestamps(const CommandList::CommandSlot* start, WGPUPassTimestampWrites& outWrites);
-    void beginPassSegment(const CommandList::CommandSlot* start);
-    void splitPass();
+    const CommandSlot* recordTimestampedPass(const CommandList& list, const CommandSlot* pass);
     void flushPendingTimestamp();
 #endif
 
@@ -92,7 +78,12 @@ public:
     void cmdClearTextureDepthStencil(const commands::ClearTextureDepthStencil& cmd);
     void cmdUploadTextureData(const commands::UploadTextureData& cmd);
     void cmdResolveQuery(const commands::ResolveQuery& cmd);
-    void cmdBeginRenderPass(const commands::BeginRenderPass& cmd);
+    void cmdBeginRenderPass(
+        const commands::BeginRenderPass& cmd,
+        const WGPUPassTimestampWrites* timestampWrites = nullptr,
+        bool loadContents = false,
+        bool storeContents = false
+    );
     void cmdEndRenderPass(const commands::EndRenderPass& cmd);
     void cmdSetRenderState(const commands::SetRenderState& cmd);
     void cmdDraw(const commands::Draw& cmd);
@@ -100,7 +91,10 @@ public:
     void cmdDrawIndirect(const commands::DrawIndirect& cmd);
     void cmdDrawIndexedIndirect(const commands::DrawIndexedIndirect& cmd);
     void cmdDrawMeshTasks(const commands::DrawMeshTasks& cmd);
-    void cmdBeginComputePass(const commands::BeginComputePass& cmd);
+    void cmdBeginComputePass(
+        const commands::BeginComputePass& cmd,
+        const WGPUPassTimestampWrites* timestampWrites = nullptr
+    );
     void cmdEndComputePass(const commands::EndComputePass& cmd);
     void cmdSetComputeState(const commands::SetComputeState& cmd);
     void cmdDispatchCompute(const commands::DispatchCompute& cmd);
@@ -153,30 +147,19 @@ Result CommandRecorder::record(CommandBufferImpl* commandBuffer, const char* enc
 
     const CommandList& commandList = commandBuffer->m_commandList;
 #if SLANG_WASM
-    m_commandList = &commandList;
+    const bool timestamps = commandList.writesTimestamp() && m_device->hasFeature(Feature::TimestampQuery);
 #endif
     auto command = commandList.getCommands();
     while (command)
     {
 #if SLANG_WASM
-        if (command->id == CommandID::BeginRenderPass || command->id == CommandID::BeginComputePass)
+        if (timestamps && (command->id == CommandID::BeginRenderPass || command->id == CommandID::BeginComputePass))
         {
-            m_passBegin = command;
+            command = recordTimestampedPass(commandList, command);
+            continue;
         }
 #endif
-
-#define SLANG_RHI_COMMAND_EXECUTE_X(x)                                                                                 \
-    case CommandID::x:                                                                                                 \
-        cmd##x(commandList.getCommand<commands::x>(command));                                                          \
-        break;
-
-        switch (command->id)
-        {
-            SLANG_RHI_COMMANDS(SLANG_RHI_COMMAND_EXECUTE_X);
-        }
-
-#undef SLANG_RHI_COMMAND_EXECUTE_X
-
+        recordCommand(commandList, command);
         command = command->next;
     }
 
@@ -185,19 +168,12 @@ Result CommandRecorder::record(CommandBufferImpl* commandBuffer, const char* enc
     flushPendingTimestamp();
 #endif
 
-    for (const auto& queryWrite : commandList.getQueryWrites())
+    // Mirror each written range into the pool's host-readable buffer.
+    for (const auto& write : commandList.getQueryWrites())
     {
-        if (queryWrite.queryPool->getDesc().type == QueryType::Timestamp && queryWrite.count > 0)
-        {
-            QueryPoolImpl* queryPool = checked_cast<QueryPoolImpl*>(queryWrite.queryPool);
-            resolveQueries(
-                queryPool,
-                queryWrite.index,
-                queryWrite.count,
-                queryPool->m_readbackBuffer,
-                uint64_t(queryWrite.index) * sizeof(uint64_t)
-            );
-        }
+        auto* pool = checked_cast<QueryPoolImpl*>(write.queryPool);
+        uint64_t offset = uint64_t(write.index) * sizeof(uint64_t);
+        cmdResolveQuery({pool, write.index, write.count, pool->m_readbackBuffer, offset});
     }
 
     WGPUCommandBufferDescriptor commandBufferDesc = {};
@@ -209,6 +185,21 @@ Result CommandRecorder::record(CommandBufferImpl* commandBuffer, const char* enc
     }
 
     return SLANG_OK;
+}
+
+void CommandRecorder::recordCommand(const CommandList& commandList, const CommandSlot* command)
+{
+#define SLANG_RHI_COMMAND_EXECUTE_X(x)                                                                                 \
+    case CommandID::x:                                                                                                 \
+        cmd##x(commandList.getCommand<commands::x>(command));                                                          \
+        break;
+
+    switch (command->id)
+    {
+        SLANG_RHI_COMMANDS(SLANG_RHI_COMMAND_EXECUTE_X);
+    }
+
+#undef SLANG_RHI_COMMAND_EXECUTE_X
 }
 
 #define NOT_SUPPORTED(interface, method) m_device->printWarning(#interface "::" #method " is not supported!")
@@ -707,62 +698,46 @@ void CommandRecorder::cmdUploadTextureData(const commands::UploadTextureData& cm
 
 void CommandRecorder::cmdResolveQuery(const commands::ResolveQuery& cmd)
 {
-    if (cmd.count == 0)
-    {
+    if (!cmd.count)
         return;
-    }
 
-    endPassEncoder();
 #if SLANG_WASM
     // The pending timestamp may be one of the resolved queries.
     flushPendingTimestamp();
 #endif
 
-    BufferImpl* buffer = checked_cast<BufferImpl*>(cmd.buffer);
+    auto* pool = checked_cast<QueryPoolImpl*>(cmd.queryPool);
+    auto* buffer = checked_cast<BufferImpl*>(cmd.buffer);
     if (buffer->m_uploadData)
         buffer->m_uploadDataStale = true;
-    resolveQueries(checked_cast<QueryPoolImpl*>(cmd.queryPool), cmd.index, cmd.count, buffer->m_buffer, cmd.offset);
-}
 
-void CommandRecorder::resolveQueries(
-    QueryPoolImpl* queryPool,
-    uint32_t index,
-    uint32_t count,
-    WGPUBuffer dst,
-    uint64_t dstOffset
-)
-{
-    // Queries can only be resolved to a 256 byte aligned offset in a buffer with QueryResolve usage.
-    WGPUBuffer resolveBuffer = queryPool->m_resolveBuffer;
-    m_ctx.api
-        .wgpuCommandEncoderResolveQuerySet(m_commandEncoder, queryPool->m_querySet, index, count, resolveBuffer, 0);
+    // WebGPU requires a 256-byte aligned offset and QueryResolve usage. Copy to the caller's offset afterwards.
+    m_ctx.api.wgpuCommandEncoderResolveQuerySet(
+        m_commandEncoder,
+        pool->m_querySet,
+        cmd.index,
+        cmd.count,
+        pool->m_resolveBuffer,
+        0
+    );
     m_ctx.api.wgpuCommandEncoderCopyBufferToBuffer(
         m_commandEncoder,
-        resolveBuffer,
+        pool->m_resolveBuffer,
         0,
-        dst,
-        dstOffset,
-        uint64_t(count) * sizeof(uint64_t)
+        buffer->m_buffer,
+        cmd.offset,
+        uint64_t(cmd.count) * sizeof(uint64_t)
     );
 }
 
-void CommandRecorder::cmdBeginRenderPass(const commands::BeginRenderPass& cmd)
-{
-#if SLANG_WASM
-    SLANG_UNUSED(cmd);
-    beginPassSegment(m_passBegin);
-#else
-    beginRenderPass(cmd.desc);
-#endif
-}
-
-void CommandRecorder::beginRenderPass(
-    const RenderPassDesc& desc,
+void CommandRecorder::cmdBeginRenderPass(
+    const commands::BeginRenderPass& cmd,
     const WGPUPassTimestampWrites* timestampWrites,
     bool loadContents,
     bool storeContents
 )
 {
+    const RenderPassDesc& desc = cmd.desc;
     short_vector<WGPURenderPassColorAttachment, 8> colorAttachments(desc.colorAttachmentCount, {});
     for (uint32_t i = 0; i < desc.colorAttachmentCount; ++i)
     {
@@ -1063,15 +1038,15 @@ void CommandRecorder::cmdDrawMeshTasks(const commands::DrawMeshTasks& cmd)
     NOT_SUPPORTED(IRenderPassEncoder, drawMeshTasks);
 }
 
-void CommandRecorder::cmdBeginComputePass(const commands::BeginComputePass& cmd)
+void CommandRecorder::cmdBeginComputePass(
+    const commands::BeginComputePass& cmd,
+    const WGPUPassTimestampWrites* timestampWrites
+)
 {
-    SLANG_UNUSED(cmd);
     endPassEncoder();
-#if SLANG_WASM
-    beginPassSegment(m_passBegin);
-#else
-    m_computePassEncoder = m_ctx.api.wgpuCommandEncoderBeginComputePass(m_commandEncoder, nullptr);
-#endif
+    WGPUComputePassDescriptor desc = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+    desc.timestampWrites = timestampWrites;
+    m_computePassEncoder = m_ctx.api.wgpuCommandEncoderBeginComputePass(m_commandEncoder, &desc);
     m_computePassActive = true;
 }
 
@@ -1269,26 +1244,9 @@ void CommandRecorder::cmdInsertDebugMarker(const commands::InsertDebugMarker& cm
 void CommandRecorder::cmdWriteTimestamp(const commands::WriteTimestamp& cmd)
 {
 #if SLANG_WASM
-    // Browser WebGPU can only write timestamps at the beginning and end of a pass.
-    if (!usesTimestampPassEmulation())
-    {
-        return;
-    }
-    if (m_renderPassActive || m_computePassActive)
-    {
-        // Other timestamps inside the pass are written by the current pass segment.
-        if (m_passSplit && &cmd == &m_commandList->getCommand<commands::WriteTimestamp>(m_passSplit))
-        {
-            splitPass();
-        }
-    }
-    else if (&cmd != m_passEndTimestamp)
-    {
-        // Leave the timestamp to the next pass, even if copies come first. Avoid dummy passes
-        // where possible, as Metal on iOS may not record their timestamps.
-        flushPendingTimestamp();
-        m_pendingTimestamp = &cmd;
-    }
+    // In-pass writes are consumed by recordTimestampedPass. Save standalone writes for the next pass.
+    flushPendingTimestamp();
+    m_pendingTimestamp = &cmd;
 #else
     QueryPoolImpl* queryPool = checked_cast<QueryPoolImpl*>(cmd.queryPool);
     if (m_renderPassActive)
@@ -1307,182 +1265,126 @@ void CommandRecorder::cmdWriteTimestamp(const commands::WriteTimestamp& cmd)
 }
 
 #if SLANG_WASM
-/// Skips commands that do not execute any work on the GPU.
-static const CommandList::CommandSlot* skipStateCommands(const CommandList::CommandSlot* slot)
-{
-    while (slot && (slot->id == CommandID::SetRenderState || slot->id == CommandID::SetComputeState ||
-                    slot->id == CommandID::PushDebugGroup || slot->id == CommandID::PopDebugGroup ||
-                    slot->id == CommandID::InsertDebugMarker))
-    {
-        slot = slot->next;
-    }
-    return slot;
-}
+using Timestamp = commands::WriteTimestamp;
 
-static bool isPassEnd(const CommandList::CommandSlot* slot)
+static WGPUPassTimestampWrites getPassTimestampWrites(const Timestamp* begin, const Timestamp* end)
 {
-    return !slot || slot->id == CommandID::EndRenderPass || slot->id == CommandID::EndComputePass;
-}
-
-/// Returns timestamp writes for a pass. At least one of the timestamps must be set.
-static WGPUPassTimestampWrites getPassTimestampWrites(
-    const commands::WriteTimestamp* begin,
-    const commands::WriteTimestamp* end
-)
-{
-    QueryPoolImpl* queryPool = checked_cast<QueryPoolImpl*>(begin ? begin->queryPool : end->queryPool);
-    // Both writes need an index. The query set has a hidden extra query for the unused one.
-    uint32_t unusedIndex = queryPool->getDesc().count;
     WGPUPassTimestampWrites writes = WGPU_PASS_TIMESTAMP_WRITES_INIT;
-    writes.querySet = queryPool->m_querySet;
-    writes.beginningOfPassWriteIndex = begin ? begin->queryIndex : unusedIndex;
-    writes.endOfPassWriteIndex = end ? end->queryIndex : unusedIndex;
+    if (begin || end)
+    {
+        auto* pool = checked_cast<QueryPoolImpl*>(begin ? begin->queryPool : end->queryPool);
+        writes.querySet = pool->m_querySet;
+        writes.beginningOfPassWriteIndex = begin ? begin->queryIndex : pool->getDesc().count;
+        writes.endOfPassWriteIndex = end ? end->queryIndex : pool->getDesc().count;
+    }
     return writes;
 }
 
-bool CommandRecorder::usesTimestampPassEmulation() const
+static const CommandSlot* skipDebugCommands(const CommandSlot* slot)
 {
-    return m_commandList->writesTimestamp() && m_device->hasFeature(Feature::TimestampQuery);
+    while (slot && (slot->id == CommandID::PushDebugGroup || slot->id == CommandID::PopDebugGroup ||
+                    slot->id == CommandID::InsertDebugMarker))
+        slot = slot->next;
+    return slot;
 }
 
-/// Finds the timestamps to write at the beginning and end of the pass segment following `start`,
-/// and where the segment has to be split. Returns false if the segment writes no timestamps.
-bool CommandRecorder::findPassTimestamps(const CommandList::CommandSlot* start, WGPUPassTimestampWrites& outWrites)
+// Browser WebGPU needs both timestamps when the pass starts. Look ahead one segment at a time,
+// using a timestamp between draws or dispatches to end one segment and start the next.
+const CommandSlot* CommandRecorder::recordTimestampedPass(const CommandList& list, const CommandSlot* pass)
 {
-    const commands::WriteTimestamp* begin = m_pendingTimestamp;
-    const commands::WriteTimestamp* end = nullptr;
-    m_pendingTimestamp = nullptr;
-    m_passEndTimestamp = nullptr;
-    m_passSplit = nullptr;
-    if (!usesTimestampPassEmulation())
+    auto timestamp = [&](const CommandSlot* slot) -> const Timestamp*
     {
-        return false;
-    }
-
-    // Find the end of the segment, which is either the end of the pass or a timestamp inside of it.
-    bool hasWork = false;
-    const CommandList::CommandSlot* slot = skipStateCommands(start->next);
-    for (; !isPassEnd(slot); slot = skipStateCommands(slot->next))
+        return slot && slot->id == CommandID::WriteTimestamp ? &list.getCommand<Timestamp>(slot) : nullptr;
+    };
+    const bool render = pass->id == CommandID::BeginRenderPass;
+    const CommandID endPass = render ? CommandID::EndRenderPass : CommandID::EndComputePass;
+    short_vector<const commands::PushDebugGroup*> groups;
+    const Timestamp* begin = std::exchange(m_pendingTimestamp, nullptr);
+    const CommandSlot* first = pass->next;
+    for (;;)
     {
-        if (slot->id != CommandID::WriteTimestamp)
+        // A timestamp just outside the pass and one just inside it use the same boundary.
+        const CommandSlot* work = skipDebugCommands(first);
+        if (!begin && timestamp(work))
         {
-            hasWork = true;
+            begin = timestamp(work);
+            work = skipDebugCommands(work->next);
         }
-        else if (!begin && !hasWork)
+        const CommandSlot* stop = work;
+        while (stop && stop->id != endPass && !timestamp(stop))
+            stop = stop->next;
+
+        // A final timestamp can sit on either side of the end command, with debug labels in between.
+        const Timestamp* inside = timestamp(stop);
+        const CommandSlot* tail = skipDebugCommands(stop ? stop->next : nullptr);
+        const bool lastInPass = inside && (!tail || tail->id == endPass);
+        const Timestamp* end = inside ? inside : timestamp(tail);
+        if (inside && stop == work && !lastInPass)
+            end = nullptr; // Let this timestamp begin the segment containing the work.
+        // A pass can only write distinct indices of the same query set.
+        if (begin && end && (begin->queryPool != end->queryPool || begin->queryIndex == end->queryIndex))
+            end = nullptr;
+
+        const bool split = inside && !(lastInPass && end);
+        if (lastInPass && end)
+            stop = tail;
+
+        auto writes = getPassTimestampWrites(begin, end);
+        const auto* timestamps = writes.querySet ? &writes : nullptr;
+        if (render)
         {
-            begin = &m_commandList->getCommand<commands::WriteTimestamp>(slot);
+            const auto& cmd = list.getCommand<commands::BeginRenderPass>(pass);
+            cmdBeginRenderPass(cmd, timestamps, first != pass->next, split);
         }
         else
+            cmdBeginComputePass({}, timestamps);
+
+        // Draws and dispatches record their own state. Only debug groups span segments.
+        for (auto* group : groups)
+            cmdPushDebugGroup(*group);
+        for (auto* slot = first; slot != stop; slot = slot->next)
         {
-            break;
+            if (slot->id == CommandID::WriteTimestamp)
+                continue;
+            if (slot->id == CommandID::PushDebugGroup)
+                groups.push_back(&list.getCommand<commands::PushDebugGroup>(slot));
+            else if (slot->id == CommandID::PopDebugGroup && !groups.empty())
+                groups.pop_back();
+            recordCommand(list, slot);
         }
-    }
+        for (size_t i = 0; i < groups.size(); ++i)
+            cmdPopDebugGroup({});
+        if (render)
+            cmdEndRenderPass({});
+        else
+            cmdEndComputePass({});
 
-    bool isInsidePass = !isPassEnd(slot);
-    bool isLastInPass = isInsidePass && isPassEnd(skipStateCommands(slot->next));
-    const CommandList::CommandSlot* endSlot = isInsidePass ? slot : (slot ? slot->next : nullptr);
-    // Do not end an empty segment with a timestamp that can begin the next segment instead.
-    if (endSlot && endSlot->id == CommandID::WriteTimestamp && (!isInsidePass || isLastInPass || hasWork))
-    {
-        end = &m_commandList->getCommand<commands::WriteTimestamp>(endSlot);
-        // A pass can only write two distinct queries of a single query set.
-        if (begin && (begin->queryPool != end->queryPool || begin->queryIndex == end->queryIndex))
+        if (split)
         {
-            end = nullptr;
+            begin = end ? nullptr : inside;
+            first = stop->next;
+            continue;
         }
-    }
-
-    m_passEndTimestamp = end;
-    m_passSplit = isInsidePass && !(end && isLastInPass) ? slot : nullptr;
-    if (!begin && !end)
-    {
-        return false;
-    }
-    outWrites = getPassTimestampWrites(begin, end);
-    return true;
-}
-
-/// Begins the current pass, or resumes it if `start` is the timestamp it was split at.
-void CommandRecorder::beginPassSegment(const CommandList::CommandSlot* start)
-{
-    WGPUPassTimestampWrites writes;
-    const WGPUPassTimestampWrites* timestampWrites = findPassTimestamps(start, writes) ? &writes : nullptr;
-    if (m_passBegin->id == CommandID::BeginRenderPass)
-    {
-        const RenderPassDesc& desc = m_commandList->getCommand<commands::BeginRenderPass>(m_passBegin).desc;
-        beginRenderPass(desc, timestampWrites, start != m_passBegin, m_passSplit != nullptr);
-    }
-    else
-    {
-        WGPUComputePassDescriptor passDesc = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
-        passDesc.timestampWrites = timestampWrites;
-        m_computePassEncoder = m_ctx.api.wgpuCommandEncoderBeginComputePass(m_commandEncoder, &passDesc);
+        if (!inside && end)
+        {
+            // Keep intervening debug commands outside the pass and consume its trailing timestamp.
+            for (auto* slot = stop->next; slot != tail; slot = slot->next)
+                recordCommand(list, slot);
+            return tail->next;
+        }
+        return stop ? stop->next : nullptr;
     }
 }
 
-void CommandRecorder::splitPass()
-{
-    const CommandList::CommandSlot* split = m_passSplit;
-    const auto& timestamp = m_commandList->getCommand<commands::WriteTimestamp>(split);
-    if (&timestamp != m_passEndTimestamp)
-    {
-        m_pendingTimestamp = &timestamp;
-    }
-
-    // Find the state to restore after the split.
-    short_vector<const commands::PushDebugGroup*> debugGroups;
-    const CommandList::CommandSlot* state = nullptr;
-    for (auto slot = m_passBegin->next; slot != split; slot = slot->next)
-    {
-        if (slot->id == CommandID::PushDebugGroup)
-        {
-            debugGroups.push_back(&m_commandList->getCommand<commands::PushDebugGroup>(slot));
-        }
-        else if (slot->id == CommandID::PopDebugGroup && !debugGroups.empty())
-        {
-            debugGroups.pop_back();
-        }
-        else if (slot->id == CommandID::SetRenderState || slot->id == CommandID::SetComputeState)
-        {
-            state = slot;
-        }
-    }
-
-    // A pass cannot end with open debug groups.
-    for (size_t i = 0; i < debugGroups.size(); ++i)
-    {
-        cmdPopDebugGroup({});
-    }
-    endPassEncoder();
-    beginPassSegment(split);
-    for (const commands::PushDebugGroup* debugGroup : debugGroups)
-    {
-        cmdPushDebugGroup(*debugGroup);
-    }
-    if (state && state->id == CommandID::SetRenderState)
-    {
-        cmdSetRenderState(m_commandList->getCommand<commands::SetRenderState>(state));
-    }
-    else if (state)
-    {
-        cmdSetComputeState(m_commandList->getCommand<commands::SetComputeState>(state));
-    }
-}
-
-/// Writes the pending timestamp with a dummy pass.
 void CommandRecorder::flushPendingTimestamp()
 {
-    if (!m_pendingTimestamp)
+    if (m_pendingTimestamp)
     {
-        return;
+        auto writes = getPassTimestampWrites(m_pendingTimestamp, nullptr);
+        cmdBeginComputePass({}, &writes);
+        cmdEndComputePass({});
+        m_pendingTimestamp = nullptr;
     }
-    WGPUPassTimestampWrites writes = getPassTimestampWrites(m_pendingTimestamp, nullptr);
-    m_pendingTimestamp = nullptr;
-    WGPUComputePassDescriptor passDesc = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
-    passDesc.timestampWrites = &writes;
-    WGPUComputePassEncoder pass = m_ctx.api.wgpuCommandEncoderBeginComputePass(m_commandEncoder, &passDesc);
-    m_ctx.api.wgpuComputePassEncoderEnd(pass);
-    m_ctx.api.wgpuComputePassEncoderRelease(pass);
 }
 #endif
 
@@ -1549,8 +1451,6 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
 {
     DeviceImpl* device = getDevice<DeviceImpl>();
 
-    // Retire completed work-done futures so the pending list tracks outstanding
-    // submissions rather than the queue's lifetime submission count.
     updateLastFinishedID();
 
     // Wait for fences.
@@ -1585,20 +1485,7 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
 
     // Only timestamp queries need a completion future for non-blocking readiness checks.
     if (writesTimestamp)
-    {
-        m_pendingSubmissions.emplace_back();
-        PendingSubmission& pending = m_pendingSubmissions.back();
-        pending.submissionID = m_lastSubmittedID;
-
-        WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
-        callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
-        callbackInfo.callback = [](WGPUQueueWorkDoneStatus status, WGPUStringView, void* userdata1, void*)
-        {
-            *static_cast<WGPUQueueWorkDoneStatus*>(userdata1) = status;
-        };
-        callbackInfo.userdata1 = &pending.status;
-        pending.future = device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo);
-    }
+        trackSubmission();
 
     // Signal fences.
     for (uint32_t i = 0; i < desc.signalFenceCount; ++i)
@@ -1609,19 +1496,31 @@ Result CommandQueueImpl::submit(const SubmitDesc& desc)
     return SLANG_OK;
 }
 
-uint64_t CommandQueueImpl::updateLastFinishedID(uint64_t timeoutNS)
+void CommandQueueImpl::trackSubmission()
+{
+    m_pendingSubmissions.emplace_back();
+    PendingSubmission& pending = m_pendingSubmissions.back();
+    pending.submissionID = m_lastSubmittedID;
+
+    WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
+    callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
+    callbackInfo.callback = [](WGPUQueueWorkDoneStatus status, WGPUStringView, void* userdata1, void*)
+    {
+        *static_cast<WGPUQueueWorkDoneStatus*>(userdata1) = status;
+    };
+    callbackInfo.userdata1 = &pending.status;
+    pending.future = getDevice<DeviceImpl>()->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo);
+}
+
+uint64_t CommandQueueImpl::updateLastFinishedID(uint64_t waitThroughID)
 {
     DeviceImpl* device = getDevice<DeviceImpl>();
     while (!m_pendingSubmissions.empty())
     {
         const PendingSubmission& pending = m_pendingSubmissions.front();
-        WGPUFutureWaitInfo waitInfo = {pending.future};
-        WGPUWaitStatus waitStatus =
-            device->m_ctx.api.wgpuInstanceWaitAny(device->m_ctx.instance, 1, &waitInfo, timeoutNS);
-        if (waitStatus != WGPUWaitStatus_Success || !waitInfo.completed)
-        {
+        const uint64_t timeoutNS = pending.submissionID <= waitThroughID ? UINT64_MAX : 0;
+        if (wgpu::wait(device->m_ctx, pending.future, timeoutNS) != WGPUWaitStatus_Success)
             break;
-        }
         if (pending.status != WGPUQueueWorkDoneStatus_Success)
         {
             // Work-done failure is queue-wide (device lost, destroyed queue, or
@@ -1640,31 +1539,10 @@ uint64_t CommandQueueImpl::updateLastFinishedID(uint64_t timeoutNS)
 
 Result CommandQueueImpl::waitOnHost()
 {
-    DeviceImpl* device = getDevice<DeviceImpl>();
-
-    // Wait for the command buffer to finish executing
-    WGPUQueueWorkDoneStatus status = WGPUQueueWorkDoneStatus(0);
-    WGPUWaitStatus waitStatus = WGPUWaitStatus_Error;
-    {
-        WGPUQueueWorkDoneCallbackInfo callbackInfo = {};
-        callbackInfo.mode = WGPUCallbackMode_WaitAnyOnly;
-        callbackInfo.callback = [](WGPUQueueWorkDoneStatus status_, WGPUStringView, void* userdata1, void* userdata2)
-        {
-            *(WGPUQueueWorkDoneStatus*)userdata1 = status_;
-        };
-        callbackInfo.userdata1 = &status;
-        WGPUFuture future = device->m_ctx.api.wgpuQueueOnSubmittedWorkDone(m_queue, callbackInfo);
-        waitStatus = wgpu::wait(device->m_ctx, future);
-    }
-
-    // Dawn keeps WaitAnyOnly futures tracked until they are waited on. Retire all
-    // pending submissions, including when the queue wait itself fails.
+    // Include work since the last timestamped submission.
+    trackSubmission();
     updateLastFinishedID(UINT64_MAX);
-    if (waitStatus != WGPUWaitStatus_Success || status != WGPUQueueWorkDoneStatus_Success)
-    {
-        m_submissionsFailed = true;
-    }
-    return m_submissionsFailed ? SLANG_FAIL : SLANG_OK;
+    return m_submissionsFailed || !m_pendingSubmissions.empty() ? SLANG_FAIL : SLANG_OK;
 }
 
 Result CommandQueueImpl::getNativeHandle(NativeHandle* outHandle)

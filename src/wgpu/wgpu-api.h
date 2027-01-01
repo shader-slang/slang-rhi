@@ -406,7 +406,6 @@
     x(ComputePassEncoderSetBindGroup) \
     x(ComputePassEncoderSetLabel) \
     x(ComputePassEncoderSetPipeline) \
-    x(ComputePassEncoderWriteTimestamp) \
     x(ComputePassEncoderAddRef) \
     x(ComputePassEncoderRelease) \
     /* Procs of ComputePipeline */ \
@@ -510,7 +509,6 @@
     x(RenderPassEncoderSetStencilReference) \
     x(RenderPassEncoderSetVertexBuffer) \
     x(RenderPassEncoderSetViewport) \
-    x(RenderPassEncoderWriteTimestamp) \
     x(RenderPassEncoderAddRef) \
     x(RenderPassEncoderRelease) \
     /* Procs of RenderPipeline */ \
